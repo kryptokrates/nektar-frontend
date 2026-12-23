@@ -24,6 +24,14 @@ const (
 	inputSearch
 	inputCommand
 	inputRemember
+	inputTestRule
+)
+
+type paneFocusKind uint8
+
+const (
+	focusSidebar paneFocusKind = iota
+	focusMain
 )
 
 type introTickMsg time.Time
@@ -38,6 +46,10 @@ type recallResultMsg struct {
 	notes []RecallNote
 	err   error
 }
+type ruleTestDoneMsg struct {
+	res RuleTestResult
+	err error
+}
 type actionDoneMsg struct {
 	res ActionResult
 }
@@ -48,16 +60,16 @@ type sseEventMsg struct {
 
 // Model is the root Bubble Tea v2 state machine for Nektar's keyboard-driven terminal cockpit.
 type Model struct {
-	ctx        context.Context
-	cfg        Config
-	ds         DataSource
-	styles     themeStyles
-	width      int
-	height     int
-	altScreen  bool
-	inIntro    bool
-	introFrame int
-	tickCount  int
+	ctx               context.Context
+	cfg               Config
+	ds                DataSource
+	styles            themeStyles
+	width             int
+	height            int
+	altScreen         bool
+	inIntro           bool
+	introFrame        int
+	tickCount         int
 	loaded            bool
 	refreshing        bool
 	autoBootAttempted bool
@@ -65,20 +77,20 @@ type Model struct {
 	lastErr           string
 
 	activeTab   TabID
+	paneFocus   paneFocusKind
 	showHelp    bool
 	expanded    bool
 	confirmKill bool
 
-	// Per-tab cursor & subview state.
-	brainSubView    int // 0=Sessions, 1=Spaces, 2=Search
-	rulesSubView    int // 0=Rules, 1=Packs & Triggers, 2=Escalations
-	receiptsSubView int // 0=All Receipts, 1=Proof Cards
-	historySubView  int // 0=Traces, 1=Commits, 2=Access Log
-	settingsSubView int // 0=Doctor Checks, 1=Hubs
-	showRawMangle   bool
-	cursors         map[TabID]int
+	// Per-tab Finder sidebar selection indices.
+	brainSec      int // 0=Sessions, 1=Spaces, 2=Search
+	rulesSec      int // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
+	proofsSec     int // 0=Receipts, 1=Proof Cards, 2=Traces, 3=Commits, 4=Access Log
+	agentsSec     int // 0=AI Agents, 1=Health, 2=Sync & Backups, 3=Hubs
+	showRawMangle bool
+	cursors       map[TabID]int
 
-	// On-demand input bar (`/` search, `:` command palette, `n` remember) — hidden by default.
+	// On-demand input bar (`/` search, `:` commands, `n` remember, `t` test rule).
 	inputMode     inputMode
 	prompt        string
 	paletteIdx    int
@@ -92,6 +104,10 @@ type Model struct {
 	searchResults []RecallNote
 	searchLoading bool
 	searchErr     string
+
+	// Live Rule Tester state (`t` / `:test`).
+	lastRuleTest    *RuleTestResult
+	ruleTestLoading bool
 
 	// Live data + SSE stream.
 	snap   Snapshot
@@ -118,11 +134,12 @@ func NewModel(ctx context.Context, cfg Config, ds DataSource) Model {
 		cfg:        cfg,
 		ds:         ds,
 		styles:     newThemeStyles(),
-		width:      104,
-		height:     30,
+		width:      120,
+		height:     32,
 		altScreen:  !cfg.InlineMode,
 		inIntro:    !skipIntro,
 		activeTab:  cfg.InitialTab,
+		paneFocus:  focusMain,
 		cursors:    make(map[TabID]int),
 		historyIdx: -1,
 	}
@@ -213,6 +230,20 @@ func (m Model) recallCmd(query, space string) tea.Cmd {
 	}
 }
 
+func (m Model) testRuleCmd(space, input string) tea.Cmd {
+	ds := m.ds
+	ctx := m.ctx
+	return func() tea.Msg {
+		if ds == nil {
+			return ruleTestDoneMsg{err: context.Canceled}
+		}
+		tCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		res, err := ds.TestRule(tCtx, space, input)
+		return ruleTestDoneMsg{res: res, err: err}
+	}
+}
+
 func (m Model) runActionCmd(title string, fn func(context.Context) (string, error), refresh bool) tea.Cmd {
 	ctx := m.ctx
 	return func() tea.Msg {
@@ -244,6 +275,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleSnapshot(msg)
 	case recallResultMsg:
 		return m.handleRecallResult(msg)
+	case ruleTestDoneMsg:
+		return m.handleRuleTestDone(msg)
 	case actionDoneMsg:
 		return m.handleActionDone(msg)
 	case sseEventMsg:
@@ -295,8 +328,6 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 	m.snap = msg.snap
 	m.clampAllCursors()
 
-	// Silent background auto-boot: when bare `nektar` launches in a TTY and either
-	// Brain or Rules is stopped, bring them up quietly once without printing startup noise.
 	if m.cfg.AutoStartEngines && !m.autoBootAttempted && m.ds != nil &&
 		(!msg.snap.BrainEngine.Online || !msg.snap.RulesEngine.Online) {
 		m.autoBootAttempted = true
@@ -317,8 +348,33 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 	m.searchErr = ""
 	m.searchResults = msg.notes
 	m.activeTab = TabBrain
-	m.brainSubView = 2
+	m.brainSec = 2
+	m.paneFocus = focusMain
 	m.cursors[TabBrain] = 0
+	return m, nil
+}
+
+func (m Model) handleRuleTestDone(msg ruleTestDoneMsg) (tea.Model, tea.Cmd) {
+	m.ruleTestLoading = false
+	if msg.err != nil {
+		friendly := FriendlyEngineError(msg.err, "Rules")
+		m.setToast("Rule test: "+friendly, true)
+		return m, nil
+	}
+	res := msg.res
+	m.lastRuleTest = &res
+	m.activeTab = TabRules
+	m.paneFocus = focusMain
+	verdict := strings.ToUpper(strings.TrimSpace(res.Verdict))
+	isBlock := verdict == "BLOCKED" || verdict == "DENIED"
+	summary := verdict + " · " + truncateEllipsis(res.Input, 44)
+	m.setToast(summary, isBlock)
+	m.pushEvent(ActivityEvent{
+		At:      time.Now(),
+		Kind:    "action",
+		Topic:   "Rule Test",
+		Summary: summary,
+	})
 	return m, nil
 }
 
@@ -326,6 +382,11 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	res := msg.res
 	if res.Title == "Auto-boot" {
 		m.autoBooting = false
+	}
+	needsClear := m.altScreen && (res.Title == "Proof" || res.Title == "Handoff" || res.Title == "Setup" || res.Title == "Up")
+	var cmds []tea.Cmd
+	if needsClear {
+		cmds = append(cmds, tea.ClearScreen)
 	}
 	if res.Err != nil {
 		friendly := FriendlyEngineError(res.Err, res.Title)
@@ -336,7 +397,7 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 			Topic:   res.Title,
 			Summary: friendly,
 		})
-		return m, nil
+		return m, tea.Batch(cmds...)
 	}
 	detail := SanitizeText(res.Detail)
 	if detail == "" {
@@ -351,9 +412,9 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	})
 	if res.Refresh {
 		m.refreshing = true
-		return m, m.fetchSnapshotCmd()
+		cmds = append(cmds, m.fetchSnapshotCmd())
 	}
-	return m, nil
+	return m, tea.Batch(cmds...)
 }
 
 func (m Model) handleSSEEvent(msg sseEventMsg) (tea.Model, tea.Cmd) {
@@ -479,35 +540,52 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 	case "n":
 		m.openInput(inputRemember)
 		return m, nil
-	case "1", "2", "3", "4", "5", "6", "7":
+	case "t":
+		m.activeTab = TabRules
+		m.paneFocus = focusMain
+		m.openInput(inputTestRule)
+		return m, nil
+	case "1", "2", "3", "4", "5":
 		m.switchTab(TabID(keyStr[0] - '1'))
 		return m, nil
-	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7":
+	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
 		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
 		return m, nil
-	case "tab", "right", "l", "ctrl+right":
+	case "]", "ctrl+right":
 		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
 		return m, nil
-	case "left", "h", "ctrl+left":
+	case "[", "ctrl+left":
 		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
 		return m, nil
+	case "left", "h":
+		if m.hasSidebar() {
+			m.paneFocus = focusSidebar
+		}
+		return m, nil
+	case "right", "l":
+		if m.hasSidebar() {
+			m.paneFocus = focusMain
+		}
+		return m, nil
+	case "tab":
+		if m.hasSidebar() {
+			if m.paneFocus == focusSidebar {
+				m.paneFocus = focusMain
+			} else {
+				m.paneFocus = focusSidebar
+			}
+		} else {
+			m.switchTab(TabBrain)
+		}
+		return m, nil
 	case "up", "k":
-		m.moveCursor(-1)
+		m.moveActiveCursor(-1)
 		return m, nil
 	case "down", "j":
-		m.moveCursor(1)
+		m.moveActiveCursor(1)
 		return m, nil
 	case "enter":
-		if m.activeTab == TabRules && m.rulesSubView == 1 && len(m.snap.Packs) > 0 {
-			p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
-			return m.triggerApplyPack(p.ID)
-		}
-		if m.activeTab == TabAgents && len(m.snap.Agents) > 0 {
-			a := m.snap.Agents[clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)]
-			return m.triggerConnectAgent(a.ID)
-		}
-		m.expanded = !m.expanded
-		return m, nil
+		return m.handleEnterKey()
 	case "o", "ctrl+o":
 		m.expanded = !m.expanded
 		return m, nil
@@ -517,6 +595,23 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 	default:
 		return m.handleCockpitActionKey(keyStr)
 	}
+}
+
+func (m Model) handleEnterKey() (tea.Model, tea.Cmd) {
+	if m.hasSidebar() && m.paneFocus == focusSidebar {
+		m.paneFocus = focusMain
+		return m, nil
+	}
+	if m.activeTab == TabRules && m.rulesSec == 1 && len(m.snap.Packs) > 0 {
+		p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
+		return m.triggerApplyPack(p.ID)
+	}
+	if m.activeTab == TabAgents && m.agentsSec == 0 && len(m.snap.Agents) > 0 {
+		a := m.snap.Agents[clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)]
+		return m.triggerConnectAgent(a.ID)
+	}
+	m.expanded = !m.expanded
+	return m, nil
 }
 
 func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
@@ -533,7 +628,7 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 		m.refreshing = true
 		m.setToast("Refreshing…", false)
 		return m, m.fetchSnapshotCmd()
-	case "t":
+	case "i":
 		m.altScreen = !m.altScreen
 		if m.altScreen {
 			m.setToast("Switched to Fullscreen renderer", false)
@@ -547,15 +642,12 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "p":
-		if m.activeTab == TabReceipts {
+		if m.activeTab == TabProofs || m.activeTab == TabHome {
 			return m.triggerOpenProof()
 		}
 		return m, nil
 	case "d":
-		if m.activeTab == TabSettings {
-			return m.triggerDoctor()
-		}
-		return m, nil
+		return m.triggerDoctor()
 	case "a":
 		if len(m.snap.Escalations) > 0 {
 			return m.triggerEscalationDecision(true)
@@ -613,6 +705,11 @@ func (m *Model) stepCommandPalette(delta int) {
 }
 
 func (m Model) handleEscapeKey() (tea.Model, tea.Cmd) {
+	if m.activeTab == TabRules && m.lastRuleTest != nil {
+		m.lastRuleTest = nil
+		m.escArmed = false
+		return m, nil
+	}
 	if m.expanded {
 		m.expanded = false
 		m.escArmed = false
@@ -647,7 +744,7 @@ func (m *Model) pushEvent(ev ActivityEvent) {
 }
 
 // View renders the declarative Bubble Tea v2 view:
-// AltScreen defaults on (toggled live via `t` / `:tui`) and MouseMode stays None so native
+// AltScreen defaults on (toggled live via `i` / `:tui`) and MouseMode stays None so native
 // terminal text selection and copy/paste never break.
 func (m Model) View() tea.View {
 	var body string

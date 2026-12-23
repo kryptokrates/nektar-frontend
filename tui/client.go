@@ -59,6 +59,14 @@ type wireRuleExplanation struct {
 	PlainSentence string `json:"plainSentence"`
 }
 
+type wireLawBookFact struct {
+	Seq        int64    `json:"seq"`
+	Tier       int      `json:"tier"`
+	Domain     string   `json:"domain"`
+	Atoms      []string `json:"atoms"`
+	Annotation string   `json:"annotation"`
+}
+
 type wireLawBookContents struct {
 	Summary struct {
 		PolicyRoot string `json:"policyRoot"`
@@ -66,7 +74,11 @@ type wireLawBookContents struct {
 	} `json:"summary"`
 	PolicyRules          []string              `json:"policyRules"`
 	ExplainedPolicyRules []wireRuleExplanation `json:"explainedPolicyRules"`
+	Facts                []wireLawBookFact     `json:"facts"`
 	Rules                []struct {
+		Seq       int64                 `json:"seq"`
+		Tier      int                   `json:"tier"`
+		Domain    string                `json:"domain"`
 		Clauses   []string              `json:"clauses"`
 		Explained []wireRuleExplanation `json:"explained"`
 	} `json:"rules"`
@@ -220,8 +232,7 @@ func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	}
 
 	if d.cfg.JudgeURL != "" {
-		runAsync(func() { d.fetchRulesCoreAndReceipts(ctx, &mu, &snap) })
-		runAsync(func() { d.fetchRulesAndEscalations(ctx, &mu, &snap) })
+		runAsync(func() { d.fetchRulesSubsystem(ctx, &mu, &snap) })
 		runAsync(func() { d.fetchSettingsAndHealth(ctx, &mu, &snap) })
 	}
 	if d.cfg.MemoryURL != "" {
@@ -249,7 +260,7 @@ func deriveRuleMode(disc DisciplineInfo, offline bool) RuleMode {
 	}
 }
 
-func (d *HTTPDataSource) fetchRulesCoreAndReceipts(ctx context.Context, mu *sync.Mutex, snap *Snapshot) {
+func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex, snap *Snapshot) {
 	var health struct {
 		OK          bool   `json:"ok"`
 		PID         int    `json:"pid"`
@@ -258,8 +269,12 @@ func (d *HTTPDataSource) fetchRulesCoreAndReceipts(ctx context.Context, mu *sync
 		IdentityPub string `json:"identityPub"`
 	}
 	if err := d.doLoopbackJSON(ctx, d.judgePublicTarget(), http.MethodGet, "/v1/health", nil, &health); err != nil || !health.OK {
+		mu.Lock()
+		snap.Rules = buildDisciplineOnlyRules(snap.Discipline)
+		mu.Unlock()
 		return
 	}
+
 	var st struct {
 		Network     string   `json:"network"`
 		IdentityPub string   `json:"identityPub"`
@@ -271,7 +286,25 @@ func (d *HTTPDataSource) fetchRulesCoreAndReceipts(ctx context.Context, mu *sync
 		Shards      []string `json:"shards"`
 	}
 	_ = d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/status", nil, &st)
-	receipts := d.fetchVerdictTransitions(ctx, st.Shards)
+
+	var subWG sync.WaitGroup
+	var receipts []ReceiptItem
+	var spaceBooks []SpaceRuleBook
+
+	subWG.Add(3)
+	go func() {
+		defer subWG.Done()
+		receipts = d.fetchVerdictTransitions(ctx, st.Shards)
+	}()
+	go func() {
+		defer subWG.Done()
+		d.fetchRulesAndEscalations(ctx, mu, snap)
+	}()
+	go func() {
+		defer subWG.Done()
+		spaceBooks = d.fetchSpaceRuleBooks(ctx, st.Shards)
+	}()
+	subWG.Wait()
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -290,6 +323,7 @@ func (d *HTTPDataSource) fetchRulesCoreAndReceipts(ctx context.Context, mu *sync
 	snap.RulesEngine.SPVHeight = st.Height
 	snap.RulesEngine.LawBooks = st.Shards
 	snap.Receipts = append(snap.Receipts, receipts...)
+	snap.SpaceRuleBooks = spaceBooks
 }
 
 func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []string) []ReceiptItem {

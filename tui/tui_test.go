@@ -34,6 +34,9 @@ type mockDataSource struct {
 	handoffCopied     bool
 	startedEngines    bool
 	connectedAgent    string
+	testedSpace       string
+	testedInput       string
+	testResult        RuleTestResult
 }
 
 func (m *mockDataSource) FetchSnapshot(_ context.Context) (Snapshot, error) {
@@ -116,6 +119,28 @@ func (m *mockDataSource) ConnectAgent(_ context.Context, agentID string) (string
 	return "Connected " + agentID, nil
 }
 
+func (m *mockDataSource) TestRule(_ context.Context, space, input string) (RuleTestResult, error) {
+	m.testedSpace = space
+	m.testedInput = input
+	if m.testResult.Verdict != "" {
+		res := m.testResult
+		if res.Input == "" {
+			res.Input = input
+		}
+		if res.Space == "" {
+			res.Space = space
+		}
+		return res, nil
+	}
+	return RuleTestResult{
+		Input:     input,
+		Space:     space,
+		Verdict:   "BLOCKED",
+		Reason:    "Blocked outside AI before execution",
+		ElapsedMs: 4,
+	}, nil
+}
+
 func (m *mockDataSource) SubscribeEvents(_ context.Context) (<-chan ActivityEvent, error) {
 	ch := make(chan ActivityEvent)
 	close(ch)
@@ -183,9 +208,36 @@ func sampleSnapshot() Snapshot {
 		Rules: []RuleItem{
 			{
 				Badge:         "[BLOCK]",
+				Category:      ruleCatTerminal,
+				Title:         "Force-push Git (`git push --force`)",
+				Why:           "Protects your Git history",
 				Scope:         "Base Safety (Public)",
-				PlainSentence: "Running shell commands matching \"git push --force\"",
+				PlainSentence: "Your AI cannot force-push and overwrite shared Git history.",
 				RawClause:     `forbid_tool(Actor, "shell", Target) :- :string:contains(Target, "git push --force").`,
+			},
+		},
+		SpaceRuleBooks: []SpaceRuleBook{
+			{
+				Space: "finance",
+				Rules: []RuleItem{
+					{
+						Badge:         "[ALLOW]",
+						Category:      ruleCatSpend,
+						Title:         "Spend within your budget limit",
+						Why:           "Only when authorized & under your cap",
+						Scope:         "Project · finance",
+						PlainSentence: "Authorized agents may spend up to your configured limit when not revoked.",
+						RawClause:     `can_spend(A, C, Amt) :- spend_request(A, C, Amt), tx_limit(C, Max), :le(Amt, Max).`,
+					},
+				},
+				Facts: []FactItem{
+					{
+						Atom:      `tx_limit("eur", 5000)`,
+						PlainText: "Spending limit: 5000 EUR",
+						Domain:    "treasury",
+						Zone:      "Working Memory",
+					},
+				},
 			},
 		},
 		Triggers: []TriggerStat{
@@ -257,9 +309,9 @@ func typeString(m Model, s string) Model {
 	return m
 }
 
-func TestSevenSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
+func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	wantLabels := []string{"Pulse", "Brain", "Rules", "Receipts", "History", "Agents", "Settings"}
+	wantLabels := []string{"Home", "Brain", "Rules", "Proofs", "Agents"}
 	if len(dashboardTabs) != len(wantLabels) {
 		t.Fatalf("expected %d one-word views, got %d", len(wantLabels), len(dashboardTabs))
 	}
@@ -267,6 +319,10 @@ func TestSevenSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		if strings.Contains(tab.Label, " ") || tab.Label != wantLabels[i] {
 			t.Errorf("tab[%d] = %q, want single-word %q", i, tab.Label, wantLabels[i])
 		}
+	}
+	// Legacy tab names still map gracefully via ParseTabName.
+	if ParseTabName("pulse") != TabHome || ParseTabName("receipts") != TabProofs || ParseTabName("history") != TabProofs || ParseTabName("settings") != TabAgents {
+		t.Fatal("ParseTabName broke legacy tab aliases")
 	}
 
 	ds := &mockDataSource{snap: sampleSnapshot()}
@@ -281,14 +337,12 @@ func TestSevenSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 	if v.MouseMode != tea.MouseModeNone {
 		t.Fatalf("expected MouseModeNone to preserve native terminal text selection/copy, got %v", v.MouseMode)
 	}
-
-	// Normal cockpit mode must NOT render a permanent chat/shell prompt box.
 	if strings.Contains(v.Content, "❯") {
 		t.Fatal("normal cockpit view must not render a permanent ❯ prompt box")
 	}
 
-	// Walk all 7 views using direct 1..7 keys and verify borderless hairline design & clean terminology.
-	for i := 1; i <= 7; i++ {
+	// Walk all 5 views using direct 1..5 keys and verify borderless hairline design & clean terminology.
+	for i := 1; i <= 5; i++ {
 		updated, _ := m.Update(tea.KeyPressMsg{Code: rune('0' + i), Text: string(rune('0' + i))})
 		m = updated.(Model)
 		if int(m.activeTab) != i-1 {
@@ -314,18 +368,26 @@ func TestSevenSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		}
 	}
 
-	// Enter expands detail inspector; `v` cycles History subviews.
-	updated, _ := m.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
+	// Unified Finder ← / ↓ / → navigation walks Proofs sections (Receipts -> Proof Cards -> Traces -> Commits -> Access Log).
+	updated, _ := m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	m = updated.(Model)
-	for sub := 0; sub < 3; sub++ {
-		if m.historySubView != sub {
-			t.Fatalf("expected historySubView=%d, got %d", sub, m.historySubView)
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m = updated.(Model)
+	if m.paneFocus != focusSidebar {
+		t.Fatal("expected Left arrow to focus Finder sidebar")
+	}
+	for sec := 0; sec < 5; sec++ {
+		if m.proofsSec != sec {
+			t.Fatalf("expected proofsSec=%d, got %d", sec, m.proofsSec)
 		}
-		updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-		m = updated.(Model)
 		_ = m.View().Content
-		updated, _ = m.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+		updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m = updated.(Model)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m = updated.(Model)
+	if m.paneFocus != focusMain {
+		t.Fatal("expected Right arrow to return focus to Main list")
 	}
 }
 
@@ -386,8 +448,8 @@ func TestOnDemandSearchRememberAutoVerifyAndCommandPalette(t *testing.T) {
 		t.Fatal("expected auto-verify command")
 	}
 	_ = cmd()
-	if ds.verifiedToken != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" || m.activeTab != TabReceipts {
-		t.Fatalf("expected Receipts auto-verify, tok=%q tab=%d", ds.verifiedToken, m.activeTab)
+	if ds.verifiedToken != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" || m.activeTab != TabProofs {
+		t.Fatalf("expected Proofs auto-verify, tok=%q tab=%d", ds.verifiedToken, m.activeTab)
 	}
 
 	// 4. Pressing `:` opens fuzzy command palette (`syn` -> `sync`), Tab completes, Enter executes.
@@ -415,11 +477,11 @@ func TestOnDemandSearchRememberAutoVerifyAndCommandPalette(t *testing.T) {
 		t.Fatal("expected SyncNow called")
 	}
 
-	// 5. Direct `t` toggles AltScreen <-> Inline scrollback.
-	next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	// 5. Direct `i` toggles AltScreen <-> Inline scrollback.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
 	m = next.(Model)
 	if m.View().AltScreen {
-		t.Fatal("expected `t` to switch to Inline mode (AltScreen=false)")
+		t.Fatal("expected `i` to switch to Inline mode (AltScreen=false)")
 	}
 
 	// 6. Esc cancels an open input overlay cleanly without quitting; `q` quits in cockpit mode.
@@ -906,8 +968,8 @@ func TestSplitMasterDetailSilentAutoBootAndAgentConnect(t *testing.T) {
 		t.Fatalf("expected live right-pane Rules inspector on 120-col terminal without pressing Enter:\n%s", wideRules)
 	}
 
-	// 2. Pressing 6 (Agents) -> Enter triggers ConnectAgent right inside the cockpit.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '6', Text: "6"})
+	// 2. Pressing 5 (Agents) -> Enter triggers ConnectAgent right inside the cockpit.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
 	m = next.(Model)
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
@@ -939,5 +1001,149 @@ func TestSplitMasterDetailSilentAutoBootAndAgentConnect(t *testing.T) {
 	_, secondCmd := am.Update(snapshotMsg{snap: Snapshot{}})
 	if secondCmd != nil {
 		t.Fatal("expected silent auto-boot to trigger at most once per launch")
+	}
+}
+
+func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 7, "version": "1.3.0", "network": "main"})
+		case "/v1/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"network": "main", "shards": []string{"safety", "governance", "finance", "empty-shard"}})
+		case "/v1/lawbook/safety/contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"explainedPolicyRules": []map[string]any{
+					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- context_attr("gate_target", T), :string:contains(T, "rm -rf").`, "plainSentence": `Blocks rm -rf`},
+				},
+			})
+		case "/v1/lawbook/finance/contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"summary": map[string]any{"policyRoot": "p1", "rulesRoot": "r1"},
+				// Node-global PolicyRules MUST NOT be duplicated inside Project Space view.
+				"explainedPolicyRules": []map[string]any{
+					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- context_attr("gate_target", T), :string:contains(T, "rm -rf").`, "plainSentence": `Blocks rm -rf`},
+				},
+				"rules": []map[string]any{
+					{
+						"seq": 1, "tier": 25, "domain": "treasury",
+						"explained": []map[string]any{
+							{"kind": "permission", "rawClause": `can_spend(A, C, Amt) :- spend_request(A, C, Amt), tx_limit(C, Max), :le(Amt, Max).`, "plainSentence": `ALLOW: can_spend(A, C, Amt)`},
+						},
+					},
+				},
+				"facts": []map[string]any{
+					{
+						"seq": 1, "tier": 25, "domain": "treasury",
+						"atoms":      []string{`tx_limit("eur", 5000)`, `agent_role("agent-1", "trader")`},
+						"annotation": "Treasury spending limits",
+					},
+				},
+			})
+		case "/v1/tools/adjudicate":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"verdict":      "PROVEN",
+				"receiptToken": "nektarr1.LIVE_QUERY_PROOF",
+				"truthNote":    "Derived cleanly from finance Law Book",
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer judgeSrv.Close()
+
+	ds := NewHTTPDataSource(Config{Network: "main", JudgeURL: judgeSrv.URL})
+	snap, err := ds.FetchSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("FetchSnapshot failed: %v", err)
+	}
+	if len(snap.Rules) != 1 {
+		t.Fatalf("expected 1 global system rule, got %d", len(snap.Rules))
+	}
+	if len(snap.SpaceRuleBooks) != 1 || snap.SpaceRuleBooks[0].Space != "finance" {
+		t.Fatalf("expected 1 non-empty Project Space (finance), got %+v", snap.SpaceRuleBooks)
+	}
+	fin := snap.SpaceRuleBooks[0]
+	if len(fin.Rules) != 1 || len(fin.Facts) != 2 {
+		t.Fatalf("expected 1 space rule & 2 facts in finance (without duplicated global policy), got rules=%d facts=%d", len(fin.Rules), len(fin.Facts))
+	}
+	if fin.Facts[0].PlainText != "Spending limit: 5000 EUR" {
+		t.Fatalf("unexpected humanized fact: %+v", fin.Facts[0])
+	}
+
+	// Test direct Mangle query via HTTPDataSource.TestRule against /v1/tools/adjudicate.
+	res, err := ds.TestRule(context.Background(), "finance", `can_spend("agent-1", "eur", 4500)`)
+	if err != nil || res.Verdict != "PROVEN" || res.Receipt != "nektarr1.LIVE_QUERY_PROOF" {
+		t.Fatalf("expected live PROVEN adjudication on finance, got res=%+v err=%v", res, err)
+	}
+
+	// Verify 3-column Rules Finder UI shows SYSTEM vs PROJECT SPACES and switches to finance via ← + ↓×3.
+	mock := &mockDataSource{snap: sampleSnapshot()}
+	mock.snap.Impact.LatestTitle = "adff7ae7-1c6d-4d0f-a68a-6ed431a59e2e"
+	mock.snap.Doctor = DoctorSnapshot{
+		Available: true,
+		Verdict:   "red",
+		Checks:    []DoctorCheckItem{{Name: "memory_hooks", Status: "red", Detail: "Cursor hook missing"}},
+	}
+
+	m := NewModel(context.Background(), Config{Version: "1.3.0", SkipIntro: true, InitialTab: TabHome}, mock)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 124, Height: 34})
+	m = next.(Model)
+	next, _ = m.Update(snapshotMsg{snap: mock.snap})
+	m = next.(Model)
+
+	homeView := SanitizeText(m.View().Content)
+	if strings.Contains(homeView, "adff7ae7-1c6d") {
+		t.Fatalf("Home view must never render raw UUID in Latest:\n%s", homeView)
+	}
+	if !strings.Contains(homeView, "Fix flaky OAuth refresh") {
+		t.Fatalf("Home view should fall back to latest session PromptGoal:\n%s", homeView)
+	}
+	if !strings.Contains(homeView, "memory_hooks") || strings.Contains(homeView, "Settings!") {
+		t.Fatalf("Home view should display plain-English Doctor attention banner instead of cryptic Settings!:\n%s", homeView)
+	}
+
+	// Jump to Rules (3), focus sidebar (←), move down 3 times to select `finance` project space.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m = next.(Model)
+	for range 3 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = next.(Model)
+	}
+	rulesFinView := SanitizeText(m.View().Content)
+	for _, want := range []string{"SYSTEM · ALL AGENTS", "PROJECT SPACES", "BUSINESS RULES", "STORED FACTS", "Spending limit: 5000 EUR"} {
+		if !strings.Contains(rulesFinView, want) {
+			t.Errorf("Project Space Rules view missing %q:\n%s", want, rulesFinView)
+		}
+	}
+
+	// Press `t` to open Live Rule Tester, run command, verify verdict renders in Inspector, Esc dismisses.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	m = next.(Model)
+	if m.inputMode != inputTestRule {
+		t.Fatalf("expected inputTestRule on t, got %v", m.inputMode)
+	}
+	m = typeString(m, "git push --force")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected TestRule command on Enter")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	testedView := SanitizeText(m.View().Content)
+	if !strings.Contains(testedView, "BLOCKED") || !strings.Contains(testedView, "git push --force") {
+		t.Fatalf("expected Live Rule Tester verdict in Inspector:\n%s", testedView)
+	}
+	if mock.testedSpace != "finance" || mock.testedInput != "git push --force" {
+		t.Fatalf("unexpected TestRule args: space=%q input=%q", mock.testedSpace, mock.testedInput)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.lastRuleTest != nil {
+		t.Fatal("expected Esc to dismiss Live Rule Tester result card")
 	}
 }

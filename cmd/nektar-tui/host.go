@@ -122,6 +122,9 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 			}
 			return "Connected & protected detected AI agents", nil
 		},
+		TestRule: func(ctx context.Context, space, input string) (tui.RuleTestResult, error) {
+			return runNektarRuleTestCLI(ctx, effNet, dataDirFlag, space, input)
+		},
 	}
 }
 
@@ -602,20 +605,77 @@ func findNektarCLI() string {
 }
 
 func runNektarCLI(ctx context.Context, args ...string) error {
+	_, err := runNektarCLIOutput(ctx, args...)
+	return err
+}
+
+func runNektarCLIOutput(ctx context.Context, args ...string) ([]byte, error) {
 	bin := findNektarCLI()
 	if bin == "" {
-		return errors.New("`nektar` CLI not found on PATH — install Nektar from https://github.com/kryptokrates/nektar")
+		return nil, errors.New("`nektar` CLI not found on PATH — install Nektar from https://github.com/kryptokrates/nektar")
 	}
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // local co-installed nektar CLI binary
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
-			return errors.New(msg)
+			return out, errors.New(msg)
 		}
-		return err
+		return out, err
 	}
-	return nil
+	return out, nil
+}
+
+func runNektarRuleTestCLI(ctx context.Context, effNet, dataDirFlag, space, input string) (tui.RuleTestResult, error) {
+	args := []string{"protect", "--test", input, "--json"}
+	if strings.TrimSpace(space) != "" {
+		args = append(args, "--shard", strings.TrimSpace(space))
+	}
+	if strings.TrimSpace(effNet) != "" {
+		args = append(args, "--network", strings.TrimSpace(effNet))
+	}
+	if strings.TrimSpace(dataDirFlag) != "" {
+		args = append(args, "--data-dir", strings.TrimSpace(dataDirFlag))
+	}
+	out, err := runNektarCLIOutput(ctx, args...)
+	if err != nil && len(out) == 0 {
+		return tui.RuleTestResult{}, err
+	}
+	var raw struct {
+		Allowed   bool   `json:"allowed"`
+		Verdict   string `json:"verdict"`
+		ElapsedMs int64  `json:"elapsedMs"`
+		Receipt   string `json:"receipt"`
+		Message   string `json:"message"`
+	}
+	if json.Unmarshal(out, &raw) != nil {
+		if err != nil {
+			return tui.RuleTestResult{}, err
+		}
+		return tui.RuleTestResult{Input: input, Space: space, Verdict: "ALLOWED", Reason: tui.SanitizeText(string(out))}, nil
+	}
+	verdict := strings.ToUpper(strings.TrimSpace(raw.Verdict))
+	if !raw.Allowed && (verdict == "" || verdict == "DENIED") {
+		verdict = "BLOCKED"
+	} else if raw.Allowed && verdict == "" {
+		verdict = "ALLOWED"
+	}
+	reason := strings.TrimSpace(raw.Message)
+	if reason == "" {
+		if raw.Allowed {
+			reason = "Allowed by active Rules"
+		} else {
+			reason = "Blocked outside the AI before execution"
+		}
+	}
+	return tui.RuleTestResult{
+		Input:     input,
+		Space:     space,
+		Verdict:   verdict,
+		Reason:    reason,
+		Receipt:   raw.Receipt,
+		ElapsedMs: raw.ElapsedMs,
+	}, nil
 }
 
 func verifyViaCLIOrDaemon(ctx context.Context, ds *tui.HTTPDataSource, tok string, jsonOut bool, out io.Writer) error {

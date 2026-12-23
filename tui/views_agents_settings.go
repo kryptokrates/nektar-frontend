@@ -10,7 +10,51 @@ import (
 
 func (m Model) renderAgentsTab(width, height int) string {
 	innerW := max(width-4, 52)
-	leftW, rightW := m.splitWidths(innerW)
+	sideW, mainW, detailW := m.threeColWidths(innerW)
+
+	top := m.renderAgentsStatusBar(innerW)
+	bodyH := max(height-3, 5)
+
+	healthBadge := "—"
+	healthAlert := false
+	if m.snap.Doctor.Available {
+		switch m.snap.Doctor.Verdict {
+		case "green":
+			healthBadge = "PASS"
+		case "amber":
+			healthBadge = "WARN"
+			healthAlert = true
+		case "red":
+			healthBadge = "FAIL"
+			healthAlert = true
+		}
+	}
+
+	entries := []sidebarEntry{
+		{Header: "AGENTS & SYSTEM"},
+		{Label: "AI Agents", Count: fmt.Sprintf("%d", len(m.snap.Agents))},
+		{Label: "Health", Count: healthBadge, Alert: healthAlert},
+		{Label: "Sync & Backups"},
+		{Label: "Hubs", Count: fmt.Sprintf("%d", len(m.snap.Hubs))},
+	}
+	sidebar := m.renderSidebarColumn(sideW, bodyH, entries, m.agentsSec, m.paneFocus == focusSidebar)
+
+	var main, detail string
+	switch m.agentsSec {
+	case 1:
+		main, detail = m.renderHealthChecksPane(mainW, detailW, bodyH)
+	case 2:
+		main, detail = m.renderSyncBackupPane(mainW, detailW)
+	case 3:
+		main, detail = m.renderHubsPane(mainW, detailW, bodyH)
+	default:
+		main, detail = m.renderAIAgentsPane(mainW, detailW, bodyH)
+	}
+
+	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n\n" + m.renderFinderLayout(innerW, bodyH, sidebar, main, detail))
+}
+
+func (m Model) renderAgentsStatusBar(width int) string {
 	docked, armed := 0, 0
 	for _, a := range m.snap.Agents {
 		if a.Docked {
@@ -20,17 +64,22 @@ func (m Model) renderAgentsTab(width, height int) string {
 			armed++
 		}
 	}
-	top := fmt.Sprintf("%s  %s · %s  %s",
-		m.styles.sectionTitle.Render("Agents"),
-		m.styles.badgeOK.Render(fmt.Sprintf("%d connected", docked)),
-		m.styles.badgeWarn.Render(fmt.Sprintf("%d protected", armed)),
-		m.styles.subtle.Render("(Enter to connect / update)"),
-	)
+	left := m.styles.sectionTitle.Render("Agents") + "  " +
+		m.styles.badgeOK.Render(fmt.Sprintf("%d connected", docked)) +
+		m.styles.muted.Render(" · ") +
+		m.styles.badgeWarn.Render(fmt.Sprintf("%d protected", armed))
+	right := m.styles.subtle.Render("←→ pane · Enter connect · d health")
+	if lipgloss.Width(left)+lipgloss.Width(right)+2 <= width {
+		gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 2)
+		return left + strings.Repeat(" ", gap) + right
+	}
+	return left
+}
 
+func (m Model) renderAIAgentsPane(mainW, detailW, maxHeight int) (main, detail string) {
 	lines := []string{
-		top,
-		"",
-		m.styles.subtle.Render(fmt.Sprintf("  %-16s %-10s %-9s %s", "AGENT", "BRAIN", "RULES", "LAST HOOK")),
+		m.styles.sectionTitle.Render(fmt.Sprintf("Connected AI Agents (%d)", len(m.snap.Agents))),
+		m.styles.subtle.Render(fmt.Sprintf("  %-14s %-10s %s", "AGENT", "BRAIN", "RULES")),
 	}
 	if len(m.snap.Agents) == 0 {
 		lines = append(lines,
@@ -38,14 +87,11 @@ func (m Model) renderAgentsTab(width, height int) string {
 			m.styles.muted.Render("  No AI agents detected yet (or Brain daemon stopped)."),
 			m.styles.value.Render("  Press ")+m.styles.keyHint.Render("s")+m.styles.value.Render(" to start engines, or run `")+m.styles.keyHint.Render("nektar setup")+m.styles.value.Render("`."),
 		)
-		return lipgloss.NewStyle().Padding(0, 2).Render(strings.Join(lines, "\n"))
+		return strings.Join(lines, "\n"), m.styles.muted.Render("Supports Claude Code, Cursor, Codex CLI, Gemini CLI, Hermes, and OpenClaw.")
 	}
 
 	cur := clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)
-	maxRows := max(height-4, 3)
-	if !m.isSplitLayout(innerW) && m.expanded {
-		maxRows = max(maxRows-5, 2)
-	}
+	maxRows := max(maxHeight-3, 3)
 	start := max(cur-maxRows+1, 0)
 	end := min(start+maxRows, len(m.snap.Agents))
 
@@ -55,32 +101,25 @@ func (m Model) renderAgentsTab(width, height int) string {
 		if a.Docked {
 			brainBadge = m.styles.badgeOK.Render("CONNECTED ")
 		}
-		rulesBadge := m.styles.badgeMuted.Render("unarmed  ")
+		rulesBadge := m.styles.badgeMuted.Render("unarmed")
 		if a.RulesArmed {
-			rulesBadge = m.styles.badgeWarn.Render("ARMED    ")
+			rulesBadge = m.styles.badgeWarn.Render("ARMED  ")
 		}
-		lastHook := "not seen"
-		if a.LastSeenAt > 0 {
-			lastHook = formatAgeShort(time.Since(time.UnixMilli(a.LastSeenAt))) + " ago"
-		} else if !a.Docked {
-			lastHook = "—"
-		}
-		row := fmt.Sprintf("%-16s %s %s %s",
-			truncateEllipsis(firstNonEmpty(a.Label, a.ID), 16),
+		row := fmt.Sprintf("%-14s %s %s",
+			truncateEllipsis(firstNonEmpty(a.Label, a.ID), min(14, max(mainW-22, 10))),
 			brainBadge,
 			rulesBadge,
-			truncateEllipsis(lastHook, max(leftW-40, 10)),
 		)
-		if i == cur {
+		if i == cur && m.paneFocus == focusMain {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
+		} else if i == cur {
+			lines = append(lines, m.styles.valueStrong.Render("● "+row))
 		} else {
 			lines = append(lines, m.styles.rowNormal.Render("  "+row))
 		}
 	}
 
-	master := strings.Join(lines, "\n")
-	detail := m.renderAgentDetailBody(m.snap.Agents[cur], rightW)
-	return lipgloss.NewStyle().Padding(0, 2).Render(m.renderMasterDetail(innerW, height, master, detail))
+	return strings.Join(lines, "\n"), m.renderAgentDetailBody(m.snap.Agents[cur], detailW)
 }
 
 func (m Model) renderAgentDetailBody(a AgentItem, width int) string {
@@ -92,7 +131,11 @@ func (m Model) renderAgentDetailBody(a AgentItem, width int) string {
 			hooksState = "disabled"
 		}
 	}
-	nextAction := "Connected and protected. Press Enter to reconcile/update."
+	lastHook := "not seen yet"
+	if a.LastSeenAt > 0 {
+		lastHook = formatAgeShort(time.Since(time.UnixMilli(a.LastSeenAt))) + " ago"
+	}
+	nextAction := "Connected & protected. Press Enter to reconcile/update."
 	switch {
 	case !a.Docked:
 		nextAction = "Press Enter to connect & arm " + SanitizeText(firstNonEmpty(a.Label, a.ID))
@@ -101,48 +144,87 @@ func (m Model) renderAgentDetailBody(a AgentItem, width int) string {
 	case !a.RulesArmed:
 		nextAction = "Press Enter to arm Rules for " + SanitizeText(firstNonEmpty(a.Label, a.ID))
 	}
+	valW := max(width-11, 16)
 	return strings.Join([]string{
 		m.styles.sectionTitle.Render("Agent · " + SanitizeText(firstNonEmpty(a.Label, a.ID))),
 		"",
-		m.styles.label.Render("Health  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(a.Health), "ready")),
-		m.styles.label.Render("Hooks   ") + m.styles.value.Render(fmt.Sprintf("%s · %d sessions", hooksState, a.Calls)),
-		m.styles.label.Render("Action  ") + m.styles.keyHint.Render(truncateEllipsis(nextAction, max(width-10, 16))),
+		m.styles.label.Render("Health   ") + m.styles.value.Render(firstNonEmpty(SanitizeText(a.Health), "ready")),
+		m.styles.label.Render("Hooks    ") + m.styles.value.Render(fmt.Sprintf("%s · %d sessions", hooksState, a.Calls)),
+		m.styles.label.Render("Last hit ") + m.styles.muted.Render(lastHook),
+		m.styles.label.Render("Action   ") + m.styles.keyHint.Render(truncateEllipsis(nextAction, valW)),
 	}, "\n")
 }
 
-func (m Model) renderSettingsTab(width, height int) string {
-	innerW := max(width-4, 52)
-	leftW, rightW := m.splitWidths(innerW)
-	subBar := m.renderSettingsSubBar(innerW)
+func (m Model) renderHealthChecksPane(mainW, detailW, maxHeight int) (main, detail string) {
+	docBadge := m.styles.badgeMuted.Render("—")
+	if m.snap.Doctor.Available {
+		switch m.snap.Doctor.Verdict {
+		case "green":
+			docBadge = m.styles.badgeOK.Render("PASS")
+		case "amber":
+			docBadge = m.styles.badgeWarn.Render("WARN")
+		case "red":
+			docBadge = m.styles.badgeBad.Render("FAIL")
+		}
+	}
+	lines := []string{
+		m.styles.sectionTitle.Render(fmt.Sprintf("Health Checks (%d)", len(m.snap.Doctor.Checks))) + "  " + docBadge,
+	}
+	checks := m.snap.Doctor.Checks
+	if len(checks) == 0 {
+		lines = append(lines, "", m.styles.muted.Render("  Press d to run live health diagnostics."))
+		return strings.Join(lines, "\n"), m.styles.muted.Render("Doctor verifies local daemons, hooks, credentials, and Brain hygiene.")
+	}
+	cur := clampInt(m.cursors[TabAgents], 0, len(checks)-1)
+	maxRows := max(maxHeight-2, 3)
+	start := max(cur-maxRows+1, 0)
+	end := min(start+maxRows, len(checks))
 
-	if m.isSplitLayout(innerW) {
-		listH := max(height-3, 5)
-		var master string
-		if m.settingsSubView == 1 {
-			master = m.renderHubsList(leftW, listH)
+	for i := start; i < end; i++ {
+		c := checks[i]
+		row := fmt.Sprintf("%s %-16s %s",
+			m.renderDoctorStatus(c.Status),
+			truncateEllipsis(c.Name, 16),
+			truncateEllipsis(c.Detail, max(mainW-27, 10)),
+		)
+		if i == cur && m.paneFocus == focusMain {
+			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
+		} else if i == cur {
+			lines = append(lines, m.styles.valueStrong.Render("● "+row))
 		} else {
-			master = m.renderDoctorChecksList(leftW, listH, false)
+			lines = append(lines, m.styles.rowNormal.Render("  "+row))
 		}
-		detail := m.renderSettingsOverview(rightW)
-		if m.settingsSubView == 0 && len(m.snap.Doctor.Checks) > 0 {
-			c := m.snap.Doctor.Checks[clampInt(m.cursors[TabSettings], 0, len(m.snap.Doctor.Checks)-1)]
-			detail += "\n\n" + m.renderDoctorCheckDetail(c, rightW)
-		}
-		return lipgloss.NewStyle().Padding(0, 2).Render(subBar + "\n\n" + m.renderMasterDetail(innerW, listH, master, detail))
 	}
-
-	summary := m.renderSettingsOverview(innerW)
-	listH := max(height-lipgloss.Height(summary)-4, 4)
-	var body string
-	if m.settingsSubView == 1 {
-		body = m.renderHubsList(innerW, listH)
-	} else {
-		body = m.renderDoctorChecksList(innerW, listH, m.expanded)
-	}
-	return lipgloss.NewStyle().Padding(0, 2).Render(summary + "\n\n" + subBar + "\n" + body)
+	return strings.Join(lines, "\n"), m.renderDoctorCheckDetail(checks[cur], detailW)
 }
 
-func (m Model) renderSettingsOverview(width int) string {
+func (m Model) renderDoctorCheckDetail(c DoctorCheckItem, width int) string {
+	detailLines := []string{
+		m.styles.sectionTitle.Render("Check · "+SanitizeText(c.Name)) + "  " + m.renderDoctorStatus(c.Status),
+		"",
+		m.styles.value.Render(truncateEllipsis(c.Detail, max(width*3, 80))),
+	}
+	if len(m.snap.Doctor.NextSteps) > 0 {
+		detailLines = append(detailLines, "", m.styles.keyHint.Render("Fix: ")+m.styles.value.Render(truncateEllipsis(m.snap.Doctor.NextSteps[0], max(width-8, 16))))
+	}
+	detailLines = append(detailLines, "", m.styles.subtle.Render("Press d to re-run health diagnostics"))
+	return strings.Join(detailLines, "\n")
+}
+
+func (m Model) renderDoctorStatus(st string) string {
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case "green":
+		return m.styles.badgeOK.Render("[PASS]")
+	case "amber":
+		return m.styles.badgeWarn.Render("[WARN]")
+	case "red":
+		return m.styles.badgeBad.Render("[FAIL]")
+	default:
+		return m.styles.badgeMuted.Render("[INFO]")
+	}
+}
+
+func (m Model) renderSyncBackupPane(mainW, detailW int) (main, detail string) {
 	netName := strings.ToUpper(firstNonEmpty(m.snap.Network, m.cfg.Network, "main"))
 	killBadge := m.styles.badgeOK.Render("OFF")
 	if m.snap.RulesEngine.KillSwitch {
@@ -161,135 +243,84 @@ func (m Model) renderSettingsOverview(width int) string {
 			syncState = m.styles.muted.Render("single device (`nektar sync pair`)")
 		}
 	}
-	runtimeVal := m.styles.muted.Render("daemon offline")
-	if mt := m.snap.Metrics; mt.Available {
-		runtimeVal = m.styles.value.Render(fmt.Sprintf("up %s · %s · %.0f goroutines · %s free (%.0f%%) · SPV #%d",
-			formatUptime(mt.UptimeSeconds), formatBytesHuman(mt.HeapAllocBytes), mt.Goroutines,
-			formatBytesHuman(mt.DiskFreeBytes), mt.DiskFreeRatio*100, int64(mt.SPVTipHeight)))
-	}
 	modeNote := string(m.activeMode())
 	if len(m.snap.Discipline.FreezePaths) > 0 {
 		modeNote += " [" + strings.Join(m.snap.Discipline.FreezePaths, ", ") + "]"
 	}
-	lines := []string{
-		m.styles.label.Render("Node    ") + m.styles.valueStrong.Render(netName) + m.styles.muted.Render(" · "+truncateEllipsis(m.cfg.DataDir, max(width-36, 16))) +
-			m.styles.subtle.Render("  ·  Kill ") + killBadge + m.styles.subtle.Render(" (:kill)"),
-		m.styles.label.Render("Mode    ") + m.styles.valueStrong.Render(modeNote) + m.styles.subtle.Render(" (Shift+Tab)  ·  ") +
-			m.styles.label.Render("Backups ") + bkState + m.styles.subtle.Render(" (:backup)"),
-		m.styles.label.Render("Sync    ") + syncState + m.styles.subtle.Render(" (:sync)"),
-		m.styles.label.Render("Runtime ") + runtimeVal,
-	}
-	return strings.Join(lines, "\n")
-}
 
-func (m Model) renderSettingsSubBar(width int) string {
-	docBadge := m.styles.badgeMuted.Render("Doctor: —")
-	if m.snap.Doctor.Available {
-		switch m.snap.Doctor.Verdict {
-		case "green":
-			docBadge = m.styles.badgeOK.Render("Doctor: PASS")
-		case "amber":
-			docBadge = m.styles.badgeWarn.Render("Doctor: WARN")
-		case "red":
-			docBadge = m.styles.badgeBad.Render("Doctor: FAIL")
-		}
+	mainLines := []string{
+		m.styles.sectionTitle.Render("Node, Sync & Backups"),
+		"",
+		m.styles.label.Render("Network ") + m.styles.valueStrong.Render(netName),
+		m.styles.label.Render("DataDir ") + m.styles.muted.Render(truncateEllipsis(m.cfg.DataDir, max(mainW-10, 18))),
+		m.styles.label.Render("Mode    ") + m.styles.valueStrong.Render(modeNote) + m.styles.subtle.Render(" (Shift+Tab)"),
+		m.styles.label.Render("Kill    ") + killBadge + m.styles.subtle.Render(" (:kill)"),
+		m.styles.label.Render("Sync    ") + syncState,
+		m.styles.label.Render("Backups ") + bkState,
 	}
-	sub0 := m.styles.muted.Render("○ Doctor")
-	sub1 := m.styles.muted.Render(fmt.Sprintf("○ Hubs (%d)", len(m.snap.Hubs)))
-	if m.settingsSubView == 0 {
-		sub0 = m.styles.badgeWarn.Render("● Doctor")
+
+	runtimeLines := []string{m.styles.sectionTitle.Render("Runtime & Actions"), ""}
+	if mt := m.snap.Metrics; mt.Available {
+		runtimeLines = append(runtimeLines,
+			m.styles.label.Render("Uptime  ")+m.styles.value.Render(formatUptime(mt.UptimeSeconds)),
+			m.styles.label.Render("Memory  ")+m.styles.value.Render(fmt.Sprintf("%s · %.0f goroutines", formatBytesHuman(mt.HeapAllocBytes), mt.Goroutines)),
+			m.styles.label.Render("Disk    ")+m.styles.value.Render(fmt.Sprintf("%s free (%.0f%%)", formatBytesHuman(mt.DiskFreeBytes), mt.DiskFreeRatio*100)),
+			m.styles.label.Render("SPV Tip ")+m.styles.muted.Render(fmt.Sprintf("#%d", int64(mt.SPVTipHeight))),
+		)
 	} else {
-		sub1 = m.styles.badgeWarn.Render(fmt.Sprintf("● Hubs (%d)", len(m.snap.Hubs)))
+		runtimeLines = append(runtimeLines, m.styles.muted.Render("Local Rules daemon metrics unavailable."))
 	}
-	left := sub0 + "  " + sub1
-	right := docBadge + m.styles.subtle.Render(" · d doctor · v view · :sync · :backup · t inline")
-	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 2)
-	return left + strings.Repeat(" ", gap) + right
+	runtimeLines = append(runtimeLines,
+		"",
+		m.styles.keyHint.Render(":sync  ")+m.styles.muted.Render(truncateEllipsis("Trigger multi-device E2E sync now", max(detailW-9, 16))),
+		m.styles.keyHint.Render(":backup")+m.styles.muted.Render(truncateEllipsis(" Create encrypted WAL backup now", max(detailW-9, 16))),
+		m.styles.keyHint.Render(":kill  ")+m.styles.muted.Render(truncateEllipsis(" Toggle emergency kill switch", max(detailW-9, 16))),
+	)
+	return strings.Join(mainLines, "\n"), strings.Join(runtimeLines, "\n")
 }
 
-func (m Model) renderDoctorChecksList(width, maxHeight int, inlineDetail bool) string {
-	checks := m.snap.Doctor.Checks
-	if len(checks) == 0 {
-		return m.styles.muted.Render("  Press d to run live health diagnostics.")
-	}
-	cur := clampInt(m.cursors[TabSettings], 0, len(checks)-1)
-	maxRows := max(maxHeight-1, 3)
-	if inlineDetail {
-		maxRows = max(maxRows-4, 2)
-	}
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(checks))
-
-	lines := make([]string, 0, end-start)
-	for i := start; i < end; i++ {
-		c := checks[i]
-		row := fmt.Sprintf("%s %-18s %s", m.renderDoctorStatus(c.Status), truncateEllipsis(c.Name, 18), truncateEllipsis(c.Detail, max(width-30, 14)))
-		if i == cur {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
-		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
-		}
-	}
-	if !inlineDetail {
-		return strings.Join(lines, "\n")
-	}
-	return strings.Join(lines, "\n") + "\n\n" + m.styles.gutterAccent.Width(width).Render(m.renderDoctorCheckDetail(checks[cur], width))
-}
-
-func (m Model) renderDoctorCheckDetail(c DoctorCheckItem, width int) string {
-	detailLines := []string{
-		m.styles.sectionTitle.Render("Check · " + SanitizeText(c.Name)),
-		m.styles.value.Render(truncateEllipsis(c.Detail, max(width*2-8, 60))),
-	}
-	if len(m.snap.Doctor.NextSteps) > 0 {
-		detailLines = append(detailLines, m.styles.keyHint.Render("Next: ")+m.styles.value.Render(truncateEllipsis(m.snap.Doctor.NextSteps[0], max(width-10, 16))))
-	}
-	return strings.Join(detailLines, "\n")
-}
-
-func (m Model) renderDoctorStatus(st string) string {
-	switch strings.ToLower(strings.TrimSpace(st)) {
-	case "green":
-		return m.styles.badgeOK.Render("[PASS]")
-	case "amber":
-		return m.styles.badgeWarn.Render("[WARN]")
-	case "red":
-		return m.styles.badgeBad.Render("[FAIL]")
-	default:
-		return m.styles.badgeMuted.Render("[INFO]")
-	}
-}
-
-func (m Model) renderHubsList(width, maxHeight int) string {
+func (m Model) renderHubsPane(mainW, detailW, maxHeight int) (main, detail string) {
+	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Overlay Hubs (%d)", len(m.snap.Hubs)))}
 	if len(m.snap.Hubs) == 0 {
-		return m.styles.muted.Render("  No Hubs reported (join via `nektar hub join https://overlay.nektar.run`).")
+		lines = append(lines, "", m.styles.muted.Render("  No Hubs reported (optional — join via `nektar hub join`)."))
+		return strings.Join(lines, "\n"), m.styles.muted.Render("Nektar works 100% locally without any Hub.")
 	}
-	cur := clampInt(m.cursors[TabSettings], 0, len(m.snap.Hubs)-1)
-	maxRows := max(maxHeight-1, 3)
+	cur := clampInt(m.cursors[TabAgents], 0, len(m.snap.Hubs)-1)
+	maxRows := max(maxHeight-2, 3)
 	start := max(cur-maxRows+1, 0)
 	end := min(start+maxRows, len(m.snap.Hubs))
 
-	lines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		h := m.snap.Hubs[i]
-		badge := m.styles.badgeMuted.Render("[discovered]")
+		badge := m.styles.badgeMuted.Render("[found]")
 		switch {
 		case h.Connected:
-			badge = m.styles.badgeOK.Render("[CONNECTED] ")
+			badge = m.styles.badgeOK.Render("[LIVE] ")
 		case !h.Reachable:
-			badge = m.styles.badgeBad.Render("[offline]   ")
+			badge = m.styles.badgeBad.Render("[down] ")
 		}
-		row := fmt.Sprintf("%s %-22s rtt=%-4dms  %s",
+		row := fmt.Sprintf("%s %-18s %dms",
 			badge,
-			truncateEllipsis(firstNonEmpty(h.Name, shortHost(h.URL)), 22),
+			truncateEllipsis(firstNonEmpty(h.Name, shortHost(h.URL)), min(18, max(mainW-16, 10))),
 			h.LatencyMs,
-			truncateEllipsis(h.URL, max(width-50, 16)),
 		)
-		if i == cur {
+		if i == cur && m.paneFocus == focusMain {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
+		} else if i == cur {
+			lines = append(lines, m.styles.valueStrong.Render("● "+row))
 		} else {
 			lines = append(lines, m.styles.rowNormal.Render("  "+row))
 		}
 	}
-	return strings.Join(lines, "\n")
+	sel := m.snap.Hubs[cur]
+	detail = strings.Join([]string{
+		m.styles.sectionTitle.Render("Hub · " + SanitizeText(firstNonEmpty(sel.Name, shortHost(sel.URL)))),
+		"",
+		m.styles.label.Render("URL     ") + m.styles.value.Render(truncateEllipsis(sel.URL, max(detailW-10, 16))),
+		m.styles.label.Render("Latency ") + m.styles.value.Render(fmt.Sprintf("%d ms", sel.LatencyMs)),
+		m.styles.label.Render("Fee     ") + m.styles.muted.Render(firstNonEmpty(SanitizeText(sel.FeePreset), "standard")),
+		"",
+		m.styles.subtle.Render("Press y to copy Hub URL"),
+	}, "\n")
+	return strings.Join(lines, "\n"), detail
 }

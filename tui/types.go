@@ -6,17 +6,15 @@ import (
 	"time"
 )
 
-// TabID identifies one of the seven single-word views.
+// TabID identifies one of the five single-word cockpit views.
 type TabID int
 
 const (
-	TabPulse TabID = iota
+	TabHome TabID = iota
 	TabBrain
 	TabRules
-	TabReceipts
-	TabHistory
+	TabProofs
 	TabAgents
-	TabSettings
 )
 
 type tabMeta struct {
@@ -26,32 +24,26 @@ type tabMeta struct {
 }
 
 var dashboardTabs = []tabMeta{
-	{ID: TabPulse, Key: "1", Label: "Pulse"},
+	{ID: TabHome, Key: "1", Label: "Home"},
 	{ID: TabBrain, Key: "2", Label: "Brain"},
 	{ID: TabRules, Key: "3", Label: "Rules"},
-	{ID: TabReceipts, Key: "4", Label: "Receipts"},
-	{ID: TabHistory, Key: "5", Label: "History"},
-	{ID: TabAgents, Key: "6", Label: "Agents"},
-	{ID: TabSettings, Key: "7", Label: "Settings"},
+	{ID: TabProofs, Key: "4", Label: "Proofs"},
+	{ID: TabAgents, Key: "5", Label: "Agents"},
 }
 
-// ParseTabName maps a CLI --tab or slash-command name to a TabID.
+// ParseTabName maps a CLI --tab or command name (including legacy names) to a TabID.
 func ParseTabName(raw string) TabID {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "brain", "memory", "2":
 		return TabBrain
 	case "rules", "rule", "shield", "3":
 		return TabRules
-	case "receipts", "receipt", "proof", "proofs", "4":
-		return TabReceipts
-	case "history", "traces", "log", "commits", "5":
-		return TabHistory
-	case "agents", "clients", "6":
+	case "proofs", "proof", "receipts", "receipt", "history", "traces", "log", "commits", "4":
+		return TabProofs
+	case "agents", "clients", "settings", "health", "sync", "doctor", "config", "5", "6", "7":
 		return TabAgents
-	case "settings", "health", "sync", "doctor", "config", "7":
-		return TabSettings
 	default:
-		return TabPulse
+		return TabHome
 	}
 }
 
@@ -108,24 +100,26 @@ type Config struct {
 	CopyHandoff        func(ctx context.Context) (string, error)
 	StartEngines       func(ctx context.Context) (string, error)
 	ConnectAgent       func(ctx context.Context, agentID string) (string, error)
+	TestRule           func(ctx context.Context, space, input string) (RuleTestResult, error)
 }
 
 // Snapshot is an immutable point-in-time aggregate of both local daemons + local state.
 type Snapshot struct {
-	FetchedAt   time.Time
-	Network     string
-	ActiveMode  RuleMode
-	RulesEngine RulesEngineInfo
-	BrainEngine BrainEngineInfo
-	Impact      ImpactStats
-	Hygiene     HygieneStats
-	UndoQueue   []UndoItem
-	Spaces      []SpaceItem
-	Sessions    []SessionItem
-	RulesSpace  string
-	Rules       []RuleItem
-	PolicyRoot  string
-	RulesRoot   string
+	FetchedAt      time.Time
+	Network        string
+	ActiveMode     RuleMode
+	RulesEngine    RulesEngineInfo
+	BrainEngine    BrainEngineInfo
+	Impact         ImpactStats
+	Hygiene        HygieneStats
+	UndoQueue      []UndoItem
+	Spaces         []SpaceItem
+	Sessions       []SessionItem
+	RulesSpace     string
+	Rules          []RuleItem      // System-wide rules applying to all AI agents (kept as Rules for compat)
+	SpaceRuleBooks []SpaceRuleBook // Project/business Law Books with per-space rules & ground facts
+	PolicyRoot     string
+	RulesRoot      string
 	Triggers    []TriggerStat
 	Packs       []PackItem
 	Discipline  DisciplineInfo
@@ -255,6 +249,34 @@ type RuleItem struct {
 	Scope         string // Base Safety (Public) | Space Rules | Discipline
 	PlainSentence string // full plain-English sentence shown in detail view
 	RawClause     string // raw Mangle clause shown in /mangle audit mode
+}
+
+// FactItem represents one structured ground fact stored in a project or business Space.
+type FactItem struct {
+	Atom       string
+	PlainText  string
+	Domain     string
+	Zone       string // Public | Working Memory | Locked Vault
+	Annotation string
+}
+
+// SpaceRuleBook holds business/project-specific rules and ground facts for one Law Book Space.
+type SpaceRuleBook struct {
+	Space      string
+	PolicyRoot string
+	RulesRoot  string
+	Rules      []RuleItem
+	Facts      []FactItem
+}
+
+// RuleTestResult captures a live dry-run check of a command or query against active Rules.
+type RuleTestResult struct {
+	Input     string
+	Space     string
+	Verdict   string // BLOCKED | ALLOWED | PROVEN | UNPROVABLE
+	Reason    string
+	Receipt   string
+	ElapsedMs int64
 }
 
 // TriggerStat summarizes aggregate guardrail allow/deny counts by rule category.
@@ -448,5 +470,6 @@ type DataSource interface {
 	CopyHandoff(ctx context.Context) (string, error)
 	StartEngines(ctx context.Context) (string, error)
 	ConnectAgent(ctx context.Context, agentID string) (string, error)
+	TestRule(ctx context.Context, space, input string) (RuleTestResult, error)
 	SubscribeEvents(ctx context.Context) (<-chan ActivityEvent, error)
 }

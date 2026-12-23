@@ -20,7 +20,7 @@ func (m Model) activeSlashMatches() []SlashCommand {
 }
 
 // renderBottomDock renders the clean cockpit footer:
-// no permanent prompt box — only active alerts/toasts, an on-demand overlay when `/` `:` `n`
+// no permanent prompt box — only active alerts/toasts, an on-demand overlay when `/` `:` `n` `t`
 // is triggered, and the single persistent status line.
 func (m Model) renderBottomDock(width int) string {
 	var parts []string
@@ -91,12 +91,17 @@ func (m Model) renderInputOverlayLine(width int) string {
 	switch m.inputMode {
 	case inputCommand:
 		prefix = m.styles.promptGlyph.Render(": ")
-		placeholder = "Command (up, sync, doctor, backup, protect, proof, tui, kill…)"
+		placeholder = "Command (test, sync, doctor, backup, protect, proof, tui, kill…)"
 		hint = "Tab complete · Enter run · Esc cancel"
 	case inputRemember:
 		prefix = m.styles.badgeOK.Render("+ ")
 		placeholder = "Save private note into encrypted local Brain…"
 		hint = "Enter save · Esc cancel"
+	case inputTestRule:
+		_, scopeLabel := m.activeRulesScopeLabel()
+		prefix = m.styles.badgeWarn.Render("? ["+truncateEllipsis(scopeLabel, 20)+"] ")
+		placeholder = "Test command or query (e.g. git push --force, rm -rf /tmp)…"
+		hint = "Enter test live · Esc cancel"
 	default:
 		prefix = m.styles.promptGlyph.Render("/ ")
 		placeholder = "Search Brain or paste nektarr1… to verify"
@@ -108,6 +113,8 @@ func (m Model) renderInputOverlayLine(width int) string {
 		line := " " + prefix + m.styles.valueStrong.Render(m.prompt) + cursor
 		if m.searchLoading {
 			line += "  " + m.styles.badgeWarn.Render("searching…")
+		} else if m.ruleTestLoading {
+			line += "  " + m.styles.badgeWarn.Render("testing…")
 		}
 		return line
 	}
@@ -187,7 +194,7 @@ func (m Model) renderStatusLine(width int) string {
 	left := strings.Join(leftParts, m.styles.subtle.Render(" · "))
 	right := m.styles.subtle.Render(m.contextualFooterHints())
 	if lipgloss.Width(left)+lipgloss.Width(right)+4 > width {
-		right = m.styles.subtle.Render("1-7 · / · : · ? · q")
+		right = m.styles.subtle.Render("1-5 · ←→ · / · t · ? · q")
 	}
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right)-2, 1)
 	return m.styles.statusBar.Width(width).Render(left + strings.Repeat(" ", gap) + right)
@@ -195,29 +202,31 @@ func (m Model) renderStatusLine(width int) string {
 
 func (m Model) contextualFooterHints() string {
 	if m.autoBooting {
-		return "starting engines… · 1-7 views · ? help · q quit"
+		return "starting engines… · 1-5 tabs · ? help · q quit"
 	}
 	switch m.activeTab {
 	case TabBrain:
-		return "v view · / search · n remember · y copy · q quit"
+		return "←→ pane · / search · n note · y copy · q quit"
 	case TabRules:
-		if m.rulesSubView == 1 {
-			return "Enter turn on · v rules · Shift+Tab mode · q quit"
+		if m.paneFocus == focusSidebar {
+			return "↑↓ scope · → inspect · t test · 1-5 tabs · q quit"
 		}
-		return "v packs · m raw · Shift+Tab mode · y copy · q quit"
-	case TabReceipts:
-		return "p proof · v cards · / verify · y copy · q quit"
-	case TabHistory:
-		return "v switch · y copy · / search · ? help · q quit"
+		if m.rulesSec == 1 {
+			return "Enter arm pack · ← scopes · t test · q quit"
+		}
+		return "← scopes · t test · m raw · y copy · q quit"
+	case TabProofs:
+		return "←→ pane · p proof card · / verify · y copy · q quit"
 	case TabAgents:
-		return "Enter connect/update · r refresh · 1-7 views · q quit"
-	case TabSettings:
-		return "d doctor · v hubs · :sync · t inline · q quit"
+		if m.agentsSec == 0 {
+			return "←→ pane · Enter connect · d health · q quit"
+		}
+		return "←→ pane · d run health · :sync · :backup · q quit"
 	default:
 		if !m.snap.BrainEngine.Online && !m.snap.RulesEngine.Online {
-			return "s start · 1-7 views · ? help · q quit"
+			return "s start · 1-5 tabs · ? help · q quit"
 		}
-		return "1-7 views · / search · : cmd · ? help · q quit"
+		return "1-5 tabs · / search · t test rule · : cmd · ? help · q quit"
 	}
 }
 
@@ -231,48 +240,25 @@ func (m Model) activeMode() RuleMode {
 // selectedCopyPayload returns the untruncated text or receipt token for `y` clipboard copy.
 func (m Model) selectedCopyPayload() (label, payload string) {
 	switch m.activeTab {
+	case TabHome:
+		if len(m.events) > 0 {
+			ev := m.events[clampInt(m.cursors[TabHome], 0, len(m.events)-1)]
+			return "event", ev.Topic + ": " + ev.Summary
+		}
 	case TabBrain:
 		return m.selectedBrainCopy()
 	case TabRules:
-		if m.rulesSubView == 0 && len(m.snap.Rules) > 0 {
-			r := m.snap.Rules[clampInt(m.cursors[TabRules], 0, len(m.snap.Rules)-1)]
-			return "rule", firstNonEmpty(r.RawClause, r.PlainSentence)
-		}
-		if m.rulesSubView == 1 && len(m.snap.Packs) > 0 {
-			p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
-			return "pack command", p.Hint
-		}
-	case TabReceipts:
-		if len(m.snap.Receipts) > 0 && m.receiptsSubView == 0 {
-			r := m.snap.Receipts[clampInt(m.cursors[TabReceipts], 0, len(m.snap.Receipts)-1)]
-			return "receipt", firstNonEmpty(r.Token, r.PostStateRoot, r.ID)
-		}
-	case TabHistory:
-		return m.selectedHistoryCopy()
-	case TabPulse:
-		if len(m.events) > 0 {
-			ev := m.events[clampInt(m.cursors[TabPulse], 0, len(m.events)-1)]
-			return "event", ev.Topic + ": " + ev.Summary
-		}
+		return m.selectedRulesCopy()
+	case TabProofs:
+		return m.selectedProofsCopy()
 	case TabAgents:
-		if len(m.snap.Agents) > 0 {
-			a := m.snap.Agents[clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)]
-			return "agent", "nektar setup " + a.ID
-		}
-	case TabSettings:
-		if m.settingsSubView == 1 && len(m.snap.Hubs) > 0 {
-			return "hub URL", m.snap.Hubs[clampInt(m.cursors[TabSettings], 0, len(m.snap.Hubs)-1)].URL
-		}
-		if len(m.snap.Doctor.Checks) > 0 {
-			c := m.snap.Doctor.Checks[clampInt(m.cursors[TabSettings], 0, len(m.snap.Doctor.Checks)-1)]
-			return "check", c.Name + ": " + c.Detail
-		}
+		return m.selectedAgentsCopy()
 	}
 	return "", ""
 }
 
 func (m Model) selectedBrainCopy() (string, string) {
-	switch m.brainSubView {
+	switch m.brainSec {
 	case 1:
 		if len(m.snap.Spaces) > 0 {
 			return "space", m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)].Name
@@ -290,21 +276,87 @@ func (m Model) selectedBrainCopy() (string, string) {
 	return "", ""
 }
 
-func (m Model) selectedHistoryCopy() (string, string) {
-	switch m.historySubView {
+func (m Model) selectedRulesCopy() (string, string) {
+	switch m.rulesSec {
+	case 0:
+		if len(m.snap.Rules) > 0 {
+			r := m.snap.Rules[clampInt(m.cursors[TabRules], 0, len(m.snap.Rules)-1)]
+			return "rule", firstNonEmpty(r.RawClause, r.PlainSentence)
+		}
 	case 1:
-		if len(m.snap.Commits) > 0 {
-			return "commit hash", m.snap.Commits[clampInt(m.cursors[TabHistory], 0, len(m.snap.Commits)-1)].CommitHash
+		if len(m.snap.Packs) > 0 {
+			p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
+			return "pack command", p.Hint
 		}
 	case 2:
+		if len(m.snap.Escalations) > 0 {
+			e := m.snap.Escalations[clampInt(m.cursors[TabRules], 0, len(m.snap.Escalations)-1)]
+			return "escalation", firstNonEmpty(e.Summary, e.Action, e.ID)
+		}
+	default:
+		if book, ok := m.selectedSpaceRuleBook(); ok {
+			total := len(book.Rules) + len(book.Facts)
+			if total == 0 {
+				return "", ""
+			}
+			idx := clampInt(m.cursors[TabRules], 0, total-1)
+			if idx < len(book.Rules) {
+				r := book.Rules[idx]
+				return "space rule", firstNonEmpty(r.RawClause, r.PlainSentence)
+			}
+			f := book.Facts[idx-len(book.Rules)]
+			return "fact", firstNonEmpty(f.Atom, f.PlainText)
+		}
+	}
+	return "", ""
+}
+
+func (m Model) selectedProofsCopy() (string, string) {
+	switch m.proofsSec {
+	case 1:
+		verified := m.verifiedSessions()
+		if len(verified) > 0 {
+			s := verified[clampInt(m.cursors[TabProofs], 0, len(verified)-1)]
+			return "session", firstNonEmpty(s.PromptGoal, s.OutcomeSummary, s.SessionID)
+		}
+	case 2:
+		if len(m.snap.Traces) > 0 {
+			tr := m.snap.Traces[clampInt(m.cursors[TabProofs], 0, len(m.snap.Traces)-1)]
+			return "trace digest", firstNonEmpty(tr.OutputDigest, tr.ID)
+		}
+	case 3:
+		if len(m.snap.Commits) > 0 {
+			return "commit hash", m.snap.Commits[clampInt(m.cursors[TabProofs], 0, len(m.snap.Commits)-1)].CommitHash
+		}
+	case 4:
 		if len(m.snap.AccessLog) > 0 {
-			a := m.snap.AccessLog[clampInt(m.cursors[TabHistory], 0, len(m.snap.AccessLog)-1)]
+			a := m.snap.AccessLog[clampInt(m.cursors[TabProofs], 0, len(m.snap.AccessLog)-1)]
 			return "access receipt", firstNonEmpty(a.Receipt, a.Client+" "+a.Op+" "+a.Space)
 		}
 	default:
-		if len(m.snap.Traces) > 0 {
-			tr := m.snap.Traces[clampInt(m.cursors[TabHistory], 0, len(m.snap.Traces)-1)]
-			return "trace digest", firstNonEmpty(tr.OutputDigest, tr.ID)
+		if len(m.snap.Receipts) > 0 {
+			r := m.snap.Receipts[clampInt(m.cursors[TabProofs], 0, len(m.snap.Receipts)-1)]
+			return "receipt", firstNonEmpty(r.Token, r.PostStateRoot, r.ID)
+		}
+	}
+	return "", ""
+}
+
+func (m Model) selectedAgentsCopy() (string, string) {
+	switch m.agentsSec {
+	case 1:
+		if len(m.snap.Doctor.Checks) > 0 {
+			c := m.snap.Doctor.Checks[clampInt(m.cursors[TabAgents], 0, len(m.snap.Doctor.Checks)-1)]
+			return "health check", c.Name + ": " + c.Detail
+		}
+	case 3:
+		if len(m.snap.Hubs) > 0 {
+			return "hub URL", m.snap.Hubs[clampInt(m.cursors[TabAgents], 0, len(m.snap.Hubs)-1)].URL
+		}
+	default:
+		if len(m.snap.Agents) > 0 {
+			a := m.snap.Agents[clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)]
+			return "agent", "nektar setup " + a.ID
 		}
 	}
 	return "", ""

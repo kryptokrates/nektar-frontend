@@ -22,6 +22,8 @@ func (m Model) submitPrompt() (tea.Model, tea.Cmd) {
 		return m.executeSlashInput(raw)
 	case inputRemember:
 		return m.triggerRemember(raw)
+	case inputTestRule:
+		return m.triggerTestRule(raw)
 	default:
 		return m.executeSearchInput(raw)
 	}
@@ -32,7 +34,9 @@ func (m Model) executeSearchInput(raw string) (tea.Model, tea.Cmd) {
 		return m.executeSlashInput(raw)
 	}
 	if strings.HasPrefix(raw, "nektarr1.") {
-		m.activeTab = TabReceipts
+		m.activeTab = TabProofs
+		m.proofsSec = 0
+		m.paneFocus = focusMain
 		m.setToast("Verifying receipt offline…", false)
 		return m, m.runActionCmd("Verify", func(ctx context.Context) (string, error) {
 			if m.ds == nil {
@@ -46,7 +50,8 @@ func (m Model) executeSearchInput(raw string) (tea.Model, tea.Cmd) {
 	}
 
 	m.activeTab = TabBrain
-	m.brainSubView = 2
+	m.brainSec = 2
+	m.paneFocus = focusMain
 	m.searchLoading = true
 	m.searchErr = ""
 	return m, m.recallCmd(raw, "")
@@ -68,7 +73,6 @@ func (m Model) executeSlashInput(raw string) (tea.Model, tea.Cmd) {
 	head = strings.ToLower(strings.TrimSpace(head))
 	arg = strings.TrimSpace(arg)
 
-	// If user pressed Enter with fuzzy filter active (e.g. `syn`), resolve selected match.
 	if matches := MatchSlashCommands(head); len(matches) > 0 {
 		sel := matches[clampInt(m.paletteIdx, 0, len(matches)-1)]
 		if sel.Name != head {
@@ -80,36 +84,44 @@ func (m Model) executeSlashInput(raw string) (tea.Model, tea.Cmd) {
 
 func (m Model) dispatchSlashCommand(name, arg string) (tea.Model, tea.Cmd) {
 	switch name {
-	case "pulse", "brain", "rules", "receipts", "history", "agents", "settings":
+	case "home", "pulse", "brain", "rules", "proofs", "receipts", "agents":
 		m.switchTab(ParseTabName(name))
+		return m, nil
+	case "history", "traces":
+		m.switchTab(TabProofs)
+		m.proofsSec = 2
+		return m, nil
+	case "settings", "health":
+		m.switchTab(TabAgents)
+		m.agentsSec = 1
 		return m, nil
 	case "sessions":
 		m.switchTab(TabBrain)
-		m.brainSubView = 0
+		m.brainSec = 0
 		return m, nil
 	case "spaces":
 		m.switchTab(TabBrain)
-		m.brainSubView = 1
+		m.brainSec = 1
 		return m, nil
 	case "packs":
 		m.switchTab(TabRules)
-		m.rulesSubView = 1
+		m.rulesSec = 1
 		return m, nil
 	case "mangle":
 		m.switchTab(TabRules)
 		m.showRawMangle = !m.showRawMangle
 		return m, nil
 	case "commits":
-		m.switchTab(TabHistory)
-		m.historySubView = 1
+		m.switchTab(TabProofs)
+		m.proofsSec = 3
 		return m, nil
 	case "access":
-		m.switchTab(TabHistory)
-		m.historySubView = 2
+		m.switchTab(TabProofs)
+		m.proofsSec = 4
 		return m, nil
 	case "hubs":
-		m.switchTab(TabSettings)
-		m.settingsSubView = 1
+		m.switchTab(TabAgents)
+		m.agentsSec = 3
 		return m, nil
 	case "tui":
 		m.altScreen = !m.altScreen
@@ -131,6 +143,14 @@ func (m Model) dispatchSlashCommand(name, arg string) (tea.Model, tea.Cmd) {
 
 func (m Model) dispatchSlashAction(name, arg string) (tea.Model, tea.Cmd) {
 	switch name {
+	case "test":
+		if arg == "" {
+			m.activeTab = TabRules
+			m.paneFocus = focusMain
+			m.openInput(inputTestRule)
+			return m, nil
+		}
+		return m.triggerTestRule(arg)
 	case "remember":
 		return m.triggerRemember(arg)
 	case "undo":
@@ -194,93 +214,159 @@ func (m *Model) stepPromptHistory(delta int) {
 	m.prompt = m.promptHistory[m.historyIdx]
 }
 
+func (m Model) hasSidebar() bool {
+	return m.activeTab != TabHome
+}
+
 func (m *Model) switchTab(id TabID) {
 	m.activeTab = id
+	m.paneFocus = focusMain
 	m.expanded = false
 }
 
-func (m *Model) cycleSubView() {
-	m.expanded = false
-	switch m.activeTab {
+func (m Model) sidebarLen(tab TabID) int {
+	switch tab {
 	case TabBrain:
-		mod := 2
-		if len(m.searchResults) > 0 {
-			mod = 3
-		}
-		m.brainSubView = (m.brainSubView + 1) % mod
+		return 3
 	case TabRules:
-		mod := 2
-		if len(m.snap.Escalations) > 0 {
-			mod = 3
-		}
-		m.rulesSubView = (m.rulesSubView + 1) % mod
-	case TabReceipts:
-		m.receiptsSubView = (m.receiptsSubView + 1) % 2
-	case TabHistory:
-		m.historySubView = (m.historySubView + 1) % 3
-	case TabSettings:
-		m.settingsSubView = (m.settingsSubView + 1) % 2
-	}
-	m.cursors[m.activeTab] = 0
-}
-
-func (m Model) activeListLen() int {
-	switch m.activeTab {
-	case TabPulse:
-		return len(m.events)
-	case TabBrain:
-		return m.brainListLen()
-	case TabRules:
-		return m.rulesListLen()
-	case TabReceipts:
-		if m.receiptsSubView == 1 {
-			return len(m.verifiedSessions())
-		}
-		return len(m.snap.Receipts)
-	case TabHistory:
-		return m.historyListLen()
+		return 3 + len(m.snap.SpaceRuleBooks)
+	case TabProofs:
+		return 5
 	case TabAgents:
-		return len(m.snap.Agents)
-	case TabSettings:
-		if m.settingsSubView == 1 {
-			return len(m.snap.Hubs)
-		}
-		return len(m.snap.Doctor.Checks)
+		return 4
 	default:
 		return 0
 	}
 }
 
-func (m Model) brainListLen() int {
-	switch m.brainSubView {
-	case 1:
-		return len(m.snap.Spaces)
-	case 2:
-		return len(m.searchResults)
+func (m Model) activeSidebarIdx(tab TabID) int {
+	switch tab {
+	case TabBrain:
+		return m.brainSec
+	case TabRules:
+		return m.rulesSec
+	case TabProofs:
+		return m.proofsSec
+	case TabAgents:
+		return m.agentsSec
 	default:
-		return len(m.snap.Sessions)
+		return 0
 	}
 }
 
-func (m Model) rulesListLen() int {
-	switch m.rulesSubView {
-	case 1:
-		return len(m.snap.Packs)
-	case 2:
-		return len(m.snap.Escalations)
-	default:
-		return len(m.snap.Rules)
+func (m *Model) setSidebarIdx(tab TabID, idx int) {
+	n := m.sidebarLen(tab)
+	if n <= 0 {
+		return
 	}
+	clamped := clampInt(idx, 0, n-1)
+	switch tab {
+	case TabBrain:
+		m.brainSec = clamped
+	case TabRules:
+		m.rulesSec = clamped
+	case TabProofs:
+		m.proofsSec = clamped
+	case TabAgents:
+		m.agentsSec = clamped
+	}
+	m.cursors[tab] = 0
+	m.expanded = false
 }
 
-func (m Model) historyListLen() int {
-	switch m.historySubView {
-	case 1:
-		return len(m.snap.Commits)
-	case 2:
-		return len(m.snap.AccessLog)
+func (m *Model) cycleSubView() {
+	n := m.sidebarLen(m.activeTab)
+	if n <= 0 {
+		return
+	}
+	m.setSidebarIdx(m.activeTab, (m.activeSidebarIdx(m.activeTab)+1)%n)
+}
+
+func (m *Model) moveActiveCursor(delta int) {
+	if m.hasSidebar() && m.paneFocus == focusSidebar {
+		n := m.sidebarLen(m.activeTab)
+		if n <= 0 {
+			return
+		}
+		m.setSidebarIdx(m.activeTab, clampInt(m.activeSidebarIdx(m.activeTab)+delta, 0, n-1))
+		return
+	}
+	n := m.activeListLen()
+	if n <= 0 {
+		m.cursors[m.activeTab] = 0
+		return
+	}
+	m.cursors[m.activeTab] = clampInt(m.cursors[m.activeTab]+delta, 0, n-1)
+}
+
+func (m Model) selectedSpaceRuleBook() (*SpaceRuleBook, bool) {
+	idx := m.rulesSec - 3
+	if idx < 0 || idx >= len(m.snap.SpaceRuleBooks) {
+		return nil, false
+	}
+	return &m.snap.SpaceRuleBooks[idx], true
+}
+
+func (m Model) activeRulesScopeLabel() (spaceArg, display string) {
+	if book, ok := m.selectedSpaceRuleBook(); ok {
+		return book.Space, "Project · " + book.Space
+	}
+	return "", "All Agents"
+}
+
+func (m Model) activeListLen() int {
+	switch m.activeTab {
+	case TabHome:
+		return len(m.events)
+	case TabBrain:
+		switch m.brainSec {
+		case 1:
+			return len(m.snap.Spaces)
+		case 2:
+			return len(m.searchResults)
+		default:
+			return len(m.snap.Sessions)
+		}
+	case TabRules:
+		switch m.rulesSec {
+		case 0:
+			return len(m.snap.Rules)
+		case 1:
+			return len(m.snap.Packs)
+		case 2:
+			return len(m.snap.Escalations)
+		default:
+			if book, ok := m.selectedSpaceRuleBook(); ok {
+				return len(book.Rules) + len(book.Facts)
+			}
+			return 0
+		}
+	case TabProofs:
+		switch m.proofsSec {
+		case 1:
+			return len(m.verifiedSessions())
+		case 2:
+			return len(m.snap.Traces)
+		case 3:
+			return len(m.snap.Commits)
+		case 4:
+			return len(m.snap.AccessLog)
+		default:
+			return len(m.snap.Receipts)
+		}
+	case TabAgents:
+		switch m.agentsSec {
+		case 1:
+			return len(m.snap.Doctor.Checks)
+		case 2:
+			return 0
+		case 3:
+			return len(m.snap.Hubs)
+		default:
+			return len(m.snap.Agents)
+		}
 	default:
-		return len(m.snap.Traces)
+		return 0
 	}
 }
 
@@ -294,16 +380,12 @@ func (m Model) verifiedSessions() []SessionItem {
 	return out
 }
 
-func (m *Model) moveCursor(delta int) {
-	n := m.activeListLen()
-	if n <= 0 {
-		m.cursors[m.activeTab] = 0
-		return
-	}
-	m.cursors[m.activeTab] = clampInt(m.cursors[m.activeTab]+delta, 0, n-1)
-}
-
 func (m *Model) clampAllCursors() {
+	m.brainSec = clampInt(m.brainSec, 0, max(m.sidebarLen(TabBrain)-1, 0))
+	m.rulesSec = clampInt(m.rulesSec, 0, max(m.sidebarLen(TabRules)-1, 0))
+	m.proofsSec = clampInt(m.proofsSec, 0, max(m.sidebarLen(TabProofs)-1, 0))
+	m.agentsSec = clampInt(m.agentsSec, 0, max(m.sidebarLen(TabAgents)-1, 0))
+
 	savedTab := m.activeTab
 	for _, tab := range dashboardTabs {
 		m.activeTab = tab.ID
@@ -315,6 +397,18 @@ func (m *Model) clampAllCursors() {
 		}
 	}
 	m.activeTab = savedTab
+}
+
+func (m Model) triggerTestRule(input string) (tea.Model, tea.Cmd) {
+	if m.ds == nil {
+		return m, nil
+	}
+	spaceArg, display := m.activeRulesScopeLabel()
+	m.activeTab = TabRules
+	m.paneFocus = focusMain
+	m.ruleTestLoading = true
+	m.setToast("Testing against "+display+"…", false)
+	return m, m.testRuleCmd(spaceArg, input)
 }
 
 func (m Model) triggerRemember(text string) (tea.Model, tea.Cmd) {
@@ -358,8 +452,9 @@ func (m Model) triggerDoctor() (tea.Model, tea.Cmd) {
 	if m.ds == nil {
 		return m, nil
 	}
-	m.activeTab = TabSettings
-	m.settingsSubView = 0
+	m.activeTab = TabAgents
+	m.agentsSec = 1
+	m.paneFocus = focusMain
 	m.setToast("Running diagnostics…", false)
 	return m, m.runActionCmd("Doctor", func(ctx context.Context) (string, error) {
 		doc, err := m.ds.RunDoctor(ctx)
@@ -431,7 +526,7 @@ func (m Model) triggerVerifyToken(explicit string) (tea.Model, tea.Cmd) {
 	}
 	tok := strings.TrimSpace(explicit)
 	if tok == "" && len(m.snap.Receipts) > 0 {
-		idx := clampInt(m.cursors[TabReceipts], 0, len(m.snap.Receipts)-1)
+		idx := clampInt(m.cursors[TabProofs], 0, len(m.snap.Receipts)-1)
 		tok = strings.TrimSpace(m.snap.Receipts[idx].Token)
 	}
 	if tok == "" {
@@ -486,7 +581,7 @@ func (m Model) triggerEscalationDecision(approve bool) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	idx := 0
-	if m.activeTab == TabRules && m.rulesSubView == 2 {
+	if m.activeTab == TabRules && m.rulesSec == 2 {
 		idx = clampInt(m.cursors[TabRules], 0, len(m.snap.Escalations)-1)
 	}
 	esc := m.snap.Escalations[idx]

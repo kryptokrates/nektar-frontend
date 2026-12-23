@@ -105,8 +105,11 @@ func writePulseBrainImpact(b *strings.Builder, snap Snapshot) {
 		fmt.Fprintf(b, "  Undo     : %d recent save (%s left) -> nektar undo\n",
 			len(snap.UndoQueue), formatCountdown(snap.UndoQueue[0].RemainingSec))
 	}
-	if st.LatestTitle != "" {
-		fmt.Fprintf(b, "  Latest   : %q -> nektar share -open\n", truncateEllipsis(st.LatestTitle, 56))
+	if latest := resolveLatestSummary(snap); latest != "" {
+		fmt.Fprintf(b, "  Latest   : %q -> nektar share -open\n", truncateEllipsis(latest, 56))
+	}
+	if len(snap.SpaceRuleBooks) > 0 {
+		fmt.Fprintf(b, "  Spaces   : %d project rule space(s) active -> nektar --tab rules\n", len(snap.SpaceRuleBooks))
 	}
 }
 

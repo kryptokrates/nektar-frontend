@@ -567,3 +567,109 @@ func ruleModeSummary(mode RuleMode, freezePaths []string) string {
 		return "Blocks bad stuff, normal work runs"
 	}
 }
+
+// humanizeFactAtom converts a structured Mangle ground fact atom into a plain-English
+// FactItem for Project/Business Space inspection. Returns ok=false for internal engine metadata.
+func humanizeFactAtom(atom, annotation, domain, zone string) (FactItem, bool) {
+	clean := strings.TrimSuffix(strings.TrimSpace(atom), ".")
+	if clean == "" {
+		return FactItem{}, false
+	}
+	low := strings.ToLower(clean)
+	for _, hidden := range []string{"ilang_meta(", "key_epoch(", "keyring_epoch(", "predicate_schema("} {
+		if strings.HasPrefix(low, hidden) {
+			return FactItem{}, false
+		}
+	}
+	pred, args := parseSimpleAtom(clean)
+	plain := formatHumanFact(pred, args, clean)
+	return FactItem{
+		Atom:       clean,
+		PlainText:  plain,
+		Domain:     firstNonEmpty(SanitizeText(domain), "default"),
+		Zone:       firstNonEmpty(zone, "Working Memory"),
+		Annotation: SanitizeText(annotation),
+	}, true
+}
+
+func parseSimpleAtom(atom string) (string, []string) {
+	open := strings.IndexByte(atom, '(')
+	closeIdx := strings.LastIndexByte(atom, ')')
+	if open <= 0 || closeIdx <= open {
+		return atom, nil
+	}
+	pred := strings.TrimSpace(atom[:open])
+	body := atom[open+1 : closeIdx]
+	var args []string
+	var cur strings.Builder
+	inQuotes := false
+	for i := 0; i < len(body); i++ {
+		ch := body[i]
+		if ch == '"' && (i == 0 || body[i-1] != '\\') {
+			inQuotes = !inQuotes
+			continue
+		}
+		if ch == ',' && !inQuotes {
+			args = append(args, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	if s := strings.TrimSpace(cur.String()); s != "" {
+		args = append(args, s)
+	}
+	return pred, args
+}
+
+func formatHumanFact(pred string, args []string, fallback string) string {
+	low := strings.ToLower(pred)
+	switch {
+	case (low == "tx_limit" || low == "spend_limit") && len(args) >= 2:
+		return fmt.Sprintf("Spending limit: %s %s", args[1], strings.ToUpper(args[0]))
+	case low == "agent_role" && len(args) >= 2:
+		return fmt.Sprintf("%s has role %q", args[0], args[1])
+	case (low == "spend_request" || low == "request_spend") && len(args) >= 3:
+		return fmt.Sprintf("Spend request: %s for %s %s", args[0], args[2], strings.ToUpper(args[1]))
+	case low == "allow_tool" && len(args) >= 3:
+		return fmt.Sprintf("Allow %s: %s", args[1], args[2])
+	case low == "revoked" && len(args) >= 1:
+		return fmt.Sprintf("Revoked: %s", args[0])
+	case len(args) == 1:
+		return fmt.Sprintf("%s: %s", humanPredicateLabel(pred), args[0])
+	case len(args) >= 2:
+		return fmt.Sprintf("%s: %s", humanPredicateLabel(pred), strings.Join(args, " · "))
+	default:
+		return fallback
+	}
+}
+
+func humanPredicateLabel(pred string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(pred), "_", " ")
+	if s == "" {
+		return "Fact"
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// isLikelyUUID detects bare RFC-4122 UUIDs so Home never displays raw opaque IDs as titles.
+func isLikelyUUID(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
