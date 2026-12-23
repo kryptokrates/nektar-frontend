@@ -1,0 +1,7 @@
+/nektar-tui
+/nektar-tui.exe
+*.test
+*.out
+coverage.txt
+.DS_Store
+Thumbs.db

@@ -1,0 +1,445 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+// TabID identifies one of the seven single-word views.
+type TabID int
+
+const (
+	TabPulse TabID = iota
+	TabBrain
+	TabRules
+	TabReceipts
+	TabHistory
+	TabAgents
+	TabSettings
+)
+
+type tabMeta struct {
+	ID    TabID
+	Key   string
+	Label string
+}
+
+var dashboardTabs = []tabMeta{
+	{ID: TabPulse, Key: "1", Label: "Pulse"},
+	{ID: TabBrain, Key: "2", Label: "Brain"},
+	{ID: TabRules, Key: "3", Label: "Rules"},
+	{ID: TabReceipts, Key: "4", Label: "Receipts"},
+	{ID: TabHistory, Key: "5", Label: "History"},
+	{ID: TabAgents, Key: "6", Label: "Agents"},
+	{ID: TabSettings, Key: "7", Label: "Settings"},
+}
+
+// ParseTabName maps a CLI --tab or slash-command name to a TabID.
+func ParseTabName(raw string) TabID {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "brain", "memory", "2":
+		return TabBrain
+	case "rules", "rule", "shield", "3":
+		return TabRules
+	case "receipts", "receipt", "proof", "proofs", "4":
+		return TabReceipts
+	case "history", "traces", "log", "commits", "5":
+		return TabHistory
+	case "agents", "clients", "6":
+		return TabAgents
+	case "settings", "health", "sync", "doctor", "config", "7":
+		return TabSettings
+	default:
+		return TabPulse
+	}
+}
+
+// RuleMode represents the live operating mode cycled with Shift+Tab.
+type RuleMode string
+
+const (
+	ModeGuardrail RuleMode = "Guardrail"
+	ModeStrict    RuleMode = "Strict"
+	ModeFreeze    RuleMode = "Freeze"
+	ModeOffline   RuleMode = "Offline"
+)
+
+var modeCycleOrder = []RuleMode{
+	ModeGuardrail,
+	ModeStrict,
+	ModeFreeze,
+	ModeOffline,
+}
+
+// NextRuleMode advances Shift+Tab cyclically through the 4 modes.
+func NextRuleMode(cur RuleMode) RuleMode {
+	for i, m := range modeCycleOrder {
+		if m == cur {
+			return modeCycleOrder[(i+1)%len(modeCycleOrder)]
+		}
+	}
+	return ModeGuardrail
+}
+
+// Config configures the interactive TUI with safe zero-value defaults.
+type Config struct {
+	Version         string
+	Network         string
+	DataDir         string
+	JudgeURL        string
+	JudgeToken      string
+	MemoryURL       string
+	MemoryToken     string
+	InitialTab      TabID
+	SkipIntro       bool
+	InlineMode      bool
+	DisableSSE      bool
+	RefreshInterval time.Duration
+
+	// Optional local host callbacks injected by cmd/nektar so internal/tui stays decoupled.
+	LoadTriggers       func() []TriggerStat
+	DetectArmedClients func() []string
+	LoadDiscipline     func() DisciplineInfo
+	IsOffline          func() bool
+	SetMode            func(ctx context.Context, mode RuleMode, arg string) (string, error)
+	OpenProofCard      func(ctx context.Context) (string, error)
+	CopyHandoff        func(ctx context.Context) (string, error)
+	StartEngines       func(ctx context.Context) (string, error)
+}
+
+// Snapshot is an immutable point-in-time aggregate of both local daemons + local state.
+type Snapshot struct {
+	FetchedAt   time.Time
+	Network     string
+	ActiveMode  RuleMode
+	RulesEngine RulesEngineInfo
+	BrainEngine BrainEngineInfo
+	Impact      ImpactStats
+	Hygiene     HygieneStats
+	UndoQueue   []UndoItem
+	Spaces      []SpaceItem
+	Sessions    []SessionItem
+	RulesSpace  string
+	Rules       []RuleItem
+	PolicyRoot  string
+	RulesRoot   string
+	Triggers    []TriggerStat
+	Packs       []PackItem
+	Discipline  DisciplineInfo
+	Escalations []EscalationItem
+	Receipts    []ReceiptItem
+	Traces      []TraceItem
+	Commits     []CommitItem
+	AccessLog   []AccessLogItem
+	Agents      []AgentItem
+	ArmedRules  []string
+	Doctor      DoctorSnapshot
+	Sync        SyncSnapshot
+	Backup      BackupSnapshot
+	Hubs        []HubItem
+	Metrics     MetricsSnapshot
+}
+
+// RulesEngineInfo holds live status of the :18420 Rules daemon.
+type RulesEngineInfo struct {
+	Online      bool
+	URL         string
+	PID         int
+	Version     string
+	Network     string
+	IdentityPub string
+	PolicyHash  string
+	OfflineMode bool
+	KillSwitch  bool
+	BalanceSats uint64
+	UTXOCount   int
+	LawBooks    []string
+	SPVHeight   uint64
+}
+
+// BrainEngineInfo holds live status of the :18422 Brain daemon.
+type BrainEngineInfo struct {
+	Online       bool
+	URL          string
+	Version      string
+	Network      string
+	SessionCount int
+}
+
+// ImpactStats mirrors nektar-memory /v1/stats/impact.
+type ImpactStats struct {
+	TotalSessions       int    `json:"totalSessions"`
+	VerifiedTotal       int    `json:"verifiedTotal"`
+	VerifiedToday       int    `json:"verifiedToday"`
+	DiscardedToday      int    `json:"discardedToday"`
+	TotalReuses         int    `json:"totalReuses"`
+	EstimatedSavedSteps int    `json:"estimatedSavedSteps"`
+	LatestSessionID     string `json:"latestSessionId"`
+	LatestTitle         string `json:"latestTitle"`
+	LatestClient        string `json:"latestClient"`
+	LatestSpace         string `json:"latestSpace"`
+}
+
+// HygieneStats mirrors nektar-memory /v1/hygiene/summary.
+type HygieneStats struct {
+	Available            bool
+	SpacesCount          int      `json:"spacesCount"`
+	PublicNotes          int      `json:"publicNotes"`
+	WorkingMemoryNotes   int      `json:"workingMemoryNotes"`
+	LockedVaultNotes     int      `json:"lockedVaultNotes"`
+	SupersededNotes      int      `json:"supersededNotes"`
+	DriftedNotes         int      `json:"driftedNotes"`
+	AgingUnverifiedNotes int      `json:"agingUnverifiedNotes"`
+	ConflictBranches     []string `json:"conflictBranches"`
+	SettledAnchors       int      `json:"settledAnchors"`
+	VaultAuditEvents     int      `json:"vaultAuditEvents"`
+}
+
+// UndoItem represents a pending auto-save inside the 5-minute pre-anchor grace window.
+type UndoItem struct {
+	ID           string `json:"id"`
+	Space        string `json:"space"`
+	Seq          int64  `json:"seq"`
+	Kind         string `json:"kind"`
+	Preview      string `json:"preview"`
+	RemainingSec int    `json:"remainingSec"`
+}
+
+// SpaceItem represents a Brain Space from /v1/spaces.
+type SpaceItem struct {
+	Name           string `json:"repo"`
+	Branch         string `json:"branch"`
+	State          string `json:"state"`
+	CommitCount    int    `json:"commitCount"`
+	FileCount      int    `json:"fileCount"`
+	FragmentCount  int    `json:"fragmentCount"`
+	SettledAnchors int    `json:"settledAnchors"`
+	UpdatedAt      int64  `json:"updatedAt"`
+	LatestMessage  string `json:"latestMessage"`
+}
+
+// SessionItem represents a captured coding agent work session from /v1/sessions.
+type SessionItem struct {
+	SessionID         string   `json:"sessionId"`
+	Client            string   `json:"client"`
+	Space             string   `json:"space"`
+	PromptGoal        string   `json:"promptGoal"`
+	OutcomeSummary    string   `json:"outcomeSummary"`
+	FilesModified     []string `json:"filesModified"`
+	VerificationRuns  []string `json:"verificationRuns"`
+	DiscardedAttempts []string `json:"discardedAttempts"`
+	ToolCount         int      `json:"toolCount"`
+}
+
+// RecallNote represents a single search match from POST /v1/recall.
+type RecallNote struct {
+	Space  string `json:"shard"`
+	Seq    int64  `json:"seq"`
+	Path   string `json:"path"`
+	Text   string `json:"text"`
+	Level  int    `json:"level"`
+	Class  string `json:"class"`
+	Public bool   `json:"public"`
+}
+
+// RuleItem represents one compiled rule in plain English and raw Mangle.
+type RuleItem struct {
+	Badge         string // [BLOCK], [ALLOW], [GATE], [RULE]
+	Scope         string // Base Safety (Public) | Space Rules | Discipline
+	PlainSentence string
+	RawClause     string
+}
+
+// TriggerStat summarizes aggregate guardrail allow/deny counts by rule category.
+type TriggerStat struct {
+	Category   string
+	Allowed    int64
+	Blocked    int64
+	LastAtUnix int64
+}
+
+// PackItem describes a built-in zero-Datalog safety pack.
+type PackItem struct {
+	ID      string
+	Label   string
+	Summary string
+	Hint    string
+}
+
+// DisciplineInfo captures local coding-discipline gates (--require-verify, --tdd, --freeze).
+type DisciplineInfo struct {
+	RequireVerify bool
+	TDD           bool
+	FreezePaths   []string
+}
+
+// EscalationItem represents a pending operator approval request (/v1/escalations).
+type EscalationItem struct {
+	ID      string `json:"id"`
+	Space   string `json:"space"`
+	Action  string `json:"action"`
+	Summary string `json:"summary"`
+	Status  string `json:"status"`
+}
+
+// ReceiptItem unifies signed Rule verdicts and Brain receipt tokens for the Receipts view.
+type ReceiptItem struct {
+	Kind          string // verdict | receipt
+	ID            string
+	Space         string
+	Seq           uint64
+	Verdict       string // PROVEN | DENIED | UNPROVABLE | RECORDED
+	Summary       string
+	Token         string // literal nektarr1.* token if returned by daemon (never fabricated)
+	PostStateRoot string
+	PolicyRoot    string
+	AnchorTxID    string
+	TimestampMS   int64
+}
+
+// TraceItem represents a hash-chained agent transition record for the History view.
+type TraceItem struct {
+	ID            string
+	Space         string
+	SessionID     string
+	SessionSeq    uint64
+	Client        string
+	EventKind     string
+	ToolName      string
+	Summary       string
+	PrevTraceHash string
+	InputDigest   string
+	OutputDigest  string
+	AnchorTxID    string
+	TimestampMS   int64
+}
+
+// CommitItem represents a Git-DAG Space commit for the History view.
+type CommitItem struct {
+	Space      string `json:"repo"`
+	Branch     string `json:"branch"`
+	Seq        int64  `json:"seq"`
+	CommitHash string `json:"commitHash"`
+	TreeHash   string `json:"treeHash"`
+	Message    string `json:"message"`
+	ModelID    string `json:"modelId"`
+}
+
+// AccessLogItem represents one Brain read/write/unseal/export entry for the History view.
+type AccessLogItem struct {
+	ID       int64  `json:"id"`
+	TimeUnix int64  `json:"ts"`
+	Client   string `json:"client"`
+	Op       string `json:"op"`
+	Space    string `json:"shard"`
+	Seq      int64  `json:"seq"`
+	Tool     string `json:"tool"`
+	Receipt  string `json:"receipt"`
+}
+
+// AgentItem describes one detected local AI coding agent or 24/7 assistant.
+type AgentItem struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	Tier         string `json:"tier"`
+	Docked       bool   `json:"docked"`
+	Health       string `json:"health"`
+	HooksEnabled *bool  `json:"hooksEnabled"`
+	LastSeenAt   int64  `json:"lastSeenAt"`
+	Calls        int64  `json:"calls"`
+	RulesArmed   bool   `json:"-"`
+}
+
+// DoctorSnapshot holds the live doctor traffic-light diagnosis.
+type DoctorSnapshot struct {
+	Available bool
+	Verdict   string // green | amber | red
+	Checks    []DoctorCheckItem
+	NextSteps []string
+}
+
+// DoctorCheckItem is a single health check row.
+type DoctorCheckItem struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // green | amber | red
+	Detail string `json:"detail"`
+}
+
+// SyncSnapshot holds multi-device E2E sync state.
+type SyncSnapshot struct {
+	Available bool
+	Paired    bool
+	Running   bool
+	Transport string
+	Devices   int
+	LastSync  string
+}
+
+// BackupSnapshot holds automated encrypted WAL backup state.
+type BackupSnapshot struct {
+	Available  bool
+	Configured bool
+	Dir        string
+	LastAt     string
+	Count      int
+}
+
+// HubItem describes a connected or discovered LightBSV Overlay Hub.
+type HubItem struct {
+	URL       string `json:"url"`
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	Reachable bool   `json:"reachable"`
+	LatencyMs int64  `json:"latencyMs"`
+	FeePreset string `json:"feePreset"`
+}
+
+// MetricsSnapshot holds local runtime telemetry from /v1/metrics/summary.
+type MetricsSnapshot struct {
+	Available      bool
+	UptimeSeconds  float64
+	Goroutines     float64
+	HeapAllocBytes float64
+	DiskFreeBytes  float64
+	DiskFreeRatio  float64
+	SPVTipHeight   float64
+	ReceiptsTotal  float64
+	FragmentsTotal float64
+}
+
+// ActivityEvent is a single live feed item streamed from /events or recorded by user actions.
+type ActivityEvent struct {
+	At      time.Time
+	Kind    string // sse | action | alert
+	Topic   string
+	Summary string
+}
+
+// ActionResult carries the outcome of an interactive quick-action back to the TUI model.
+type ActionResult struct {
+	Title   string
+	Detail  string
+	Err     error
+	Refresh bool
+}
+
+// DataSource abstracts loopback daemon I/O so TUI behavior is 100% unit-testable.
+type DataSource interface {
+	FetchSnapshot(ctx context.Context) (Snapshot, error)
+	Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error)
+	Remember(ctx context.Context, space, text string) (string, error)
+	Undo(ctx context.Context, captureID string) (string, error)
+	SyncNow(ctx context.Context) (string, error)
+	RunDoctor(ctx context.Context) (DoctorSnapshot, error)
+	DecideEscalation(ctx context.Context, id string, approve bool) (string, error)
+	VerifyToken(ctx context.Context, token string) (string, error)
+	ApplyPack(ctx context.Context, packID string) (string, error)
+	BackupNow(ctx context.Context) (string, error)
+	SetKillSwitch(ctx context.Context, enabled bool) (string, error)
+	SetMode(ctx context.Context, mode RuleMode, arg string) (string, error)
+	OpenProofCard(ctx context.Context) (string, error)
+	CopyHandoff(ctx context.Context) (string, error)
+	StartEngines(ctx context.Context) (string, error)
+	SubscribeEvents(ctx context.Context) (<-chan ActivityEvent, error)
+}
