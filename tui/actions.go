@@ -102,7 +102,7 @@ func (m Model) dispatchSlashCommand(name, arg string) (tea.Model, tea.Cmd) {
 	case "spaces":
 		m.switchTab(TabBrain)
 		m.brainSec = 1
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "packs":
 		m.switchTab(TabRules)
 		m.rulesSec = 1

@@ -457,6 +457,7 @@ type ActionResult struct {
 type DataSource interface {
 	FetchSnapshot(ctx context.Context) (Snapshot, error)
 	Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error)
+	ListSpaceNotes(ctx context.Context, space string, limit int) ([]RecallNote, error)
 	Remember(ctx context.Context, space, text string) (string, error)
 	Undo(ctx context.Context, captureID string) (string, error)
 	SyncNow(ctx context.Context) (string, error)

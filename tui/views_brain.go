@@ -196,17 +196,22 @@ func (m Model) renderBrainSpacesPane(mainW, detailW, maxHeight int) (main, detai
 	sp := m.snap.Spaces[cur]
 	detailLines := []string{
 		m.styles.sectionTitle.Render("Space · " + SanitizeText(sp.Name)),
-		m.styles.label.Render("Branch  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(sp.Branch), "main")),
-		m.styles.label.Render("State   ") + m.styles.badgeOK.Render(firstNonEmpty(SanitizeText(sp.State), "active")),
-		m.styles.label.Render("Latest  ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(sp.LatestMessage, "(no commit message)"), max(detailW-10, 16))),
+		m.styles.label.Render("Branch  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(sp.Branch), "main")) +
+			m.styles.subtle.Render(" · ") + m.styles.badgeOK.Render(firstNonEmpty(SanitizeText(sp.State), "active")),
 		m.styles.label.Render("Counts  ") + m.styles.muted.Render(fmt.Sprintf("%d files · %d notes · %d commits · %d anchored", sp.FileCount, sp.FragmentCount, sp.CommitCount, sp.SettledAnchors)),
+	}
+	if msg := strings.TrimSpace(sp.LatestMessage); msg != "" {
+		detailLines = append(detailLines, m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(msg, max(detailW-10, 16))))
 	}
 	if rc := m.ruleCountForSpace(sp.Name); rc > 0 {
 		detailLines = append(detailLines, m.styles.label.Render("Rules   ")+m.styles.badgeInfo.Render(fmt.Sprintf("%d business rule(s)", rc))+m.styles.subtle.Render(" (3 → Rules)"))
 	}
+
+	detailLines = append(detailLines, m.renderSpaceZoneBreakdown(sp, detailW)...)
+
 	if facts := m.factsForSpace(sp.Name); len(facts) > 0 {
 		detailLines = append(detailLines, "", m.styles.sectionTitle.Render(fmt.Sprintf("Structured Facts (%d)", len(facts))))
-		limit := min(len(facts), 8)
+		limit := min(len(facts), 6)
 		for i := 0; i < limit; i++ {
 			f := facts[i]
 			detailLines = append(detailLines,
@@ -219,6 +224,127 @@ func (m Model) renderBrainSpacesPane(mainW, detailW, maxHeight int) (main, detai
 		}
 	}
 	return strings.Join(lines, "\n"), strings.Join(detailLines, "\n")
+}
+
+func (m Model) renderSpaceZoneBreakdown(sp SpaceItem, width int) []string {
+	if sp.FragmentCount == 0 {
+		return nil
+	}
+	notes, loaded := m.spaceNotesCache[sp.Name]
+	if !loaded {
+		if m.spaceNotesLoading == sp.Name {
+			return []string{"", m.styles.subtle.Render("Loading Public · Working Memory · Locked Vault…")}
+		}
+		return nil
+	}
+
+	var pubNotes, workNotes, vaultNotes []RecallNote
+	for _, n := range notes {
+		switch AccessZoneName(n.Level, n.Class, n.Public) {
+		case "Public":
+			pubNotes = append(pubNotes, n)
+		case "Locked Vault":
+			vaultNotes = append(vaultNotes, n)
+		default:
+			workNotes = append(workNotes, n)
+		}
+	}
+
+	hdr := m.styles.sectionTitle.Render("Access Zones")
+	if sp.FragmentCount > len(notes) && len(notes) > 0 {
+		hdr += m.styles.subtle.Render(fmt.Sprintf(" (latest %d)", len(notes)))
+	}
+	countsLine := fmt.Sprintf("%s %d  ·  %s %d  ·  %s %d",
+		m.styles.renderZoneBadge("Public"), len(pubNotes),
+		m.styles.renderZoneBadge("Working Memory"), len(workNotes),
+		m.styles.renderZoneBadge("Locked Vault"), len(vaultNotes),
+	)
+	out := []string{"", hdr, countsLine}
+
+	itemW := max(width-4, 18)
+	if len(pubNotes) > 0 {
+		out = append(out, "", m.styles.renderZoneBadge("Public")+m.styles.subtle.Render(fmt.Sprintf(" (%d)", len(pubNotes))))
+		out = append(out, m.formatZoneItemLines(pubNotes, itemW, false, 3)...)
+	}
+	if len(workNotes) > 0 {
+		out = append(out, "", m.styles.renderZoneBadge("Working Memory")+m.styles.subtle.Render(fmt.Sprintf(" (%d)", len(workNotes))))
+		out = append(out, m.formatZoneItemLines(workNotes, itemW, false, 3)...)
+	}
+	if len(vaultNotes) > 0 {
+		out = append(out, "", m.styles.renderZoneBadge("Locked Vault")+m.styles.subtle.Render(fmt.Sprintf(" (%d · sealed)", len(vaultNotes))))
+		out = append(out, m.formatZoneItemLines(vaultNotes, itemW, true, 3)...)
+	}
+	return out
+}
+
+func (m Model) formatZoneItemLines(notes []RecallNote, maxW int, locked bool, limit int) []string {
+	type entry struct {
+		label string
+		count int
+	}
+	var grouped []entry
+	idxByKey := make(map[string]int)
+
+	for _, n := range notes {
+		var label, key string
+		if locked {
+			// Never expose plaintext Locked Vault secret values in the glanceable Spaces detail view.
+			key = firstNonEmpty(SanitizeText(n.Path), fmt.Sprintf("vault-note-#%d", n.Seq))
+			label = key + " (sealed)"
+		} else {
+			path := SanitizeText(n.Path)
+			preview := cleanNotePreview(n.Text)
+			switch {
+			case path != "" && preview != "":
+				key = path
+				label = shortFileName(path) + " — " + preview
+			case path != "":
+				key = path
+				label = path
+			default:
+				key = fmt.Sprintf("note-#%d", n.Seq)
+				label = preview
+			}
+		}
+		if idx, exists := idxByKey[key]; exists {
+			grouped[idx].count++
+			continue
+		}
+		idxByKey[key] = len(grouped)
+		grouped = append(grouped, entry{label: label, count: 1})
+	}
+
+	var lines []string
+	shown := min(len(grouped), limit)
+	for i := 0; i < shown; i++ {
+		e := grouped[i]
+		text := e.label
+		if e.count > 1 {
+			text = fmt.Sprintf("%s (×%d)", text, e.count)
+		}
+		bullet := m.styles.muted.Render("• ")
+		valStyle := m.styles.value
+		if locked {
+			bullet = m.styles.badgeVault.Render("■ ")
+			valStyle = m.styles.muted
+		}
+		lines = append(lines, "  "+bullet+valStyle.Render(truncateEllipsis(text, maxW)))
+	}
+	if len(grouped) > shown {
+		lines = append(lines, "  "+m.styles.subtle.Render(fmt.Sprintf("+%d more", len(grouped)-shown)))
+	}
+	return lines
+}
+
+func cleanNotePreview(raw string) string {
+	s := SanitizeText(raw)
+	if strings.HasPrefix(s, "[⚠ CODE-DRIFTED:") {
+		if end := strings.IndexByte(s, ']'); end > 0 && end+1 < len(s) {
+			s = strings.TrimSpace(s[end+1:])
+		}
+	}
+	s = strings.TrimLeft(s, "#* -")
+	return strings.TrimSpace(s)
 }
 
 func (m Model) factsForSpace(spaceName string) []FactItem {

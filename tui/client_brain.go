@@ -169,6 +169,26 @@ func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit 
 	return out.Notes, nil
 }
 
+// ListSpaceNotes loads notes for one Space over GET /v1/spaces/{space}/notes
+// so the Brain -> Spaces detail view can display Public, Working Memory, and Locked Vault contents.
+func (d *HTTPDataSource) ListSpaceNotes(ctx context.Context, space string, limit int) ([]RecallNote, error) {
+	sp := strings.TrimSpace(space)
+	if sp == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	path := fmt.Sprintf("/v1/spaces/%s/notes?limit=%d", url.PathEscape(sp), limit)
+	var out struct {
+		Notes []RecallNote `json:"notes"`
+	}
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Notes, nil
+}
+
 // Remember saves a private note into Brain over POST /v1/remember.
 func (d *HTTPDataSource) Remember(ctx context.Context, space, text string) (string, error) {
 	cleanText := strings.TrimSpace(text)

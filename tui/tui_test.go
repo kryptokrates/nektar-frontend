@@ -18,6 +18,7 @@ import (
 type mockDataSource struct {
 	snap              Snapshot
 	recallNotes       []RecallNote
+	spaceNotes        map[string][]RecallNote
 	rememberedText    string
 	undoCalled        string
 	syncCalled        bool
@@ -45,6 +46,13 @@ func (m *mockDataSource) FetchSnapshot(_ context.Context) (Snapshot, error) {
 
 func (m *mockDataSource) Recall(_ context.Context, _, _ string, _ int) ([]RecallNote, error) {
 	return m.recallNotes, nil
+}
+
+func (m *mockDataSource) ListSpaceNotes(_ context.Context, space string, _ int) ([]RecallNote, error) {
+	if m.spaceNotes != nil {
+		return m.spaceNotes[space], nil
+	}
+	return nil, nil
 }
 
 func (m *mockDataSource) Remember(_ context.Context, _, text string) (string, error) {
@@ -1152,16 +1160,51 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		t.Fatalf("Rules tab must not list STORED FACTS under Rules (they belong in Brain -> Spaces):\n%s", rulesFinView)
 	}
 
-	// Verify 2 Brain -> Spaces displays Structured Facts in the right-hand detailed view.
+	// Verify 2 Brain -> Spaces displays Access Zones (Public / Working Memory / Locked Vault — secrets sealed) + Structured Facts.
+	mock.spaceNotes = map[string][]RecallNote{
+		"dev": {
+			{Space: "dev", Seq: 1, Path: "docs/public-guide.md", Level: 0, Public: true, Text: "# Public Architecture Guide"},
+			{Space: "dev", Seq: 2, Path: "memory/oauth.md", Level: 25, Class: "working_memory", Text: "Mutex around token refresh"},
+			{Space: "dev", Seq: 3, Path: "secrets/bank.md#iban", Level: 80, Class: "only-me-vault", Text: "IBAN: CH93-TOP-SECRET-NEVER-SHOW"},
+		},
+	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	m = next.(Model)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	m = next.(Model)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, loadCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(Model)
+	if loadCmd == nil {
+		t.Fatal("expected selecting Brain -> Spaces to trigger lazy ListSpaceNotes fetch")
+	}
+	next, _ = m.Update(loadCmd())
 	m = next.(Model)
 	brainSpaceView := SanitizeText(m.View().Content)
-	if !strings.Contains(brainSpaceView, "Structured Facts (1)") || !strings.Contains(brainSpaceView, "Spending limit: 5000 EUR") {
-		t.Fatalf("Brain -> Spaces detail view missing Structured Facts:\n%s", brainSpaceView)
+	for _, want := range []string{"Access Zones", "[Public] 1", "[Working Memory] 1", "[Locked Vault] 1", "public-guide.md", "oauth.md", "secrets/bank.md#iban (sealed)", "Structured Facts (1)", "Spending limit: 5000 EUR"} {
+		if !strings.Contains(brainSpaceView, want) {
+			t.Errorf("Brain -> Spaces detail view missing %q:\n%s", want, brainSpaceView)
+		}
+	}
+	if strings.Contains(brainSpaceView, "CH93-TOP-SECRET-NEVER-SHOW") {
+		t.Fatalf("SECURITY FAILURE: Locked Vault plaintext secret leaked into Brain -> Spaces detail view:\n%s", brainSpaceView)
+	}
+
+	// Verify HTTPDataSource.ListSpaceNotes handles spaces with '/' via ServeMux path parameter.
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/spaces/{space}/notes", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"space": r.PathValue("space"),
+			"notes": []map[string]any{
+				{"shard": r.PathValue("space"), "seq": 1, "path": "README.md", "level": 0, "public": true, "text": "hello"},
+			},
+		})
+	})
+	memTS := httptest.NewServer(mux)
+	defer memTS.Close()
+	httpDS := NewHTTPDataSource(Config{MemoryURL: memTS.URL})
+	gotNotes, err := httpDS.ListSpaceNotes(context.Background(), "project/nektar", 50)
+	if err != nil || len(gotNotes) != 1 || gotNotes[0].Space != "project/nektar" {
+		t.Fatalf("HTTPDataSource.ListSpaceNotes failed for slash space: notes=%+v err=%v", gotNotes, err)
 	}
 
 	// Switch back to Rules -> finance for Live Rule Tester check.

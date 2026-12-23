@@ -46,6 +46,11 @@ type recallResultMsg struct {
 	notes []RecallNote
 	err   error
 }
+type spaceNotesMsg struct {
+	space string
+	notes []RecallNote
+	err   error
+}
 type ruleTestDoneMsg struct {
 	res RuleTestResult
 	err error
@@ -99,11 +104,13 @@ type Model struct {
 	lastEscAt     time.Time
 	escArmed      bool
 
-	// Brain recall state.
-	searchQuery   string
-	searchResults []RecallNote
-	searchLoading bool
-	searchErr     string
+	// Brain recall & per-space detail cache.
+	searchQuery       string
+	searchResults     []RecallNote
+	searchLoading     bool
+	searchErr         string
+	spaceNotesCache   map[string][]RecallNote
+	spaceNotesLoading string
 
 	// Live Rule Tester state (`t` / `:test`).
 	lastRuleTest    *RuleTestResult
@@ -138,10 +145,11 @@ func NewModel(ctx context.Context, cfg Config, ds DataSource) Model {
 		height:     32,
 		altScreen:  !cfg.InlineMode,
 		inIntro:    !skipIntro,
-		activeTab:  cfg.InitialTab,
-		paneFocus:  focusMain,
-		cursors:    make(map[TabID]int),
-		historyIdx: -1,
+		activeTab:       cfg.InitialTab,
+		paneFocus:       focusMain,
+		cursors:         make(map[TabID]int),
+		spaceNotesCache: make(map[string][]RecallNote),
+		historyIdx:      -1,
 	}
 }
 
@@ -230,6 +238,40 @@ func (m Model) recallCmd(query, space string) tea.Cmd {
 	}
 }
 
+func (m Model) fetchSpaceNotesCmd(space string) tea.Cmd {
+	ds := m.ds
+	ctx := m.ctx
+	return func() tea.Msg {
+		if ds == nil {
+			return spaceNotesMsg{space: space}
+		}
+		nCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		notes, err := ds.ListSpaceNotes(nCtx, space, 100)
+		return spaceNotesMsg{space: space, notes: notes, err: err}
+	}
+}
+
+func (m *Model) maybeFetchSelectedSpaceNotes() tea.Cmd {
+	if m.ds == nil || m.activeTab != TabBrain || m.brainSec != 1 || len(m.snap.Spaces) == 0 {
+		return nil
+	}
+	sp := m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)]
+	if sp.Name == "" || sp.FragmentCount == 0 {
+		return nil
+	}
+	if m.spaceNotesCache != nil {
+		if _, ok := m.spaceNotesCache[sp.Name]; ok {
+			return nil
+		}
+	}
+	if m.spaceNotesLoading == sp.Name {
+		return nil
+	}
+	m.spaceNotesLoading = sp.Name
+	return m.fetchSpaceNotesCmd(sp.Name)
+}
+
 func (m Model) testRuleCmd(space, input string) tea.Cmd {
 	ds := m.ds
 	ctx := m.ctx
@@ -275,6 +317,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleSnapshot(msg)
 	case recallResultMsg:
 		return m.handleRecallResult(msg)
+	case spaceNotesMsg:
+		return m.handleSpaceNotes(msg)
 	case ruleTestDoneMsg:
 		return m.handleRuleTestDone(msg)
 	case actionDoneMsg:
@@ -334,7 +378,25 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 		m.autoBooting = true
 		return m, m.runActionCmd("Auto-boot", m.ds.StartEngines, true)
 	}
-	return m, nil
+	return m, m.maybeFetchSelectedSpaceNotes()
+}
+
+func (m Model) handleSpaceNotes(msg spaceNotesMsg) (tea.Model, tea.Cmd) {
+	if m.spaceNotesLoading == msg.space {
+		m.spaceNotesLoading = ""
+	}
+	if msg.err != nil || msg.space == "" {
+		return m, nil
+	}
+	if m.spaceNotesCache == nil {
+		m.spaceNotesCache = make(map[string][]RecallNote)
+	}
+	notes := msg.notes
+	if notes == nil {
+		notes = []RecallNote{}
+	}
+	m.spaceNotesCache[msg.space] = notes
+	return m, m.maybeFetchSelectedSpaceNotes()
 }
 
 func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
@@ -547,16 +609,16 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "1", "2", "3", "4", "5":
 		m.switchTab(TabID(keyStr[0] - '1'))
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
 		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "tab", "]", "ctrl+right":
 		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "[", "ctrl+left":
 		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "left", "h":
 		if m.hasSidebar() {
 			m.paneFocus = focusSidebar
@@ -566,13 +628,13 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		if m.hasSidebar() {
 			m.paneFocus = focusMain
 		}
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "up", "k":
 		m.moveActiveCursor(-1)
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "down", "j":
 		m.moveActiveCursor(1)
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	case "enter":
 		return m.handleEnterKey()
 	case "o", "ctrl+o":
@@ -580,7 +642,7 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "v", "ctrl+v":
 		m.cycleSubView()
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
 	default:
 		return m.handleCockpitActionKey(keyStr)
 	}
@@ -615,8 +677,10 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 		return m.triggerCopySelected()
 	case "r", "ctrl+r":
 		m.refreshing = true
+		m.spaceNotesCache = make(map[string][]RecallNote)
+		m.spaceNotesLoading = ""
 		m.setToast("Refreshing…", false)
-		return m, m.fetchSnapshotCmd()
+		return m, tea.Batch(m.fetchSnapshotCmd(), m.maybeFetchSelectedSpaceNotes())
 	case "i":
 		m.altScreen = !m.altScreen
 		if m.altScreen {
