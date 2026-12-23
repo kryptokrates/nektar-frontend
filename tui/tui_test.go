@@ -363,12 +363,13 @@ func typeString(m Model, s string) Model {
 func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	wantLabels := []string{"Home", "Brain", "Rules", "Receipts", "Agents"}
-	if len(dashboardTabs) != len(wantLabels) {
-		t.Fatalf("expected %d one-word views, got %d", len(wantLabels), len(dashboardTabs))
+	allLabels := []string{"Home", "Brain", "Rules", "Receipts", "Wallet", "Agents"}
+	if len(dashboardTabs) != len(allLabels) {
+		t.Fatalf("expected %d one-word views, got %d", len(allLabels), len(dashboardTabs))
 	}
 	for i, tab := range dashboardTabs {
-		if strings.Contains(tab.Label, " ") || tab.Label != wantLabels[i] {
-			t.Errorf("tab[%d] = %q, want single-word %q", i, tab.Label, wantLabels[i])
+		if strings.Contains(tab.Label, " ") || tab.Label != allLabels[i] {
+			t.Errorf("tab[%d] = %q, want single-word %q", i, tab.Label, allLabels[i])
 		}
 	}
 	// Legacy tab names still map gracefully via ParseTabName.
@@ -392,12 +393,16 @@ func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		t.Fatal("normal cockpit view must not render a permanent ❯ prompt box")
 	}
 
-	// Walk all 5 views using direct 1..5 keys and verify borderless hairline design & clean terminology.
+	// Walk all 5 free-mode visible views using direct 1..5 keys and verify borderless hairline design & clean terminology.
+	vis := m.visibleTabs()
+	if len(vis) != len(wantLabels) {
+		t.Fatalf("expected %d free-mode visible tabs, got %d", len(wantLabels), len(vis))
+	}
 	for i := 1; i <= 5; i++ {
 		updated, _ := m.Update(tea.KeyPressMsg{Code: rune('0' + i), Text: string(rune('0' + i))})
 		m = updated.(Model)
-		if int(m.activeTab) != i-1 {
-			t.Fatalf("key %d selected tab %d, want %d", i, m.activeTab, i-1)
+		if m.activeTab != vis[i-1].ID {
+			t.Fatalf("key %d selected tab %d, want %d", i, m.activeTab, vis[i-1].ID)
 		}
 		view := m.View().Content
 		plain := SanitizeText(view)

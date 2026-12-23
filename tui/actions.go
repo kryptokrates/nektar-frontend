@@ -90,6 +90,13 @@ func (m Model) dispatchSlashCommand(name, arg string) (tea.Model, tea.Cmd) {
 	case "home", "pulse", "brain", "rules", "receipts", "proofs", "agents":
 		m.switchTab(ParseTabName(name))
 		return m, nil
+	case "wallet", "earnings", "payments":
+		if m.walletTabVisible() {
+			m.switchTab(TabWallet)
+		} else {
+			m.setToast("Wallet is off (free mode) — fund a wallet or sell a Space to enable", false)
+		}
+		return m, nil
 	case "activity", "history", "traces", "commits", "access":
 		m.switchTab(TabReceipts)
 		m.receiptsSec = 1
@@ -213,10 +220,27 @@ func (m Model) hasSidebar() bool {
 	return m.activeTab != TabHome
 }
 
+func (m Model) stepVisibleTab(delta int) TabID {
+	tabs := m.visibleTabs()
+	if len(tabs) == 0 {
+		return TabHome
+	}
+	cur := 0
+	for i, t := range tabs {
+		if t.ID == m.activeTab {
+			cur = i
+			break
+		}
+	}
+	next := (cur + delta + len(tabs)) % len(tabs)
+	return tabs[next].ID
+}
+
 func (m *Model) switchTab(id TabID) {
 	m.activeTab = id
 	m.paneFocus = focusMain
 	m.expanded = false
+	m.showFundAddr = false
 	m.sealVault()
 }
 
@@ -228,6 +252,8 @@ func (m Model) sidebarLen(tab TabID) int {
 		return 3 + len(m.snap.SpaceRuleBooks)
 	case TabReceipts:
 		return 2
+	case TabWallet:
+		return 4
 	case TabAgents:
 		return 4
 	default:
@@ -241,6 +267,8 @@ func (m Model) activeSidebarIdx(tab TabID) int {
 		return m.rulesSec
 	case TabReceipts:
 		return m.receiptsSec
+	case TabWallet:
+		return m.walletSec
 	case TabAgents:
 		return m.agentsSec
 	default:
@@ -259,6 +287,8 @@ func (m *Model) setSidebarIdx(tab TabID, idx int) {
 		m.rulesSec = clamped
 	case TabReceipts:
 		m.receiptsSec = clamped
+	case TabWallet:
+		m.walletSec = clamped
 	case TabAgents:
 		m.agentsSec = clamped
 	}
@@ -331,6 +361,8 @@ func (m Model) activeListLen() int {
 			return len(m.buildUnifiedActivityLog())
 		}
 		return len(m.snap.Receipts)
+	case TabWallet:
+		return m.walletListLen()
 	case TabAgents:
 		switch m.agentsSec {
 		case 1:
@@ -350,7 +382,11 @@ func (m Model) activeListLen() int {
 func (m *Model) clampAllCursors() {
 	m.rulesSec = clampInt(m.rulesSec, 0, max(m.sidebarLen(TabRules)-1, 0))
 	m.receiptsSec = clampInt(m.receiptsSec, 0, max(m.sidebarLen(TabReceipts)-1, 0))
+	m.walletSec = clampInt(m.walletSec, 0, max(m.sidebarLen(TabWallet)-1, 0))
 	m.agentsSec = clampInt(m.agentsSec, 0, max(m.sidebarLen(TabAgents)-1, 0))
+	if m.activeTab == TabWallet && !m.walletTabVisible() {
+		m.activeTab = TabHome
+	}
 
 	savedTab := m.activeTab
 	for _, tab := range dashboardTabs {

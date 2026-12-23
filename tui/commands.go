@@ -19,6 +19,7 @@ var builtinSlashCommands = []SlashCommand{
 	{Name: "brain", Aliases: []string{"memory", "ask"}, Usage: ":brain", Description: "Browse your Spaces like a repo: files, who changed what, search"},
 	{Name: "rules", Aliases: []string{"shield"}, Usage: ":rules", Description: "System rules (all agents) & per-Space business rules"},
 	{Name: "receipts", Aliases: []string{"proofs", "history"}, Usage: ":receipts", Description: "Signed verdicts, offline verification & unified Activity Log"},
+	{Name: "wallet", Aliases: []string{"earnings", "payments"}, Usage: ":wallet", Description: "Balance, real earnings, spend & funding address (when active)"},
 	{Name: "activity", Aliases: []string{"traces", "commits", "access", "log"}, Usage: ":activity", Description: "Jump to unified Activity Log in Receipts"},
 	{Name: "agents", Aliases: []string{"clients", "settings"}, Usage: ":agents", Description: "AI agents, Health (Doctor), sync, backups, and hubs"},
 	{Name: "test", Aliases: []string{"dryrun", "sim"}, Usage: ":test <cmd|query>", Description: "Dry-run a command or query against live Rules (or press t)"},

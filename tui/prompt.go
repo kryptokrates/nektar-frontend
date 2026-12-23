@@ -233,6 +233,8 @@ func (m Model) contextualFooterHints() string {
 		return "Tab next tab · ← scopes · t test · m raw · q quit"
 	case TabReceipts:
 		return "Tab next tab · ←→ pane · p export HTML · / verify · y copy · q quit"
+	case TabWallet:
+		return "Tab next tab · ←→ pane · f fund address · y copy · read-only · q quit"
 	case TabAgents:
 		if m.agentsSec == 0 {
 			return "Tab next tab · ←→ pane · Enter connect · d health · q quit"
@@ -269,6 +271,19 @@ func (m Model) selectedCopyPayload() (label, payload string) {
 		return m.selectedRulesCopy()
 	case TabReceipts:
 		return m.selectedReceiptsCopy()
+	case TabWallet:
+		if m.showFundAddr && m.snap.Wallet.FundAddress != "" {
+			return "funding address", m.snap.Wallet.FundAddress
+		}
+		items := m.snap.Wallet.Payments
+		if m.walletSec == 2 {
+			items = m.filteredPayments(PaymentDirOut)
+		}
+		if len(items) > 0 {
+			p := items[clampInt(m.cursors[TabWallet], 0, len(items)-1)]
+			return "txid", firstNonEmpty(p.TxID, formatSats(p.Sats))
+		}
+		return "", ""
 	case TabAgents:
 		return m.selectedAgentsCopy()
 	}

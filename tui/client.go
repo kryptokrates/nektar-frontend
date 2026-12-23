@@ -293,7 +293,7 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	var spaceBooks []SpaceRuleBook
 	var spaceFacts map[string][]FactItem
 
-	subWG.Add(3)
+	subWG.Add(4)
 	go func() {
 		defer subWG.Done()
 		receipts = d.fetchVerdictTransitions(ctx, st.Shards)
@@ -306,10 +306,16 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 		defer subWG.Done()
 		spaceBooks, spaceFacts = d.fetchSpaceRuleBooks(ctx, st.Shards)
 	}()
+	var walletSnap WalletSnapshot
+	go func() {
+		defer subWG.Done()
+		walletSnap = d.fetchWalletSnapshot(ctx)
+	}()
 	subWG.Wait()
 
 	mu.Lock()
 	defer mu.Unlock()
+	snap.Wallet = walletSnap
 	snap.RulesEngine.Online = true
 	snap.RulesEngine.PID = health.PID
 	snap.RulesEngine.Version = health.Version
@@ -327,6 +333,40 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	snap.Receipts = append(snap.Receipts, receipts...)
 	snap.SpaceRuleBooks = spaceBooks
 	snap.SpaceFacts = spaceFacts
+}
+
+func (d *HTTPDataSource) fetchWalletSnapshot(ctx context.Context) WalletSnapshot {
+	var st struct {
+		FundAddress  string `json:"fundAddress"`
+		BalanceSats  uint64 `json:"balanceSats"`
+		UnprovenSats uint64 `json:"unprovenSats"`
+		TotalSats    uint64 `json:"totalSats"`
+		UTXOs        int    `json:"utxos"`
+	}
+	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/wallet", nil, &st); err != nil {
+		return WalletSnapshot{}
+	}
+	var pay struct {
+		ActiveWallet bool               `json:"activeWallet"`
+		LowAlertSats uint64             `json:"lowAlertSats"`
+		Summary      PaymentSummary     `json:"summary"`
+		Payments     []PaymentRecord    `json:"payments"`
+		Selling      []SellingSpaceItem `json:"selling"`
+	}
+	_ = d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/wallet/payments?limit=50", nil, &pay)
+	return WalletSnapshot{
+		Available:     true,
+		Active:        pay.ActiveWallet,
+		FundAddress:   st.FundAddress,
+		SpendableSats: st.BalanceSats,
+		UnprovenSats:  st.UnprovenSats,
+		TotalSats:     st.TotalSats,
+		UTXOs:         st.UTXOs,
+		LowAlertSats:  pay.LowAlertSats,
+		Summary:       pay.Summary,
+		Payments:      pay.Payments,
+		Selling:       pay.Selling,
+	}
 }
 
 func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []string) []ReceiptItem {

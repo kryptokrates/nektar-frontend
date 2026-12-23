@@ -14,6 +14,7 @@ const (
 	TabBrain
 	TabRules
 	TabReceipts
+	TabWallet
 	TabAgents
 )
 
@@ -28,7 +29,8 @@ var dashboardTabs = []tabMeta{
 	{ID: TabBrain, Key: "2", Label: "Brain"},
 	{ID: TabRules, Key: "3", Label: "Rules"},
 	{ID: TabReceipts, Key: "4", Label: "Receipts"},
-	{ID: TabAgents, Key: "5", Label: "Agents"},
+	{ID: TabWallet, Key: "5", Label: "Wallet"},
+	{ID: TabAgents, Key: "6", Label: "Agents"},
 }
 
 // ParseTabName maps a CLI --tab or command name (including legacy names) to a TabID.
@@ -40,6 +42,8 @@ func ParseTabName(raw string) TabID {
 		return TabRules
 	case "receipts", "receipt", "proofs", "proof", "history", "traces", "log", "commits", "activity", "4":
 		return TabReceipts
+	case "wallet", "earn", "earnings", "payments":
+		return TabWallet
 	case "agents", "clients", "settings", "health", "sync", "doctor", "config", "5", "6", "7":
 		return TabAgents
 	default:
@@ -137,6 +141,64 @@ type Snapshot struct {
 	Backup         BackupSnapshot
 	Hubs           []HubItem
 	Metrics        MetricsSnapshot
+	Wallet         WalletSnapshot
+}
+
+// PaymentRecord mirrors one row from nektar-core's settled `payments` ledger (GET /v1/wallet/payments).
+type PaymentRecord struct {
+	ID        int64  `json:"id"`
+	Direction string `json:"direction"` // in | out
+	Sats      uint64 `json:"sats"`
+	Space     string `json:"space"`
+	OfferID   string `json:"offerId"`
+	TxID      string `json:"txid"`
+	Kind      string `json:"kind"` // answer | pool | anchor_fee
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// SpaceEarnings summarizes real settled incoming satoshis per Space.
+type SpaceEarnings struct {
+	Space   string `json:"space"`
+	Answers int    `json:"answers"`
+	Sats    uint64 `json:"sats"`
+}
+
+// PaymentSummary aggregates lifetime, today, and 7-day average daily spend totals.
+type PaymentSummary struct {
+	TotalIn          uint64          `json:"totalIn"`
+	TotalOut         uint64          `json:"totalOut"`
+	TodayIn          uint64          `json:"todayIn"`
+	TodayOut         uint64          `json:"todayOut"`
+	RecentDailySpend uint64          `json:"recentDailySpend"`
+	CountIn          int             `json:"countIn"`
+	CountOut         int             `json:"countOut"`
+	BySpace          []SpaceEarnings `json:"bySpace"`
+}
+
+// SellingSpaceItem joins one active paid offer with settled earnings from `payments`.
+type SellingSpaceItem struct {
+	OfferID   string `json:"offerId"`
+	Space     string `json:"space"`
+	PriceSats uint64 `json:"priceSats"`
+	Answers   int    `json:"answers"`
+	Sats      uint64 `json:"sats"`
+	Active    bool   `json:"active"`
+	HubURL    string `json:"hubUrl"`
+}
+
+// WalletSnapshot holds real BSV wallet balance + settled payments ledger (sats only).
+type WalletSnapshot struct {
+	Available     bool
+	Active        bool
+	FundAddress   string
+	SpendableSats uint64
+	UnprovenSats  uint64
+	TotalSats     uint64
+	UTXOs         int
+	LowAlertSats  uint64
+	Summary       PaymentSummary
+	Payments      []PaymentRecord
+	Selling       []SellingSpaceItem
 }
 
 // RulesEngineInfo holds live status of the :18420 Rules daemon.

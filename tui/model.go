@@ -103,7 +103,9 @@ type Model struct {
 	// Per-tab Finder sidebar selection indices.
 	rulesSec      int // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
 	receiptsSec   int // 0=Verdicts, 1=Activity Log
+	walletSec     int // 0=Overview, 1=Earned, 2=Spent, 3=Payments
 	agentsSec     int // 0=AI Agents, 1=Health, 2=Sync & Backups, 3=Hubs
+	showFundAddr  bool
 	showRawMangle bool
 	cursors       map[TabID]int
 
@@ -616,17 +618,25 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		m.paneFocus = focusMain
 		m.openInput(inputTestRule)
 		return m, nil
-	case "1", "2", "3", "4", "5":
-		m.switchTab(TabID(keyStr[0] - '1'))
+	case "1", "2", "3", "4", "5", "6":
+		tabs := m.visibleTabs()
+		idx := int(keyStr[0] - '1')
+		if idx >= 0 && idx < len(tabs) {
+			m.switchTab(tabs[idx].ID)
+		}
 		return m, m.maybeFetchForTab()
-	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
-		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
+	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6":
+		tabs := m.visibleTabs()
+		idx := int(keyStr[len(keyStr)-1] - '1')
+		if idx >= 0 && idx < len(tabs) {
+			m.switchTab(tabs[idx].ID)
+		}
 		return m, m.maybeFetchForTab()
 	case "tab", "]", "ctrl+right":
-		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
+		m.switchTab(m.stepVisibleTab(1))
 		return m, m.maybeFetchForTab()
 	case "[", "ctrl+left":
-		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
+		m.switchTab(m.stepVisibleTab(-1))
 		return m, m.maybeFetchForTab()
 	case "+":
 		m.openInput(inputTodo)
@@ -713,6 +723,11 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "d":
 		return m.triggerDoctor()
+	case "f":
+		if m.activeTab == TabWallet {
+			m.showFundAddr = !m.showFundAddr
+		}
+		return m, nil
 	case "a":
 		if len(m.snap.Escalations) > 0 {
 			return m.triggerEscalationDecision(true)

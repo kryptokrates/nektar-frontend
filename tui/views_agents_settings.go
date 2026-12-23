@@ -170,6 +170,9 @@ func (m Model) renderHealthChecksPane(mainW, detailW, maxHeight int) (main, deta
 	lines := []string{
 		m.styles.sectionTitle.Render(fmt.Sprintf("Health Checks (%d)", len(m.snap.Doctor.Checks))) + "  " + docBadge,
 	}
+	if !m.walletTabVisible() {
+		lines = append(lines, m.styles.subtle.Render("Wallet: off (free mode)"))
+	}
 	checks := m.snap.Doctor.Checks
 	if len(checks) == 0 {
 		lines = append(lines, "", m.styles.muted.Render("  Press d to run live health diagnostics."))

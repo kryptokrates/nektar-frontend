@@ -97,6 +97,9 @@ func (m Model) computeAlerts() []homeAlert {
 			Detail: "An agent tried to save a key or password; it never reached plain notes.",
 		})
 	}
+	if wa, ok := m.walletLowAlert(); ok {
+		out = append(out, wa)
+	}
 	return out
 }
 
@@ -294,6 +297,13 @@ func (m Model) openHomeRow(row homeRow) (tea.Model, tea.Cmd) {
 	case "health":
 		m.switchTab(TabAgents)
 		m.agentsSec = 1
+	case "wallet":
+		if m.walletTabVisible() {
+			m.switchTab(TabWallet)
+		} else {
+			m.switchTab(TabAgents)
+			m.agentsSec = 1
+		}
 	default:
 		m.switchTab(TabReceipts)
 		m.receiptsSec = 1

@@ -27,6 +27,8 @@ func (m Model) renderDashboard() string {
 		body = m.renderRulesTab(w, contentHeight)
 	case TabReceipts:
 		body = m.renderReceiptsTab(w, contentHeight)
+	case TabWallet:
+		body = m.renderWalletTab(w, contentHeight)
 	case TabAgents:
 		body = m.renderAgentsTab(w, contentHeight)
 	default:
@@ -79,8 +81,9 @@ func (m Model) renderHeader(width int) string {
 }
 
 func (m Model) renderTabStrip() string {
-	items := make([]string, 0, len(dashboardTabs))
-	for _, tab := range dashboardTabs {
+	tabs := m.visibleTabs()
+	items := make([]string, 0, len(tabs))
+	for _, tab := range tabs {
 		lbl := tab.Label
 		if tab.ID == TabRules && len(m.snap.Escalations) > 0 {
 			lbl += fmt.Sprintf("!%d", len(m.snap.Escalations))
@@ -245,6 +248,13 @@ func (m Model) renderHomeRightColumn(width int) string {
 	lines := []string{
 		m.styles.sectionTitle.Render("TODAY"),
 		m.styles.label.Render("Work    ") + today,
+	}
+	if m.snap.Wallet.Summary.TodayIn > 0 || len(m.snap.Wallet.Selling) > 0 {
+		earned := m.styles.muted.Render("No payments yet")
+		if m.snap.Wallet.Summary.TodayIn > 0 || m.snap.Wallet.Summary.CountIn > 0 {
+			earned = m.styles.badgeOK.Render(formatSats(m.snap.Wallet.Summary.TodayIn) + " today")
+		}
+		lines = append(lines, m.styles.label.Render("Earned  ")+earned)
 	}
 	if latest := resolveLatestSummary(m.snap); latest != "" {
 		lines = append(lines, m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(latest, max(width-10, 16))))
