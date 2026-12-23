@@ -389,6 +389,18 @@ func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 	if m.paneFocus != focusMain {
 		t.Fatal("expected Right arrow to return focus to Main list")
 	}
+
+	// Pressing Tab inside Brain (or any Finder tab) ALWAYS advances to the next top-level tab (never traps user).
+	updated, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	m = updated.(Model)
+	if m.activeTab != TabBrain {
+		t.Fatalf("expected TabBrain, got %v", m.activeTab)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = updated.(Model)
+	if m.activeTab != TabRules {
+		t.Fatalf("expected Tab inside Brain to advance to TabRules, got %v", m.activeTab)
+	}
 }
 
 func TestOnDemandSearchRememberAutoVerifyAndCommandPalette(t *testing.T) {

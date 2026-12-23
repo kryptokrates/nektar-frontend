@@ -194,7 +194,7 @@ func (m Model) renderStatusLine(width int) string {
 	left := strings.Join(leftParts, m.styles.subtle.Render(" · "))
 	right := m.styles.subtle.Render(m.contextualFooterHints())
 	if lipgloss.Width(left)+lipgloss.Width(right)+4 > width {
-		right = m.styles.subtle.Render("1-5 · ←→ · / · t · ? · q")
+		right = m.styles.subtle.Render("Tab/1-5 · ←→ · / · t · q")
 	}
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right)-2, 1)
 	return m.styles.statusBar.Width(width).Render(left + strings.Repeat(" ", gap) + right)
@@ -202,31 +202,31 @@ func (m Model) renderStatusLine(width int) string {
 
 func (m Model) contextualFooterHints() string {
 	if m.autoBooting {
-		return "starting engines… · 1-5 tabs · ? help · q quit"
+		return "starting engines… · Tab/1-5 tabs · ? help · q quit"
 	}
 	switch m.activeTab {
 	case TabBrain:
-		return "←→ pane · / search · n note · y copy · q quit"
+		return "Tab next tab · ←→ pane · / search · n note · q quit"
 	case TabRules:
 		if m.paneFocus == focusSidebar {
-			return "↑↓ scope · → inspect · t test · 1-5 tabs · q quit"
+			return "Tab next tab · ↑↓ scope · → list · t test · q quit"
 		}
 		if m.rulesSec == 1 {
-			return "Enter arm pack · ← scopes · t test · q quit"
+			return "Tab next tab · Enter arm · ← scopes · t test · q quit"
 		}
-		return "← scopes · t test · m raw · y copy · q quit"
+		return "Tab next tab · ← scopes · t test · m raw · q quit"
 	case TabProofs:
-		return "←→ pane · p proof card · / verify · y copy · q quit"
+		return "Tab next tab · ←→ pane · p proof · / verify · q quit"
 	case TabAgents:
 		if m.agentsSec == 0 {
-			return "←→ pane · Enter connect · d health · q quit"
+			return "Tab next tab · ←→ pane · Enter connect · d health · q quit"
 		}
-		return "←→ pane · d run health · :sync · :backup · q quit"
+		return "Tab next tab · ←→ pane · d health · :sync · q quit"
 	default:
 		if !m.snap.BrainEngine.Online && !m.snap.RulesEngine.Online {
-			return "s start · 1-5 tabs · ? help · q quit"
+			return "s start · Tab/1-5 tabs · ? help · q quit"
 		}
-		return "1-5 tabs · / search · t test rule · : cmd · ? help · q quit"
+		return "Tab/1-5 tabs · / search · t test rule · : cmd · q quit"
 	}
 }
 

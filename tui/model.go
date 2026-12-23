@@ -551,7 +551,7 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
 		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
 		return m, nil
-	case "]", "ctrl+right":
+	case "tab", "]", "ctrl+right":
 		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
 		return m, nil
 	case "[", "ctrl+left":
@@ -565,17 +565,6 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 	case "right", "l":
 		if m.hasSidebar() {
 			m.paneFocus = focusMain
-		}
-		return m, nil
-	case "tab":
-		if m.hasSidebar() {
-			if m.paneFocus == focusSidebar {
-				m.paneFocus = focusMain
-			} else {
-				m.paneFocus = focusSidebar
-			}
-		} else {
-			m.switchTab(TabBrain)
 		}
 		return m, nil
 	case "up", "k":

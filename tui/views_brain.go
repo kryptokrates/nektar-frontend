@@ -81,14 +81,11 @@ func (m Model) renderBrainSessionsPane(mainW, detailW, maxHeight int) (main, det
 		if len(ses.VerificationRuns) > 0 {
 			vTag = m.styles.badgeOK.Render("✓    ")
 		}
-		title := firstNonEmpty(ses.PromptGoal, ses.OutcomeSummary, ses.Space)
-		if isLikelyUUID(title) {
-			title = firstNonEmpty(ses.Space, "work session")
-		}
-		row := fmt.Sprintf("%-8s %s %s",
-			truncateEllipsis(firstNonEmpty(ses.Client, "agent"), 8),
+		title := sessionRowSummary(ses)
+		row := fmt.Sprintf("%-11s %s %s",
+			truncateEllipsis(firstNonEmpty(ses.Client, "agent"), 11),
 			vTag,
-			truncateEllipsis(title, max(mainW-18, 10)),
+			truncateEllipsis(title, max(mainW-21, 10)),
 		)
 		if i == cur && m.paneFocus == focusMain {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -102,17 +99,53 @@ func (m Model) renderBrainSessionsPane(mainW, detailW, maxHeight int) (main, det
 	return strings.Join(lines, "\n"), m.renderSessionDetailBody(m.snap.Sessions[cur], detailW)
 }
 
+func sessionRowSummary(ses SessionItem) string {
+	if g := strings.TrimSpace(ses.PromptGoal); g != "" && !isLikelyUUID(g) {
+		return g
+	}
+	if o := strings.TrimSpace(ses.OutcomeSummary); o != "" && !isLikelyUUID(o) {
+		return o
+	}
+	if len(ses.FilesModified) > 0 {
+		first := shortFileName(ses.FilesModified[0])
+		if len(ses.FilesModified) > 1 {
+			return fmt.Sprintf("%s (+%d files · %d tools)", first, len(ses.FilesModified)-1, ses.ToolCount)
+		}
+		return fmt.Sprintf("%s (%d tools)", first, ses.ToolCount)
+	}
+	if ses.ToolCount > 0 {
+		return fmt.Sprintf("%s · %d tools", firstNonEmpty(ses.Space, "session"), ses.ToolCount)
+	}
+	return firstNonEmpty(ses.Space, "work session")
+}
+
+func shortFileName(p string) string {
+	clean := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	if idx := strings.LastIndexByte(clean, '/'); idx >= 0 && idx+1 < len(clean) {
+		return clean[idx+1:]
+	}
+	return clean
+}
+
 func (m Model) renderSessionDetailBody(ses SessionItem, width int) string {
+	valW := max(width-10, 16)
 	lines := []string{
 		m.styles.sectionTitle.Render("Session · " + firstNonEmpty(SanitizeText(ses.Space), "default")),
 		m.styles.label.Render("Agent   ") + m.styles.value.Render(firstNonEmpty(SanitizeText(ses.Client), "local")),
-		m.styles.label.Render("Goal    ") + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(ses.PromptGoal, "(auto-captured)"), max(width-10, 16))),
-		m.styles.label.Render("Outcome ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(ses.OutcomeSummary, "in progress"), max(width-10, 16))),
+		m.styles.label.Render("Goal    ") + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(ses.PromptGoal, "(auto-captured)"), valW)),
+		m.styles.label.Render("Outcome ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(ses.OutcomeSummary, "in progress"), valW)),
 		m.styles.label.Render("Stats   ") + m.styles.muted.Render(fmt.Sprintf("%d tools · %d files · %d verifications",
 			ses.ToolCount, len(ses.FilesModified), len(ses.VerificationRuns))),
 	}
 	if len(ses.FilesModified) > 0 {
-		lines = append(lines, m.styles.label.Render("Files   ")+m.styles.muted.Render(truncateEllipsis(strings.Join(ses.FilesModified, ", "), max(width-10, 16))))
+		lines = append(lines, "", m.styles.label.Render(fmt.Sprintf("Modified Files (%d)", len(ses.FilesModified))))
+		limit := min(len(ses.FilesModified), 6)
+		for i := 0; i < limit; i++ {
+			lines = append(lines, "  "+m.styles.muted.Render(truncateEllipsis(ses.FilesModified[i], max(width-4, 18))))
+		}
+		if len(ses.FilesModified) > limit {
+			lines = append(lines, "  "+m.styles.subtle.Render(fmt.Sprintf("+%d more", len(ses.FilesModified)-limit)))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
