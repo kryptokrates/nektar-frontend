@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -82,11 +81,11 @@ func run(args []string) error {
 
 	if *printShort || *printLong {
 		input := strings.TrimSpace(strings.Join(pos, " "))
-		if input == "" {
-			if fi, sErr := os.Stdin.Stat(); sErr == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
-				raw, _ := io.ReadAll(io.LimitReader(os.Stdin, 256<<10))
-				input = strings.TrimSpace(string(raw))
-			}
+		switch input {
+		case "-":
+			input = tui.ReadOptionalPipeStdin(os.Stdin, true)
+		case "":
+			input = tui.ReadOptionalPipeStdin(os.Stdin, false)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

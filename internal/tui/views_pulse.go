@@ -109,21 +109,24 @@ func (m Model) renderTabStrip() string {
 
 func (m Model) renderHelpOverlay() string {
 	lines := []string{
-		m.styles.brandTitle.Render("nektar — Prompt-First Shortcuts"),
+		m.styles.brandTitle.Render("nektar — Cockpit Shortcuts"),
 		"",
-		m.styles.keyHint.Render("  Type anything     ") + m.styles.value.Render("Search Brain · paste nektarr1… to verify · `remember …` to save"),
-		m.styles.keyHint.Render("  /                 ") + m.styles.value.Render("Open fuzzy Slash-Command palette (/undo, /proof, /sync, /doctor, /tui…)"),
-		m.styles.keyHint.Render("  Tab / Alt+1..7    ") + m.styles.value.Render("Switch views (Pulse · Brain · Rules · Receipts · History · Agents · Settings)"),
+		m.styles.keyHint.Render("  1–7 / Tab / ← →   ") + m.styles.value.Render("Switch views (Pulse · Brain · Rules · Receipts · History · Agents · Settings)"),
+		m.styles.keyHint.Render("  ↑ ↓ / j k         ") + m.styles.value.Render("Move selection"),
+		m.styles.keyHint.Render("  Enter / o         ") + m.styles.value.Render("Expand / collapse details, Mangle clauses, Merkle & trace hashes"),
+		m.styles.keyHint.Render("  v                 ") + m.styles.value.Render("Cycle sub-view inside current tab"),
+		m.styles.keyHint.Render("  /                 ") + m.styles.value.Render("Search Brain or paste nektarr1… to verify (on-demand)"),
+		m.styles.keyHint.Render("  :                 ") + m.styles.value.Render("Open command palette (:sync, :doctor, :backup, :protect, :kill…)"),
+		m.styles.keyHint.Render("  n                 ") + m.styles.value.Render("Save a private note into Brain"),
+		m.styles.keyHint.Render("  s                 ") + m.styles.value.Render("Start local Brain & Rules engines (nektar up)"),
+		m.styles.keyHint.Render("  u / Esc Esc       ") + m.styles.value.Render("Instant Undo inside 5-minute window"),
+		m.styles.keyHint.Render("  y                 ") + m.styles.value.Render("Copy full selected receipt, note, rule, or hash"),
 		m.styles.keyHint.Render("  Shift+Tab         ") + m.styles.value.Render("Cycle Rule mode (Guardrail ↔ Strict ↔ Freeze ↔ Offline)"),
-		m.styles.keyHint.Render("  Esc Esc           ") + m.styles.value.Render("Instant Undo inside 5-minute window (like /rewind)"),
-		m.styles.keyHint.Render("  ↑ ↓  /  Ctrl+P N  ") + m.styles.value.Render("Navigate list  ·  Browse prompt history"),
-		m.styles.keyHint.Render("  Ctrl+O / Enter    ") + m.styles.value.Render("Expand / collapse details, Mangle clauses, Merkle & trace hashes"),
-		m.styles.keyHint.Render("  Ctrl+V / Ctrl+Y   ") + m.styles.value.Render("Cycle sub-view  ·  Copy full selected receipt/note/hash to clipboard"),
-		m.styles.keyHint.Render("  Ctrl+R / Ctrl+L   ") + m.styles.value.Render("Refresh live data  ·  Redraw terminal"),
-		m.styles.keyHint.Render("  1 / 2             ") + m.styles.value.Render("Approve / Deny pending inline escalation when prompt is empty"),
-		m.styles.keyHint.Render("  Ctrl+C / Ctrl+D   ") + m.styles.value.Render("Clear prompt (press again when empty to quit)"),
+		m.styles.keyHint.Render("  m / p / d         ") + m.styles.value.Render("Toggle Mangle (Rules) · Open Proof Card (Receipts) · Run Doctor (Settings)"),
+		m.styles.keyHint.Render("  a / x             ") + m.styles.value.Render("Allow / Deny pending escalation inline"),
+		m.styles.keyHint.Render("  r / t / q         ") + m.styles.value.Render("Refresh data · Toggle Fullscreen/Inline · Quit"),
 		"",
-		m.styles.subtle.Render("  Press Esc or Enter to close"),
+		m.styles.subtle.Render("  Press Esc, ?, or Enter to close"),
 	}
 	return m.styles.helpPanel.Render(strings.Join(lines, "\n"))
 }
@@ -137,7 +140,7 @@ func (m Model) renderPulseTab(width, height int) string {
 			"",
 			m.styles.gutterAccent.Width(innerW).Render(strings.Join([]string{
 				m.styles.badgeWarn.Render("● Local engines stopped"),
-				m.styles.value.Render("Type ") + m.styles.keyHint.Render("/up") + m.styles.value.Render(" to start Brain & Rules, or run ") + m.styles.keyHint.Render("nektar setup") + m.styles.value.Render(" to wire your AI agents."),
+				m.styles.value.Render("Press ") + m.styles.keyHint.Render("s") + m.styles.value.Render(" to start Brain & Rules, or run ") + m.styles.keyHint.Render("nektar setup") + m.styles.value.Render(" to wire your AI agents."),
 				m.styles.muted.Render("Try the 60-second live demo anytime with `nektar demo -open`."),
 			}, "\n")),
 		)
@@ -151,7 +154,7 @@ func (m Model) renderPulseTab(width, height int) string {
 			m.styles.brandTitle.Render(fmt.Sprintf("Undo (%d)", len(m.snap.UndoQueue))),
 			m.styles.badgeWarn.Render(formatCountdown(top.RemainingSec)+" left"),
 			m.styles.value.Render(truncateEllipsis(top.Preview, max(innerW-42, 16))),
-			m.styles.subtle.Render("Esc×2 or /undo"),
+			m.styles.subtle.Render("u or Esc×2"),
 		)
 		lines = append(lines, "", m.styles.gutterAccent.Render(undoLine))
 	}
@@ -165,12 +168,12 @@ func (m Model) renderPulseTab(width, height int) string {
 }
 
 func (m Model) renderPulseSummaryLines(width int) []string {
-	brainStatus := m.styles.badgeMuted.Render("Brain ○ idle")
+	brainStatus := m.styles.badgeMuted.Render("Brain ○ stopped") + m.styles.subtle.Render(" (s to start)")
 	if m.snap.BrainEngine.Online {
 		brainStatus = m.styles.badgeOK.Render("Brain ●") + m.styles.muted.Render(fmt.Sprintf(" %s (%d spaces · %d sessions)",
 			shortHost(m.snap.BrainEngine.URL), len(m.snap.Spaces), m.snap.BrainEngine.SessionCount))
 	}
-	rulesStatus := m.styles.badgeMuted.Render("Rules ○ idle")
+	rulesStatus := m.styles.badgeMuted.Render("Rules ○ stopped")
 	if m.snap.RulesEngine.Online {
 		armTag := fmt.Sprintf("%d active", len(m.snap.Rules))
 		if len(m.snap.ArmedRules) > 0 {
@@ -214,7 +217,7 @@ func (m Model) renderPulseSummaryLines(width int) []string {
 	if st.LatestTitle != "" {
 		lines = append(lines,
 			m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(st.LatestTitle, max(width-24, 16)))+
-				m.styles.subtle.Render("  (/proof)"),
+				m.styles.subtle.Render("  (4 → p proof)"),
 		)
 	}
 	return lines

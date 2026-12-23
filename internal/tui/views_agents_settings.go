@@ -155,10 +155,10 @@ func (m Model) renderSettingsOverview(width int) string {
 	}
 	lines := []string{
 		m.styles.label.Render("Node    ") + m.styles.valueStrong.Render(netName) + m.styles.muted.Render(" · "+truncateEllipsis(m.cfg.DataDir, max(width-36, 16))) +
-			m.styles.subtle.Render("  ·  Kill ") + killBadge + m.styles.subtle.Render(" (/kill)"),
+			m.styles.subtle.Render("  ·  Kill ") + killBadge + m.styles.subtle.Render(" (:kill)"),
 		m.styles.label.Render("Mode    ") + m.styles.valueStrong.Render(modeNote) + m.styles.subtle.Render(" (Shift+Tab)  ·  ") +
-			m.styles.label.Render("Backups ") + bkState + m.styles.subtle.Render(" (/backup)"),
-		m.styles.label.Render("Sync    ") + syncState + m.styles.subtle.Render(" (/sync)"),
+			m.styles.label.Render("Backups ") + bkState + m.styles.subtle.Render(" (:backup)"),
+		m.styles.label.Render("Sync    ") + syncState + m.styles.subtle.Render(" (:sync)"),
 		m.styles.label.Render("Runtime ") + runtimeVal,
 	}
 	return strings.Join(lines, "\n")
@@ -184,7 +184,7 @@ func (m Model) renderSettingsSubBar(width int) string {
 		sub1 = m.styles.badgeWarn.Render(fmt.Sprintf("● Hubs (%d)", len(m.snap.Hubs)))
 	}
 	left := sub0 + "  " + sub1
-	right := docBadge + m.styles.subtle.Render(" · /doctor · /sync · /backup · /tui")
+	right := docBadge + m.styles.subtle.Render(" · d doctor · v view · :sync · :backup · t inline")
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 2)
 	return left + strings.Repeat(" ", gap) + right
 }
@@ -192,7 +192,7 @@ func (m Model) renderSettingsSubBar(width int) string {
 func (m Model) renderDoctorChecksList(width, maxHeight int) string {
 	checks := m.snap.Doctor.Checks
 	if len(checks) == 0 {
-		return m.styles.muted.Render("  Type /doctor to run live health diagnostics.")
+		return m.styles.muted.Render("  Press d to run live health diagnostics.")
 	}
 	cur := clampInt(m.cursors[TabSettings], 0, len(checks)-1)
 	maxRows := max(maxHeight-1, 3)

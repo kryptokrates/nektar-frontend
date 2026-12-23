@@ -20,7 +20,7 @@ func (m Model) renderReceiptsTab(width, height int) string {
 		sub1 = m.styles.badgeWarn.Render(fmt.Sprintf("● Proof Cards (%d)", len(verified)))
 	}
 	left := sub0 + "  " + sub1
-	right := m.styles.subtle.Render("/verify · /proof · Ctrl+Y copy · Ctrl+O detail")
+	right := m.styles.subtle.Render("p proof · y copy · Enter detail · v view")
 	gap := max(innerW-lipgloss.Width(left)-lipgloss.Width(right), 2)
 	top := left + strings.Repeat(" ", gap) + right
 
@@ -39,7 +39,7 @@ func (m Model) renderReceiptsList(width, maxHeight int) string {
 	if len(m.snap.Receipts) == 0 {
 		lines = append(lines,
 			m.styles.muted.Render("  No signed receipts recorded yet."),
-			m.styles.value.Render("  Paste any ")+m.styles.keyHint.Render("nektarr1…")+m.styles.value.Render(" token below to verify offline, or run `nektar demo -open`."),
+			m.styles.value.Render("  Press ")+m.styles.keyHint.Render("/")+m.styles.value.Render(" and paste any ")+m.styles.keyHint.Render("nektarr1…")+m.styles.value.Render(" token to verify offline, or run `nektar demo -open`."),
 		)
 		return strings.Join(lines, "\n")
 	}
@@ -126,7 +126,7 @@ func (m Model) renderVerifiedProofSessions(verified []SessionItem, width, maxHei
 			lines = append(lines, m.styles.rowNormal.Render("  "+row))
 		}
 	}
-	lines = append(lines, "", m.styles.subtle.Render("  Type /proof to open latest self-verifying .proof.html Proof Card"))
+	lines = append(lines, "", m.styles.subtle.Render("  Press p to open latest self-verifying .proof.html Proof Card"))
 	return strings.Join(lines, "\n")
 }
 
@@ -146,7 +146,7 @@ func (m Model) renderHistoryTab(width, height int) string {
 		}
 	}
 	left := strings.Join(pills, "  ")
-	right := m.styles.subtle.Render("Ctrl+V switch · Ctrl+O hashes · Ctrl+Y copy")
+	right := m.styles.subtle.Render("v switch · Enter hashes · y copy")
 	gap := max(innerW-lipgloss.Width(left)-lipgloss.Width(right), 2)
 	top := left + strings.Repeat(" ", gap) + right
 

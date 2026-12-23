@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -275,17 +276,25 @@ func TestSevenSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		t.Fatalf("expected MouseModeNone to preserve native terminal text selection/copy, got %v", v.MouseMode)
 	}
 
-	// Walk all 7 views using Alt+1..7 and verify borderless hairline design & clean terminology.
+	// Normal cockpit mode must NOT render a permanent chat/shell prompt box.
+	if strings.Contains(v.Content, "❯") {
+		t.Fatal("normal cockpit view must not render a permanent ❯ prompt box")
+	}
+
+	// Walk all 7 views using direct 1..7 keys and verify borderless hairline design & clean terminology.
 	for i := 1; i <= 7; i++ {
-		updated, _ := m.Update(tea.KeyPressMsg{Code: rune('0' + i), Mod: tea.ModAlt})
+		updated, _ := m.Update(tea.KeyPressMsg{Code: rune('0' + i), Text: string(rune('0' + i))})
 		m = updated.(Model)
 		if int(m.activeTab) != i-1 {
-			t.Fatalf("Alt+%d selected tab %d, want %d", i, m.activeTab, i-1)
+			t.Fatalf("key %d selected tab %d, want %d", i, m.activeTab, i-1)
 		}
 		view := m.View().Content
 		plain := SanitizeText(view)
 		if !strings.Contains(plain, wantLabels[i-1]) {
 			t.Errorf("view %q missing label in plain output", wantLabels[i-1])
+		}
+		if strings.Contains(view, "❯") {
+			t.Errorf("view %q must not render a permanent ❯ prompt", wantLabels[i-1])
 		}
 		for _, boxChar := range []string{"╭", "╮", "╰", "╯"} {
 			if strings.Contains(view, boxChar) {
@@ -299,22 +308,22 @@ func TestSevenSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		}
 	}
 
-	// Ctrl+O expands detail inspector; Ctrl+V cycles History subviews.
-	updated, _ := m.Update(tea.KeyPressMsg{Code: '5', Mod: tea.ModAlt})
+	// Enter expands detail inspector; `v` cycles History subviews.
+	updated, _ := m.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
 	m = updated.(Model)
 	for sub := 0; sub < 3; sub++ {
 		if m.historySubView != sub {
 			t.Fatalf("expected historySubView=%d, got %d", sub, m.historySubView)
 		}
-		updated, _ = m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+		updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		m = updated.(Model)
 		_ = m.View().Content
-		updated, _ = m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
+		updated, _ = m.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
 		m = updated.(Model)
 	}
 }
 
-func TestPromptFirstSearchRememberAutoVerifyAndSlashPalette(t *testing.T) {
+func TestOnDemandSearchRememberAutoVerifyAndCommandPalette(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	ds := &mockDataSource{
 		snap: sampleSnapshot(),
@@ -326,12 +335,17 @@ func TestPromptFirstSearchRememberAutoVerifyAndSlashPalette(t *testing.T) {
 	next, _ := m.Update(snapshotMsg{snap: ds.snap})
 	m = next.(Model)
 
-	// 1. Typing plain text directly into always-live prompt searches Brain.
+	// 1. Pressing `/` opens the on-demand search bar; Enter searches Brain and closes bar.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	if m.inputMode != inputSearch {
+		t.Fatalf("expected inputSearch on /, got %v", m.inputMode)
+	}
 	m = typeString(m, "oauth mutex")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected Recall command on plain-text Enter")
+	if m.inputMode != inputNone || cmd == nil {
+		t.Fatalf("expected Recall command & closed input bar, mode=%v cmd=%v", m.inputMode, cmd)
 	}
 	next, _ = m.Update(cmd())
 	m = next.(Model)
@@ -339,19 +353,26 @@ func TestPromptFirstSearchRememberAutoVerifyAndSlashPalette(t *testing.T) {
 		t.Fatalf("expected Brain search results, tab=%d results=%d", m.activeTab, len(m.searchResults))
 	}
 
-	// 2. Typing `remember: ...` saves note directly to Brain.
-	m = typeString(m, "remember: rotate signing key quarterly")
+	// 2. Pressing `n` opens quick-remember bar; Enter saves note with preserved spaces and closes bar.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	m = next.(Model)
+	if m.inputMode != inputRemember {
+		t.Fatalf("expected inputRemember on n, got %v", m.inputMode)
+	}
+	m = typeString(m, "rotate signing key quarterly")
 	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected Remember command")
+	if m.inputMode != inputNone || cmd == nil {
+		t.Fatal("expected Remember command & closed input bar")
 	}
 	_ = cmd()
 	if ds.rememberedText != "rotate signing key quarterly" {
 		t.Fatalf("unexpected remembered text: %q", ds.rememberedText)
 	}
 
-	// 3. Pasting a literal nektarr1.* token auto-verifies offline.
+	// 3. Pasting a literal nektarr1.* token into `/` auto-verifies offline.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
 	m = typeString(m, "nektarr1.SAMPLE_LITERAL_TEST_TOKEN")
 	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
@@ -363,47 +384,54 @@ func TestPromptFirstSearchRememberAutoVerifyAndSlashPalette(t *testing.T) {
 		t.Fatalf("expected Receipts auto-verify, tok=%q tab=%d", ds.verifiedToken, m.activeTab)
 	}
 
-	// 4. Fuzzy `/` palette matches `/syn` -> `/sync`, Tab completes, Enter executes.
-	m = typeString(m, "/syn")
+	// 4. Pressing `:` opens fuzzy command palette (`syn` -> `sync`), Tab completes, Enter executes.
+	next, _ = m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	m = next.(Model)
+	m = typeString(m, "syn")
 	if !m.paletteOpen() {
-		t.Fatal("expected `/` palette open")
+		t.Fatal("expected `:` palette open")
 	}
 	if matches := m.activeSlashMatches(); len(matches) == 0 || matches[0].Name != "sync" {
-		t.Fatalf("expected /syn to rank sync first, got %+v", matches)
+		t.Fatalf("expected :syn to rank sync first, got %+v", matches)
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m = next.(Model)
-	if m.prompt != "/sync" {
-		t.Fatalf("expected Tab autocomplete to /sync, got %q", m.prompt)
+	if m.prompt != "sync" {
+		t.Fatalf("expected Tab autocomplete to sync, got %q", m.prompt)
 	}
 	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected /sync command")
+	if cmd == nil || m.inputMode != inputNone {
+		t.Fatal("expected :sync command and closed palette")
 	}
 	_ = cmd()
 	if !ds.syncCalled {
 		t.Fatal("expected SyncNow called")
 	}
 
-	// 5. `/tui` toggles AltScreen <-> Inline scrollback.
-	m = typeString(m, "/tui")
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	// 5. Direct `t` toggles AltScreen <-> Inline scrollback.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
 	m = next.(Model)
 	if m.View().AltScreen {
-		t.Fatal("expected /tui to switch to Inline mode (AltScreen=false)")
+		t.Fatal("expected `t` to switch to Inline mode (AltScreen=false)")
 	}
 
-	// 6. Ctrl+C clears non-empty prompt instead of quitting abruptly.
-	m = typeString(m, "draft")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	// 6. Esc cancels an open input overlay cleanly without quitting; `q` quits in cockpit mode.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	m = next.(Model)
-	if m.prompt != "" || cmd != nil {
-		t.Fatalf("expected Ctrl+C on non-empty prompt to clear prompt without quitting, prompt=%q cmd=%v", m.prompt, cmd)
+	m = typeString(m, "draft")
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.inputMode != inputNone || m.prompt != "" || cmd != nil {
+		t.Fatalf("expected Esc to close input overlay cleanly, mode=%v prompt=%q cmd=%v", m.inputMode, m.prompt, cmd)
+	}
+	_, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if quitCmd == nil {
+		t.Fatal("expected `q` in cockpit mode to quit immediately")
 	}
 }
 
-func TestClaudeCodeSuperpowersShiftTabDoubleEscInlineApprovalAndSafeKill(t *testing.T) {
+func TestCockpitSuperpowersShiftTabUndoEscalationSafeKillAndCopy(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	ds := &mockDataSource{snap: sampleSnapshot()}
 	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: true}, ds)
@@ -424,8 +452,18 @@ func TestClaudeCodeSuperpowersShiftTabDoubleEscInlineApprovalAndSafeKill(t *test
 		}
 	}
 
-	// 2. Esc Esc triggers instant Undo inside double-Esc window.
-	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	// 2. Direct `u` and double-Esc both trigger instant Undo.
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected `u` to trigger Undo")
+	}
+	_ = cmd()
+	if ds.undoCalled != "cap-1" {
+		t.Fatalf("expected Undo called for cap-1, got %q", ds.undoCalled)
+	}
+	ds.undoCalled = ""
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(Model)
 	if cmd != nil || !m.escArmed {
 		t.Fatal("expected first Esc to arm double-Esc undo without firing immediately")
@@ -437,39 +475,50 @@ func TestClaudeCodeSuperpowersShiftTabDoubleEscInlineApprovalAndSafeKill(t *test
 	}
 	_ = cmd()
 	if ds.undoCalled != "cap-1" {
-		t.Fatalf("expected Undo called for cap-1, got %q", ds.undoCalled)
+		t.Fatalf("expected double-Esc Undo called for cap-1, got %q", ds.undoCalled)
 	}
 
-	// 3. Inline `1` approves pending escalation when prompt is empty.
-	next, cmd = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	// 3. Inline `a` approves pending escalation (while `1`..`7` remain free for tabs!).
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(Model)
 	if cmd == nil {
-		t.Fatal("expected inline 1 to approve escalation")
+		t.Fatal("expected inline `a` to approve escalation")
 	}
 	_ = cmd()
 	if ds.escalationID != "esc-1" || ds.escalationApprove == nil || !*ds.escalationApprove {
 		t.Fatalf("expected esc-1 approved, got id=%q approve=%v", ds.escalationID, ds.escalationApprove)
 	}
 
-	// 4. `/kill` requires explicit confirmation (never toggles on single keypress).
-	m = typeString(m, "/kill")
+	// 4. `:kill` requires explicit confirmation (never toggles on single keypress).
+	next, _ = m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	m = next.(Model)
+	m = typeString(m, "kill")
 	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
 	if !m.confirmKill || cmd != nil || ds.killCalled != nil {
-		t.Fatal("expected /kill to open inline confirmation instead of toggling immediately")
+		t.Fatal("expected :kill to open inline confirmation instead of toggling immediately")
 	}
-	next, cmd = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	m = next.(Model)
 	if cmd == nil {
-		t.Fatal("expected confirming 1 to invoke SetKillSwitch")
+		t.Fatal("expected confirming `y` to invoke SetKillSwitch")
 	}
 	_ = cmd()
 	if ds.killCalled == nil || !*ds.killCalled {
 		t.Fatal("expected kill switch engaged after confirmation")
 	}
 
-	// 5. Ctrl+Y selected payload on Receipts returns untruncated literal token.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '4', Mod: tea.ModAlt})
+	// 5. Direct `s` starts local engines; direct `4` + `y` returns untruncated literal token.
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected `s` to invoke StartEngines")
+	}
+	_ = cmd()
+	if !ds.startedEngines {
+		t.Fatal("expected StartEngines called")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	m = next.(Model)
 	lbl, payload := m.selectedCopyPayload()
 	if lbl != "receipt" || payload != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" {
@@ -629,12 +678,50 @@ func TestOfflineDashboardRendersGracefully(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: true}, nil)
 	view := m.View().Content
-	if !strings.Contains(view, "/up") || !strings.Contains(view, "nektar setup") {
-		t.Fatalf("expected actionable offline guidance, got:\n%s", view)
+	if !strings.Contains(view, "Press s") && !strings.Contains(SanitizeText(view), "Press s") {
+		t.Fatalf("expected actionable offline guidance (Press s), got:\n%s", view)
+	}
+	if !strings.Contains(view, "nektar setup") {
+		t.Fatalf("expected nektar setup guidance, got:\n%s", view)
 	}
 	banner := RenderPulseBanner("1.3.0-rc.2", "idle")
 	if !strings.Contains(banner, "nektar v1.3.0-rc.2") || !strings.Contains(banner, "Brain · Rules · Receipts") {
 		t.Fatalf("unexpected pulse banner:\n%s", banner)
+	}
+
+	// FriendlyEngineError hides raw Go dial tcp / Windows connectex noise.
+	rawDialErr := fmt.Errorf(`Post "http://127.0.0.1:18422/v1/recall": dial tcp 127.0.0.1:18422: connectex: Es konnte keine Verbindung hergestellt werden, da der Zielcomputer die Verbindung verweigerte.`)
+	friendly := FriendlyEngineError(rawDialErr, "Brain")
+	if strings.Contains(friendly, "connectex") || !strings.Contains(friendly, "press s to start") {
+		t.Fatalf("expected calm offline error, got %q", friendly)
+	}
+
+	// ReadOptionalPipeStdin reads piped input and never hangs on an idle open pipe.
+	r1, w1, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	_, _ = w1.WriteString("oauth refresh\n")
+	_ = w1.Close()
+	if got := ReadOptionalPipeStdin(r1, false); got != "oauth refresh" {
+		t.Fatalf("expected piped input, got %q", got)
+	}
+	_ = r1.Close()
+
+	r2, w2, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer func() {
+		_ = w2.Close()
+		_ = r2.Close()
+	}()
+	start := time.Now()
+	if got := ReadOptionalPipeStdin(r2, false); got != "" {
+		t.Fatalf("expected empty string on idle pipe, got %q", got)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("ReadOptionalPipeStdin blocked too long on idle pipe: %v", time.Since(start))
 	}
 }
 
@@ -678,5 +765,122 @@ func TestHTTPDataSourceDecoupledRulesExplainAndPacksFallback(t *testing.T) {
 	}
 	if len(snap.Packs) != 1 || snap.Packs[0].ID != "soul_baseline" {
 		t.Fatalf("expected live packs via /v1/ilang/packs, got %+v", snap.Packs)
+	}
+}
+
+func TestLogoGridsMatchSiteLogoGeometry(t *testing.T) {
+	if len(mascotGridOpen) != 24 || len(mascotGridBlink) != 24 {
+		t.Fatalf("expected 24-row square mascot grids, got open=%d blink=%d", len(mascotGridOpen), len(mascotGridBlink))
+	}
+	for i, row := range mascotGridOpen {
+		if len(row) != 24 {
+			t.Fatalf("mascotGridOpen row %d width=%d, want 24", i, len(row))
+		}
+	}
+	for i, row := range mascotGridBlink {
+		if len(row) != 24 {
+			t.Fatalf("mascotGridBlink row %d width=%d, want 24", i, len(row))
+		}
+	}
+	if len(miniMascotGrid) != 12 {
+		t.Fatalf("expected 12-row mini mascot grid, got %d", len(miniMascotGrid))
+	}
+	for i, row := range miniMascotGrid {
+		if len(row) != 14 {
+			t.Fatalf("miniMascotGrid row %d width=%d, want 14", i, len(row))
+		}
+	}
+	// Top-right floating orb ('O') must sit in the upper-right quadrant (rows 0..5, cols 15..23).
+	orbCount := 0
+	for r := 0; r <= 5; r++ {
+		for c := 15; c < 24; c++ {
+			if mascotGridOpen[r][c] == 'O' {
+				orbCount++
+			}
+		}
+	}
+	if orbCount < 15 {
+		t.Fatalf("expected prominent top-right orb matching site/logo.svg, got only %d orb pixels", orbCount)
+	}
+}
+
+func TestHumanRulesDedupePlainClarityAndOneClickPackApply(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 42, "version": "1.3.0", "network": "main"})
+		case "/v1/lawbook/safety/contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"summary": map[string]any{"policyRoot": "a341e8e0d77a", "rulesRoot": "d1c005bb8b83"},
+				"explainedPolicyRules": []map[string]any{
+					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("gate_tool_class", "shell"), context_attr("gate_target", Target), :string:contains(Target, "rm -rf").`, "plainSentence": `STRICTLY FORBID: principal P performing A on R — ONLY WHEN requested action(P, A, R) AND context attr("gate_tool_class", "shell") AND Target contains "rm -rf".`},
+					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("ilang_verb", "DEL"), context_attr("gate_target", Target), :string:contains(Target, "rm -rf").`, "plainSentence": `STRICTLY FORBID: principal P performing A on R — ONLY WHEN requested action(P, A, R) AND Target contains "rm -rf".`},
+					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("gate_tool_class", "file_read"), context_attr("gate_target", Target), :string:contains(Target, "/.ssh/").`, "plainSentence": `STRICTLY FORBID: principal P performing A on R — ONLY WHEN Target contains "/.ssh/".`},
+					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("ilang_restrictive", "true").`, "plainSentence": `STRICTLY FORBID: restrictive mode.`},
+					{"kind": "permission", "rawClause": `permit(P, "write", R) :- requested_action(P, "write", R), level_ok(P, R), !forbid(P, "write", R).`, "plainSentence": `ALLOW: principal P performing "write" on R — ONLY WHEN requested action(P, "write", R) AND level ok(P, R) AND NOT (principal P performing "write" on R).`},
+				},
+			})
+		case "/v1/lawbook/governance/contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rules": []map[string]any{
+					{
+						"explained": []map[string]any{
+							{"kind": "prohibition", "rawClause": `forbid_memory_op("write", Actor, Space, Target) :- req_memory_op("write", Actor, Space, Target), untrusted_channel(Actor), protected_brain_path(Target).`, "plainSentence": `STRICTLY FORBID: memory op("write", Actor, Space, Target)`},
+							{"kind": "permission", "rawClause": `allow_write(Actor, Space, Target) :- req_memory_op("write", Actor, Space, Target), !forbid_memory_op("write", Actor, Space, Target).`, "plainSentence": `ALLOW: write`},
+						},
+					},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer judgeSrv.Close()
+
+	ds := NewHTTPDataSource(Config{Network: "main", JudgeURL: judgeSrv.URL})
+	snap, err := ds.FetchSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("FetchSnapshot failed: %v", err)
+	}
+	if len(snap.Rules) != 3 {
+		t.Fatalf("expected 3 deduplicated human rules (rm -rf, ssh, untrusted brain write), got %d: %+v", len(snap.Rules), snap.Rules)
+	}
+
+	mock := &mockDataSource{snap: snap}
+	m := NewModel(context.Background(), Config{Version: "0.1.0", SkipIntro: true, InitialTab: TabRules}, mock)
+	next, _ := m.Update(snapshotMsg{snap: snap})
+	m = next.(Model)
+	view := SanitizeText(m.View().Content)
+
+	for _, want := range []string{"TERMINAL & GIT", "SECRETS & FILES", "BRAIN & CHAT", "Delete files with `rm -rf`", "Read SSH keys", "Untrusted chats editing Brain rules"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("Rules tab missing plain-English text %q:\n%s", want, view)
+		}
+	}
+	for _, jargon := range []string{"STRICTLY FORBID", "ONLY WHEN", "principal P", "context attr", "requested action", "level ok"} {
+		if strings.Contains(view, jargon) {
+			t.Errorf("Rules tab leaked Datalog jargon %q:\n%s", jargon, view)
+		}
+	}
+
+	// Pressing Enter on expanded Rules tab shows the "What it stops / Why it matters / Can AI bypass?" card.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	detailView := SanitizeText(m.View().Content)
+	if !strings.Contains(detailView, "What it stops") || !strings.Contains(detailView, "Can AI bypass?") {
+		t.Errorf("expected plain-English detail card on Enter, got:\n%s", detailView)
+	}
+
+	// Switching to Packs & Stats (`v`) and pressing Enter activates the selected pack directly.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+	m = next.(Model)
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Packs & Stats to trigger ApplyPack")
+	}
+	_ = cmd()
+	if mock.appliedPack == "" {
+		t.Fatal("expected ApplyPack to be invoked for selected pack")
 	}
 }

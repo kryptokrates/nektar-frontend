@@ -328,9 +328,11 @@ func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []s
 }
 
 func (d *HTTPDataSource) fetchRulesAndEscalations(ctx context.Context, mu *sync.Mutex, snap *Snapshot) {
-	var contents wireLawBookContents
-	path := "/v1/lawbook/" + url.PathEscape(defaultRulesSpace) + "/contents"
-	err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, path, nil, &contents)
+	// Fetch both `safety` (`nektar protect`) and `governance` (Brain guardrails) so the user
+	// sees every active protection in one unified list.
+	var safetyContents, govContents wireLawBookContents
+	safetyErr := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/lawbook/safety/contents", nil, &safetyContents)
+	govErr := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/lawbook/"+url.PathEscape(defaultRulesSpace)+"/contents", nil, &govContents)
 
 	var escWrap struct {
 		Escalations []EscalationItem `json:"escalations"`
@@ -339,9 +341,30 @@ func (d *HTTPDataSource) fetchRulesAndEscalations(ctx context.Context, mu *sync.
 
 	packs := d.fetchPacks(ctx)
 
+	var merged wireLawBookContents
+	loadedAny := false
+	if safetyErr == nil {
+		loadedAny = true
+		merged.Summary = safetyContents.Summary
+		merged.PolicyRules = append(merged.PolicyRules, safetyContents.PolicyRules...)
+		merged.ExplainedPolicyRules = append(merged.ExplainedPolicyRules, safetyContents.ExplainedPolicyRules...)
+		merged.Rules = append(merged.Rules, safetyContents.Rules...)
+	}
+	if govErr == nil {
+		loadedAny = true
+		if merged.Summary.PolicyRoot == "" {
+			merged.Summary = govContents.Summary
+		}
+		if len(merged.PolicyRules) == 0 && len(merged.ExplainedPolicyRules) == 0 {
+			merged.PolicyRules = append(merged.PolicyRules, govContents.PolicyRules...)
+			merged.ExplainedPolicyRules = append(merged.ExplainedPolicyRules, govContents.ExplainedPolicyRules...)
+		}
+		merged.Rules = append(merged.Rules, govContents.Rules...)
+	}
+
 	var rules []RuleItem
-	if err == nil {
-		rules = d.buildRuleItems(ctx, &contents, snap.Discipline)
+	if loadedAny {
+		rules = d.buildRuleItems(ctx, &merged, snap.Discipline)
 	} else {
 		rules = buildDisciplineOnlyRules(snap.Discipline)
 	}
@@ -352,9 +375,9 @@ func (d *HTTPDataSource) fetchRulesAndEscalations(ctx context.Context, mu *sync.
 	if len(packs) > 0 {
 		snap.Packs = packs
 	}
-	if err == nil {
-		snap.PolicyRoot = contents.Summary.PolicyRoot
-		snap.RulesRoot = contents.Summary.RulesRoot
+	if loadedAny {
+		snap.PolicyRoot = merged.Summary.PolicyRoot
+		snap.RulesRoot = merged.Summary.RulesRoot
 	}
 	snap.Rules = rules
 }

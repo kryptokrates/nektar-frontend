@@ -7,57 +7,79 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// mascotGridOpen encodes site/logo.svg (amber honey droplet + floating orb + eyes + smile)
-// on a 24x16 virtual pixel grid rendered as 8 half-block terminal rows.
+// mascotGridOpen is rasterized directly from site/logo.svg (the iconic tilted amber
+// honey blob with its top-right floating bubble, two round dark eyes, and wide smile)
+// on a 24x24 square pixel grid rendered as 12 half-block terminal rows.
 var mascotGridOpen = []string{
-	"........................",
-	"..........AAAA....OO....",
-	".........AAAAAA..OOOO...",
-	"........AAAAAAAA..OO....",
-	".......AAAAAAAAAA.......",
-	"......AAAAAAAAAAAA......",
-	".....AAAAAAAAAAAAAA.....",
-	"....AAAAAEEAAEEAAAAA....",
-	"....AAAAAEEAAEEAAAAA....",
-	"....AAAAAAAAAAAAAAAA....",
-	"....AAAAAASAAASAAAA.....",
-	".....AAAAASSSSAAAA......",
-	"......AAAAAAAAAAA.......",
-	".......AAAAAAAAA........",
-	".........AAAAAA.........",
+	".................OOO....",
+	".........AAAA...OOOOO...",
+	"........AAAAAAA.OOOOOO..",
+	"........AAAAAAAAOOOOOO..",
+	".......AAAAAAAAAAOOOO...",
+	".......AAAAAAAAAAAOO....",
+	"......AAAAAAAAAAAAA.....",
+	"......AAAAAAAAAAAAAA....",
+	".....AAAAAAAAAAAAAAAA...",
+	"....AAAAEEEAAAEEEAAAAA..",
+	"...AAAAAEEEAAAEEEAAAAA..",
+	"...AAAAAAAAAAAAAAAAAA...",
+	"..AAAAAAAAAAAAAAAAAAA...",
+	"..AAAAAAAAAAAAAAAAAA....",
+	"..AAAAAASSAAAASSAAA.....",
+	"..AAAAAAASSSSSSSAA......",
+	"...AAAAAAAASSSAAA.......",
+	"...AAAAAAAAAAAAAA.......",
+	"...AAAAAAAAAAAAA........",
+	"....AAAAAAAAAAAA........",
+	".....AAAAAAAAAA.........",
+	"......AAAAAAAA..........",
+	"........AAAAA...........",
 	"........................",
 }
 
-// mascotGridBlink renders the friendly mid-intro blink frame.
+// mascotGridBlink renders the friendly mid-intro blink frame on the exact same silhouette.
 var mascotGridBlink = []string{
-	"........................",
-	"..........AAAA....OO....",
-	".........AAAAAA..OOOO...",
-	"........AAAAAAAA..OO....",
-	".......AAAAAAAAAA.......",
-	"......AAAAAAAAAAAA......",
-	".....AAAAAAAAAAAAAA.....",
-	"....AAAAAAAAAAAAAAAA....",
-	"....AAAAAEEAAEEAAAAA....",
-	"....AAAAAAAAAAAAAAAA....",
-	"....AAAAAASAAASAAAA.....",
-	".....AAAAASSSSAAAA......",
-	"......AAAAAAAAAAA.......",
-	".......AAAAAAAAA........",
-	".........AAAAAA.........",
+	".................OOO....",
+	".........AAAA...OOOOO...",
+	"........AAAAAAA.OOOOOO..",
+	"........AAAAAAAAOOOOOO..",
+	".......AAAAAAAAAAOOOO...",
+	".......AAAAAAAAAAAOO....",
+	"......AAAAAAAAAAAAA.....",
+	"......AAAAAAAAAAAAAA....",
+	".....AAAAAAAAAAAAAAAA...",
+	"....AAAAAAAAAAAAAAAAAA..",
+	"...AAAAAEEEAAAEEEAAAAA..",
+	"...AAAAAAAAAAAAAAAAAA...",
+	"..AAAAAAAAAAAAAAAAAAA...",
+	"..AAAAAAAAAAAAAAAAAA....",
+	"..AAAAAASSAAAASSAAA.....",
+	"..AAAAAAASSSSSSSAA......",
+	"...AAAAAAAASSSAAA.......",
+	"...AAAAAAAAAAAAAA.......",
+	"...AAAAAAAAAAAAA........",
+	"....AAAAAAAAAAAA........",
+	".....AAAAAAAAAA.........",
+	"......AAAAAAAA..........",
+	"........AAAAA...........",
 	"........................",
 }
 
-// miniMascotGrid renders a compact 12x8 pixel (4 terminal rows) emblem for 1-shot `nektar` pulse.
+// miniMascotGrid renders a compact 14x12 pixel (6 terminal rows) emblem matching site/logo.svg
+// for 1-shot `nektar -p` pulse summaries.
 var miniMascotGrid = []string{
-	"....AAA..OO.",
-	"...AAAAA.OO.",
-	"..AAAAAAA...",
-	".AAEA.AEAA..",
-	".AAAAAAAAA..",
-	".AAASSSAAA..",
-	"..AAAAAAA...",
-	"....AAA.....",
+	".........OOO..",
+	"....AAAAOOOOO.",
+	"....AAAAAOOOO.",
+	"...AAAAAAAOO..",
+	"...AAAAAAAAA..",
+	"..AAAEAAAEAA..",
+	"..AAAAAAAAAA..",
+	".AAAAAAAAAA...",
+	".AAASAAASAA...",
+	"..AAASSSAA....",
+	"...AAAAAA.....",
+	"....AAAA......",
 }
 
 const introTotalFrames = 14
@@ -116,7 +138,7 @@ func styledHalfBlockCell(tc, bc any) string {
 	}
 }
 
-// RenderMascot returns the Nektar honey-droplet mascot for a given animation frame.
+// RenderMascot returns the Nektar mascot matching site/logo.svg for a given animation frame.
 func RenderMascot(frame int, animated bool) string {
 	grid := mascotGridOpen
 	if animated && (frame == 7 || frame == 8) {
@@ -125,13 +147,13 @@ func RenderMascot(frame int, animated bool) string {
 	return renderHalfBlockGrid(grid, frame, animated, noColorEnabled())
 }
 
-// RenderMiniMascot returns a compact 4-line Nektar emblem suitable for 1-shot CLI summaries.
+// RenderMiniMascot returns a compact 6-line Nektar emblem matching site/logo.svg.
 func RenderMiniMascot() string {
 	return renderHalfBlockGrid(miniMascotGrid, 6, false, noColorEnabled())
 }
 
-// RenderPulseBanner pairs the compact 4-line Nektar mascot with the right-hand status text
-// for bare `nektar` in an interactive TTY (plain ASCII fallback when NO_COLOR is set).
+// RenderPulseBanner pairs the compact Nektar mascot with the right-hand status text
+// for 1-shot pulse summaries (plain ASCII fallback when NO_COLOR is set).
 func RenderPulseBanner(version, engineState string) string {
 	plain := noColorEnabled()
 	emblem := RenderMiniMascot()
@@ -220,7 +242,7 @@ func (m Model) renderIntroScreen() string {
 	)
 
 	w := max(m.width, 60)
-	h := max(m.height, 20)
+	h := max(m.height, 24)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, block)
 }
 

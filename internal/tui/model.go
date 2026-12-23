@@ -17,6 +17,15 @@ const (
 	maxPromptHistory       = 40
 )
 
+type inputMode uint8
+
+const (
+	inputNone inputMode = iota
+	inputSearch
+	inputCommand
+	inputRemember
+)
+
 type introTickMsg time.Time
 type heartbeatTickMsg time.Time
 type pollTickMsg time.Time
@@ -37,7 +46,7 @@ type sseEventMsg struct {
 	ok bool
 }
 
-// Model is the root Bubble Tea v2 state machine for the Claude-Code-style Nektar terminal UX.
+// Model is the root Bubble Tea v2 state machine for Nektar's keyboard-driven terminal cockpit.
 type Model struct {
 	ctx        context.Context
 	cfg        Config
@@ -67,7 +76,8 @@ type Model struct {
 	showRawMangle   bool
 	cursors         map[TabID]int
 
-	// Always-active Prompt-First state + fuzzy `/` palette + history.
+	// On-demand input bar (`/` search, `:` command palette, `n` remember) — hidden by default.
+	inputMode     inputMode
 	prompt        string
 	paletteIdx    int
 	promptHistory []string
@@ -92,7 +102,7 @@ type Model struct {
 	toastExpiry time.Time
 }
 
-// NewModel constructs the interactive dashboard model with safe zero-value defaults.
+// NewModel constructs the interactive cockpit model with safe zero-value defaults.
 func NewModel(ctx context.Context, cfg Config, ds DataSource) Model {
 	if cfg.RefreshInterval <= 0 {
 		cfg.RefreshInterval = defaultRefreshInterval
@@ -211,7 +221,7 @@ func (m Model) runActionCmd(title string, fn func(context.Context) (string, erro
 	}
 }
 
-// Update handles Bubble Tea messages, context-scoped keybindings, and live async results.
+// Update handles Bubble Tea messages, direct cockpit keys, and live async results.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -276,7 +286,7 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 	m.refreshing = false
 	m.loaded = true
 	if msg.err != nil {
-		m.lastErr = SanitizeText(msg.err.Error())
+		m.lastErr = FriendlyEngineError(msg.err, "")
 		return m, nil
 	}
 	m.lastErr = ""
@@ -289,7 +299,7 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 	m.searchLoading = false
 	m.searchQuery = msg.query
 	if msg.err != nil {
-		m.searchErr = SanitizeText(msg.err.Error())
+		m.searchErr = FriendlyEngineError(msg.err, "Brain")
 		m.searchResults = nil
 		return m, nil
 	}
@@ -304,12 +314,13 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	res := msg.res
 	if res.Err != nil {
-		m.setToast(res.Title+": "+SanitizeText(res.Err.Error()), true)
+		friendly := FriendlyEngineError(res.Err, res.Title)
+		m.setToast(res.Title+": "+friendly, true)
 		m.pushEvent(ActivityEvent{
 			At:      time.Now(),
 			Kind:    "alert",
 			Topic:   res.Title,
-			Summary: SanitizeText(res.Err.Error()),
+			Summary: friendly,
 		})
 		return m, nil
 	}
@@ -366,17 +377,13 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.confirmKill {
 		return m.handleKillConfirmKey(keyStr)
 	}
+	if m.inputMode != inputNone {
+		return m.handleInputOverlayKey(msg)
+	}
 	if keyStr != "esc" {
 		m.escArmed = false
 	}
-	if handled, next, cmd := m.handleGlobalKey(keyStr); handled {
-		return next, cmd
-	}
-	// Inline 1/2 approval shortcut when prompt is empty and an escalation is waiting.
-	if m.prompt == "" && len(m.snap.Escalations) > 0 && (keyStr == "1" || keyStr == "2") {
-		return m.triggerEscalationDecision(keyStr == "1")
-	}
-	return m.handlePromptKey(msg)
+	return m.handleCockpitKey(keyStr)
 }
 
 func (m Model) handleKillConfirmKey(keyStr string) (tea.Model, tea.Cmd) {
@@ -395,128 +402,33 @@ func (m Model) handleKillConfirmKey(keyStr string) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m Model) handleGlobalKey(keyStr string) (bool, tea.Model, tea.Cmd) {
-	switch keyStr {
-	case "ctrl+c":
-		if m.prompt != "" {
-			m.prompt = ""
-			m.paletteIdx = 0
-			m.historyIdx = -1
-			return true, m, nil
-		}
-		return true, m, tea.Quit
-	case "ctrl+d":
-		if m.prompt == "" {
-			return true, m, tea.Quit
-		}
-		return true, m, nil
-	case "shift+tab":
-		next, cmd := m.triggerCycleRuleMode()
-		return true, next, cmd
-	case "tab":
-		return m.handleTabKey()
-	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7":
-		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
-		return true, m, nil
-	case "ctrl+right":
-		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
-		return true, m, nil
-	case "ctrl+left":
-		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
-		return true, m, nil
-	case "ctrl+o":
-		m.expanded = !m.expanded
-		return true, m, nil
-	case "ctrl+v":
-		m.cycleSubView()
-		return true, m, nil
-	case "ctrl+y":
-		next, cmd := m.triggerCopySelected()
-		return true, next, cmd
-	case "ctrl+r":
-		m.refreshing = true
-		m.setToast("Refreshing…", false)
-		return true, m, m.fetchSnapshotCmd()
-	case "ctrl+l":
-		return true, m, tea.ClearScreen
-	case "ctrl+p", "alt+up":
-		m.stepPromptHistory(1)
-		return true, m, nil
-	case "ctrl+n", "alt+down":
-		m.stepPromptHistory(-1)
-		return true, m, nil
-	case "up":
-		m.handleArrowVertical(-1)
-		return true, m, nil
-	case "down":
-		m.handleArrowVertical(1)
-		return true, m, nil
-	case "esc":
-		next, cmd := m.handleEscapeKey()
-		return true, next, cmd
-	default:
-		return false, m, nil
-	}
-}
-
-func (m Model) handleTabKey() (bool, tea.Model, tea.Cmd) {
-	if m.paletteOpen() {
-		matches := m.activeSlashMatches()
-		if len(matches) > 0 {
-			sel := matches[clampInt(m.paletteIdx, 0, len(matches)-1)]
-			m.prompt = "/" + sel.Name
-			if strings.Contains(sel.Usage, "<") || strings.Contains(sel.Usage, "[") {
-				m.prompt += " "
-			}
-			m.paletteIdx = 0
-		}
-		return true, m, nil
-	}
-	m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
-	return true, m, nil
-}
-
-func (m *Model) handleArrowVertical(delta int) {
-	if m.paletteOpen() {
-		matches := m.activeSlashMatches()
-		if len(matches) == 0 {
-			m.paletteIdx = 0
-			return
-		}
-		m.paletteIdx = clampInt(m.paletteIdx+delta, 0, len(matches)-1)
-		return
-	}
-	m.moveCursor(delta)
-}
-
-func (m Model) handleEscapeKey() (tea.Model, tea.Cmd) {
-	if m.prompt != "" {
-		m.prompt = ""
-		m.paletteIdx = 0
-		m.historyIdx = -1
-		m.escArmed = false
-		return m, nil
-	}
-	if m.expanded {
-		m.expanded = false
-		m.escArmed = false
-		return m, nil
-	}
-	now := time.Now()
-	if m.escArmed && now.Sub(m.lastEscAt) <= doubleEscWindow {
-		m.escArmed = false
-		return m.triggerUndo()
-	}
-	m.escArmed = true
-	m.lastEscAt = now
-	return m, nil
-}
-
-func (m Model) handlePromptKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleInputOverlayKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	keyStr := msg.String()
 	switch keyStr {
+	case "esc", "ctrl+c":
+		m.closeInput()
+		return m, nil
 	case "enter":
 		return m.submitPrompt()
+	case "tab":
+		if m.inputMode == inputCommand {
+			m.autocompleteCommand()
+		}
+		return m, nil
+	case "up", "ctrl+p":
+		if m.inputMode == inputCommand {
+			m.stepCommandPalette(-1)
+		} else {
+			m.stepPromptHistory(1)
+		}
+		return m, nil
+	case "down", "ctrl+n":
+		if m.inputMode == inputCommand {
+			m.stepCommandPalette(1)
+		} else {
+			m.stepPromptHistory(-1)
+		}
+		return m, nil
 	case "backspace", "ctrl+h":
 		runes := []rune(m.prompt)
 		if len(runes) > 0 {
@@ -535,6 +447,167 @@ func (m Model) handlePromptKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+}
+
+func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
+	switch keyStr {
+	case "q", "ctrl+c", "ctrl+d":
+		return m, tea.Quit
+	case "?":
+		m.showHelp = true
+		return m, nil
+	case "/":
+		m.openInput(inputSearch)
+		return m, nil
+	case ":":
+		m.openInput(inputCommand)
+		return m, nil
+	case "n":
+		m.openInput(inputRemember)
+		return m, nil
+	case "1", "2", "3", "4", "5", "6", "7":
+		m.switchTab(TabID(keyStr[0] - '1'))
+		return m, nil
+	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7":
+		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
+		return m, nil
+	case "tab", "right", "l", "ctrl+right":
+		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
+		return m, nil
+	case "left", "h", "ctrl+left":
+		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
+		return m, nil
+	case "up", "k":
+		m.moveCursor(-1)
+		return m, nil
+	case "down", "j":
+		m.moveCursor(1)
+		return m, nil
+	case "enter":
+		if m.activeTab == TabRules && m.rulesSubView == 1 && len(m.snap.Packs) > 0 {
+			p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
+			return m.triggerApplyPack(p.ID)
+		}
+		m.expanded = !m.expanded
+		return m, nil
+	case "o", "ctrl+o":
+		m.expanded = !m.expanded
+		return m, nil
+	case "v", "ctrl+v":
+		m.cycleSubView()
+		return m, nil
+	default:
+		return m.handleCockpitActionKey(keyStr)
+	}
+}
+
+func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
+	switch keyStr {
+	case "shift+tab":
+		return m.triggerCycleRuleMode()
+	case "u":
+		return m.triggerUndo()
+	case "s":
+		return m.triggerStartEngines()
+	case "y", "ctrl+y":
+		return m.triggerCopySelected()
+	case "r", "ctrl+r":
+		m.refreshing = true
+		m.setToast("Refreshing…", false)
+		return m, m.fetchSnapshotCmd()
+	case "t":
+		m.altScreen = !m.altScreen
+		if m.altScreen {
+			m.setToast("Switched to Fullscreen renderer", false)
+		} else {
+			m.setToast("Switched to Inline scrollback renderer", false)
+		}
+		return m, nil
+	case "m":
+		if m.activeTab == TabRules {
+			m.showRawMangle = !m.showRawMangle
+		}
+		return m, nil
+	case "p":
+		if m.activeTab == TabReceipts {
+			return m.triggerOpenProof()
+		}
+		return m, nil
+	case "d":
+		if m.activeTab == TabSettings {
+			return m.triggerDoctor()
+		}
+		return m, nil
+	case "a":
+		if len(m.snap.Escalations) > 0 {
+			return m.triggerEscalationDecision(true)
+		}
+		return m, nil
+	case "x":
+		if len(m.snap.Escalations) > 0 {
+			return m.triggerEscalationDecision(false)
+		}
+		return m, nil
+	case "esc":
+		return m.handleEscapeKey()
+	case "ctrl+l":
+		return m, tea.ClearScreen
+	default:
+		return m, nil
+	}
+}
+
+func (m *Model) openInput(mode inputMode) {
+	m.inputMode = mode
+	m.prompt = ""
+	m.paletteIdx = 0
+	m.historyIdx = -1
+	m.escArmed = false
+}
+
+func (m *Model) closeInput() {
+	m.inputMode = inputNone
+	m.prompt = ""
+	m.paletteIdx = 0
+	m.historyIdx = -1
+}
+
+func (m *Model) autocompleteCommand() {
+	matches := m.activeSlashMatches()
+	if len(matches) == 0 {
+		return
+	}
+	sel := matches[clampInt(m.paletteIdx, 0, len(matches)-1)]
+	m.prompt = sel.Name
+	if strings.Contains(sel.Usage, "<") || strings.Contains(sel.Usage, "[") {
+		m.prompt += " "
+	}
+	m.paletteIdx = 0
+}
+
+func (m *Model) stepCommandPalette(delta int) {
+	matches := m.activeSlashMatches()
+	if len(matches) == 0 {
+		m.paletteIdx = 0
+		return
+	}
+	m.paletteIdx = clampInt(m.paletteIdx+delta, 0, len(matches)-1)
+}
+
+func (m Model) handleEscapeKey() (tea.Model, tea.Cmd) {
+	if m.expanded {
+		m.expanded = false
+		m.escArmed = false
+		return m, nil
+	}
+	now := time.Now()
+	if m.escArmed && now.Sub(m.lastEscAt) <= doubleEscWindow {
+		m.escArmed = false
+		return m.triggerUndo()
+	}
+	m.escArmed = true
+	m.lastEscAt = now
+	return m, nil
 }
 
 func (m *Model) setToast(text string, isErr bool) {
@@ -556,8 +629,8 @@ func (m *Model) pushEvent(ev ActivityEvent) {
 }
 
 // View renders the declarative Bubble Tea v2 view:
-// AltScreen defaults on (toggled live via /tui) and MouseMode stays None so native terminal
-// text selection and copy/paste never break.
+// AltScreen defaults on (toggled live via `t` / `:tui`) and MouseMode stays None so native
+// terminal text selection and copy/paste never break.
 func (m Model) View() tea.View {
 	var body string
 	if m.inIntro {

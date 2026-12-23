@@ -9,7 +9,7 @@ import (
 )
 
 func (m Model) paletteOpen() bool {
-	return strings.HasPrefix(m.prompt, "/")
+	return m.inputMode == inputCommand
 }
 
 func (m Model) activeSlashMatches() []SlashCommand {
@@ -19,6 +19,9 @@ func (m Model) activeSlashMatches() []SlashCommand {
 	return MatchSlashCommands(m.prompt)
 }
 
+// renderBottomDock renders the clean cockpit footer:
+// no permanent prompt box — only active alerts/toasts, an on-demand overlay when `/` `:` `n`
+// is triggered, and the single persistent status line.
 func (m Model) renderBottomDock(width int) string {
 	var parts []string
 
@@ -34,13 +37,15 @@ func (m Model) renderBottomDock(width int) string {
 		parts = append(parts, toast)
 	} else if m.lastErr != "" {
 		parts = append(parts, m.styles.toastErr.Render("  ! "+truncateEllipsis(m.lastErr, max(width-6, 20))))
+	} else if m.escArmed && time.Since(m.lastEscAt) < 700*time.Millisecond {
+		parts = append(parts, "  "+m.styles.badgeWarn.Render("Press Esc again to undo latest auto-save"))
 	}
 
-	parts = append(parts, m.styles.renderHairline(width))
-	parts = append(parts, m.renderPromptLine(width))
-
-	if pal := m.renderSlashPalette(width); pal != "" {
-		parts = append(parts, pal)
+	if m.inputMode != inputNone {
+		parts = append(parts, m.styles.renderHairline(width), m.renderInputOverlayLine(width))
+		if pal := m.renderSlashPalette(width); pal != "" {
+			parts = append(parts, pal)
+		}
 	}
 
 	parts = append(parts, m.renderStatusLine(width))
@@ -55,8 +60,8 @@ func (m Model) renderInlineConfirmation(width int) string {
 		}
 		lines := []string{
 			m.styles.badgeBad.Render("! " + action),
-			"  " + m.styles.keyHint.Render("1.") + " " + m.styles.valueStrong.Render("Confirm") +
-				"    " + m.styles.keyHint.Render("2.") + " " + m.styles.muted.Render("Cancel (Esc)"),
+			"  " + m.styles.keyHint.Render("[y]") + " " + m.styles.valueStrong.Render("Confirm") +
+				"    " + m.styles.keyHint.Render("[n]") + " " + m.styles.muted.Render("Cancel (Esc)"),
 		}
 		return lipgloss.NewStyle().Padding(0, 1).Render(
 			m.styles.gutterAccent.Width(max(width-4, 40)).Render(strings.Join(lines, "\n")),
@@ -70,11 +75,8 @@ func (m Model) renderInlineConfirmation(width int) string {
 	summary := truncateEllipsis(firstNonEmpty(esc.Summary, esc.Action, esc.ID), max(width-24, 20))
 	badge := m.styles.badgeWarn.Render(fmt.Sprintf("! Approval required (%d)", len(m.snap.Escalations)))
 	spaceTag := m.styles.muted.Render("[" + firstNonEmpty(SanitizeText(esc.Space), "default") + "]")
-	choices := "  " + m.styles.keyHint.Render("1.") + " " + m.styles.valueStrong.Render("Allow once") +
-		"    " + m.styles.keyHint.Render("2.") + " " + m.styles.value.Render("Deny (log signed DENIED receipt)")
-	if m.prompt != "" {
-		choices = m.styles.subtle.Render("  Clear prompt (Esc) to press 1/2, or run /approve or /deny")
-	}
+	choices := "  " + m.styles.keyHint.Render("[a]") + " " + m.styles.valueStrong.Render("Allow once") +
+		"    " + m.styles.keyHint.Render("[x]") + " " + m.styles.value.Render("Deny (log signed DENIED receipt)")
 	lines := []string{
 		fmt.Sprintf("%s %s %s", badge, spaceTag, m.styles.valueStrong.Render(summary)),
 		choices,
@@ -84,29 +86,39 @@ func (m Model) renderInlineConfirmation(width int) string {
 	)
 }
 
-func (m Model) renderPromptLine(width int) string {
-	glyph := m.styles.promptGlyph.Render("❯ ")
+func (m Model) renderInputOverlayLine(width int) string {
+	var prefix, placeholder, hint string
+	switch m.inputMode {
+	case inputCommand:
+		prefix = m.styles.promptGlyph.Render(": ")
+		placeholder = "Command (up, sync, doctor, backup, protect, proof, tui, kill…)"
+		hint = "Tab complete · Enter run · Esc cancel"
+	case inputRemember:
+		prefix = m.styles.badgeOK.Render("+ ")
+		placeholder = "Save private note into encrypted local Brain…"
+		hint = "Enter save · Esc cancel"
+	default:
+		prefix = m.styles.promptGlyph.Render("/ ")
+		placeholder = "Search Brain or paste nektarr1… to verify"
+		hint = "Enter search · Esc cancel"
+	}
 	cursor := m.styles.brandTitle.Render("▌")
 
 	if m.prompt != "" {
-		line := " " + glyph + m.styles.valueStrong.Render(m.prompt) + cursor
+		line := " " + prefix + m.styles.valueStrong.Render(m.prompt) + cursor
 		if m.searchLoading {
 			line += "  " + m.styles.badgeWarn.Render("searching…")
 		}
 		return line
 	}
 
-	placeholder := m.styles.subtle.Render("Search Brain, paste nektarr1… to verify, `remember …`, or type / for commands")
-	hintRight := m.styles.subtle.Render("Esc×2 undo · Ctrl+O details")
-	if m.escArmed && time.Since(m.lastEscAt) < 700*time.Millisecond {
-		hintRight = m.styles.badgeWarn.Render("press Esc again to undo")
+	left := " " + prefix + cursor + " " + m.styles.subtle.Render(placeholder)
+	right := m.styles.subtle.Render(hint)
+	if lipgloss.Width(left)+lipgloss.Width(right)+3 <= width {
+		gap := max(width-lipgloss.Width(left)-lipgloss.Width(right)-1, 1)
+		return left + strings.Repeat(" ", gap) + right
 	}
-	left := " " + glyph + cursor + " " + placeholder
-	if lipgloss.Width(left)+lipgloss.Width(hintRight)+3 <= width {
-		gap := max(width-lipgloss.Width(left)-lipgloss.Width(hintRight)-1, 1)
-		return left + strings.Repeat(" ", gap) + hintRight
-	}
-	return " " + glyph + cursor + " " + m.styles.subtle.Render("Search Brain or type / …")
+	return " " + prefix + cursor + " " + m.styles.subtle.Render("Esc cancel")
 }
 
 func (m Model) renderSlashPalette(width int) string {
@@ -173,13 +185,12 @@ func (m Model) renderStatusLine(width int) string {
 	}
 
 	left := strings.Join(leftParts, m.styles.subtle.Render(" · "))
-	modeTag := "fullscreen"
-	if !m.altScreen {
-		modeTag = "inline"
+	right := m.styles.subtle.Render("1-7 views · / search · : cmd · ? help · q quit")
+	if !m.snap.BrainEngine.Online && !m.snap.RulesEngine.Online {
+		right = m.styles.subtle.Render("s start · 1-7 views · ? help · q quit")
 	}
-	right := m.styles.subtle.Render(fmt.Sprintf("Tab views · Ctrl+Y copy · /help · %s", modeTag))
 	if lipgloss.Width(left)+lipgloss.Width(right)+4 > width {
-		right = m.styles.subtle.Render("Tab · /help")
+		right = m.styles.subtle.Render("1-7 · / · : · ? · q")
 	}
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right)-2, 1)
 	return m.styles.statusBar.Width(width).Render(left + strings.Repeat(" ", gap) + right)
@@ -192,7 +203,7 @@ func (m Model) activeMode() RuleMode {
 	return ModeGuardrail
 }
 
-// selectedCopyPayload returns the untruncated text or receipt token for Ctrl+Y clipboard copy.
+// selectedCopyPayload returns the untruncated text or receipt token for `y` clipboard copy.
 func (m Model) selectedCopyPayload() (label, payload string) {
 	switch m.activeTab {
 	case TabBrain:

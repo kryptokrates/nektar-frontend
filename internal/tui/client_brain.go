@@ -537,22 +537,18 @@ func mergeAccessReceipts(snap *Snapshot) {
 }
 
 func (d *HTTPDataSource) buildRuleItems(ctx context.Context, contents *wireLawBookContents, disc DisciplineInfo) []RuleItem {
-	var out []RuleItem
+	var rawItems []RuleItem
+	var keys []string
 
 	policyExpl := contents.ExplainedPolicyRules
 	if len(policyExpl) == 0 && len(contents.PolicyRules) > 0 {
 		policyExpl = d.explainClausesRemoteOrFallback(ctx, contents.PolicyRules)
 	}
 	for _, ex := range policyExpl {
-		if isInternalPlumbingClause(ex.RawClause) {
-			continue
+		if item, key, ok := humanizeRuleExplanation(ex, "Base Safety (Public)"); ok {
+			rawItems = append(rawItems, item)
+			keys = append(keys, key)
 		}
-		out = append(out, RuleItem{
-			Badge:         ruleBadge(ex.Kind),
-			Scope:         "Base Safety (Public)",
-			PlainSentence: firstNonEmpty(ex.PlainSentence, ex.RawClause),
-			RawClause:     ex.RawClause,
-		})
 	}
 
 	var spaceExpl []wireRuleExplanation
@@ -568,18 +564,17 @@ func (d *HTTPDataSource) buildRuleItems(ctx context.Context, contents *wireLawBo
 		spaceExpl = append(spaceExpl, d.explainClausesRemoteOrFallback(ctx, unexplainedSpace)...)
 	}
 	for _, ex := range spaceExpl {
-		if isInternalPlumbingClause(ex.RawClause) {
-			continue
+		if item, key, ok := humanizeRuleExplanation(ex, "Space Rules"); ok {
+			rawItems = append(rawItems, item)
+			keys = append(keys, key)
 		}
-		out = append(out, RuleItem{
-			Badge:         ruleBadge(ex.Kind),
-			Scope:         "Space Rules",
-			PlainSentence: firstNonEmpty(ex.PlainSentence, ex.RawClause),
-			RawClause:     ex.RawClause,
-		})
 	}
 
-	return append(out, buildDisciplineOnlyRules(disc)...)
+	for _, dr := range buildDisciplineOnlyRules(disc) {
+		rawItems = append(rawItems, dr)
+		keys = append(keys, "gate:"+strings.ToLower(dr.Title))
+	}
+	return sortAndDedupeRules(rawItems, keys)
 }
 
 func (d *HTTPDataSource) explainClausesRemoteOrFallback(ctx context.Context, clauses []string) []wireRuleExplanation {
@@ -624,37 +619,35 @@ func buildDisciplineOnlyRules(disc DisciplineInfo) []RuleItem {
 	if disc.RequireVerify {
 		out = append(out, RuleItem{
 			Badge:         "[GATE]",
+			Category:      ruleCatDiscipline,
+			Title:         "Tests must pass before AI finishes",
+			Why:           "Strict mode (--require-verify)",
 			Scope:         "Discipline",
-			PlainSentence: "Verification before completion (--require-verify): edits require passing test/build",
+			PlainSentence: "Your AI cannot finish a code edit until your build or tests pass.",
 		})
 	}
 	if disc.TDD {
 		out = append(out, RuleItem{
 			Badge:         "[GATE]",
+			Category:      ruleCatDiscipline,
+			Title:         "Run or update tests before editing code",
+			Why:           "Strict mode (--tdd)",
 			Scope:         "Discipline",
-			PlainSentence: "Smart TDD mode (--tdd): production edits require touching/running tests first",
+			PlainSentence: "Your AI must touch or run tests before changing production code.",
 		})
 	}
 	if len(disc.FreezePaths) > 0 {
+		paths := strings.Join(disc.FreezePaths, ", ")
 		out = append(out, RuleItem{
 			Badge:         "[GATE]",
+			Category:      ruleCatDiscipline,
+			Title:         "Only edit inside [" + paths + "]",
+			Why:           "Freeze mode (--freeze)",
 			Scope:         "Discipline",
-			PlainSentence: "Edit-scope freeze (--freeze): restricted to [" + strings.Join(disc.FreezePaths, ", ") + "]",
+			PlainSentence: "Your AI is locked to editing files inside [" + paths + "] and cannot touch anything else.",
 		})
 	}
 	return out
-}
-
-func isInternalPlumbingClause(rc string) bool {
-	for _, tok := range []string{
-		"ilang_mode", "max_disclosed_tier", "key_epoch", "spv_settled",
-		"quorum_met", "resource_level(", "level_ok(", "keyring_epoch", "quorum_signed",
-	} {
-		if strings.Contains(rc, tok) {
-			return true
-		}
-	}
-	return false
 }
 
 func ruleBadge(kind string) string {

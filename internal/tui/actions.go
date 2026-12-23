@@ -9,17 +9,26 @@ import (
 )
 
 func (m Model) submitPrompt() (tea.Model, tea.Cmd) {
+	mode := m.inputMode
 	raw := strings.TrimSpace(m.prompt)
+	m.closeInput()
 	if raw == "" {
-		m.expanded = !m.expanded
 		return m, nil
 	}
 	m.recordPromptHistory(raw)
-	m.prompt = ""
-	m.paletteIdx = 0
-	m.historyIdx = -1
 
-	if strings.HasPrefix(raw, "/") {
+	switch mode {
+	case inputCommand:
+		return m.executeSlashInput(raw)
+	case inputRemember:
+		return m.triggerRemember(raw)
+	default:
+		return m.executeSearchInput(raw)
+	}
+}
+
+func (m Model) executeSearchInput(raw string) (tea.Model, tea.Cmd) {
+	if strings.HasPrefix(raw, ":") || strings.HasPrefix(raw, "/") {
 		return m.executeSlashInput(raw)
 	}
 	if strings.HasPrefix(raw, "nektarr1.") {
@@ -54,13 +63,13 @@ func cutRememberPrefix(raw string) (string, bool) {
 }
 
 func (m Model) executeSlashInput(raw string) (tea.Model, tea.Cmd) {
-	body := strings.TrimSpace(strings.TrimPrefix(raw, "/"))
+	body := strings.TrimSpace(strings.TrimLeft(raw, ":/"))
 	head, arg, _ := strings.Cut(body, " ")
 	head = strings.ToLower(strings.TrimSpace(head))
 	arg = strings.TrimSpace(arg)
 
-	// If user pressed Enter with fuzzy filter active (e.g. `/rec`), resolve selected match.
-	if matches := MatchSlashCommands("/" + head); len(matches) > 0 {
+	// If user pressed Enter with fuzzy filter active (e.g. `syn`), resolve selected match.
+	if matches := MatchSlashCommands(head); len(matches) > 0 {
 		sel := matches[clampInt(m.paletteIdx, 0, len(matches)-1)]
 		if sel.Name != head {
 			head = sel.Name
@@ -156,7 +165,7 @@ func (m Model) dispatchSlashAction(name, arg string) (tea.Model, tea.Cmd) {
 		m.setToast("Refreshing…", false)
 		return m, m.fetchSnapshotCmd()
 	default:
-		m.setToast("Unknown command /"+name+" — type /help", true)
+		m.setToast("Unknown command :"+name+" — press ? for shortcuts", true)
 		return m, nil
 	}
 }
@@ -313,7 +322,7 @@ func (m Model) triggerRemember(text string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if strings.TrimSpace(text) == "" {
-		m.setToast("Usage: /remember <note text>", true)
+		m.setToast("Press n or run :remember <note text>", true)
 		return m, nil
 	}
 	m.setToast("Saving note to Brain…", false)
@@ -426,7 +435,7 @@ func (m Model) triggerVerifyToken(explicit string) (tea.Model, tea.Cmd) {
 		tok = strings.TrimSpace(m.snap.Receipts[idx].Token)
 	}
 	if tok == "" {
-		m.setToast("Select a receipt with a nektarr1.* token or paste /verify <token>", false)
+		m.setToast("Select a receipt with a nektarr1.* token or press / to paste one", false)
 		return m, nil
 	}
 	m.setToast("Verifying receipt offline…", false)

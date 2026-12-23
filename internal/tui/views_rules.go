@@ -10,7 +10,8 @@ import (
 func (m Model) renderRulesTab(width, height int) string {
 	innerW := max(width-4, 52)
 	top := m.renderRulesHeader(innerW)
-	listH := max(height-3, 5)
+	banner := m.renderRulesModeBanner(innerW)
+	listH := max(height-5, 5)
 
 	var body string
 	switch m.rulesSubView {
@@ -21,13 +22,13 @@ func (m Model) renderRulesTab(width, height int) string {
 	default:
 		body = m.renderRulesList(innerW, listH)
 	}
-	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n\n" + body)
+	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n" + banner + "\n\n" + body)
 }
 
 func (m Model) renderRulesHeader(width int) string {
-	labels := []string{"Active", "Packs & Triggers"}
+	labels := []string{"What's Blocked", "Packs & Stats"}
 	if len(m.snap.Escalations) > 0 {
-		labels = append(labels, fmt.Sprintf("Escalations (%d)", len(m.snap.Escalations)))
+		labels = append(labels, fmt.Sprintf("Waiting (%d)", len(m.snap.Escalations)))
 	}
 	pills := make([]string, 0, len(labels))
 	for i, lbl := range labels {
@@ -37,80 +38,181 @@ func (m Model) renderRulesHeader(width int) string {
 			pills = append(pills, m.styles.muted.Render("○ "+lbl))
 		}
 	}
-	mangleTag := m.styles.subtle.Render("plain")
-	if m.showRawMangle {
-		mangleTag = m.styles.badgeInfo.Render("raw Mangle")
-	}
-	rootStr := firstNonEmpty(truncateEllipsis(m.snap.PolicyRoot, 12), "default")
 	left := strings.Join(pills, "  ")
-	right := mangleTag + m.styles.subtle.Render(" · "+SanitizeText(m.snap.RulesSpace)+" · "+rootStr+" · /mangle")
+	right := m.styles.subtle.Render("v switch · Enter explain · m raw")
+	if m.showRawMangle {
+		rootStr := firstNonEmpty(truncateEllipsis(m.snap.PolicyRoot, 10), "default")
+		right = m.styles.badgeInfo.Render("RAW AUDIT") + m.styles.subtle.Render(" · root "+rootStr+" · m plain")
+	}
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 2)
 	return left + strings.Repeat(" ", gap) + right
 }
 
+func (m Model) renderRulesModeBanner(width int) string {
+	mode := m.activeMode()
+	modeBadge := m.styles.badgeOK.Render("● PROTECTED")
+	switch {
+	case m.snap.RulesEngine.KillSwitch:
+		modeBadge = m.styles.badgeBad.Render("● KILL SWITCH ON")
+	case len(m.snap.Rules) == 0 && len(m.snap.ArmedRules) == 0:
+		modeBadge = m.styles.badgeWarn.Render("○ NO RULES ARMED")
+	case mode == ModeStrict:
+		modeBadge = m.styles.badgeInfo.Render("● STRICT")
+	case mode == ModeFreeze:
+		modeBadge = m.styles.badgeWarn.Render("● FROZEN")
+	case mode == ModeOffline:
+		modeBadge = m.styles.badgeBad.Render("● OFFLINE")
+	}
+
+	summary := ruleModeSummary(mode, m.snap.Discipline.FreezePaths)
+	counts := fmt.Sprintf("%d active", len(m.snap.Rules))
+	if len(m.snap.Escalations) > 0 {
+		counts += fmt.Sprintf(" · %d waiting", len(m.snap.Escalations))
+	}
+	line := fmt.Sprintf("%s  %s  %s  %s",
+		modeBadge,
+		m.styles.valueStrong.Render(string(mode)),
+		m.styles.muted.Render("— "+truncateEllipsis(summary, max(width-46, 18))),
+		m.styles.subtle.Render("("+counts+" · Shift+Tab)"),
+	)
+	return line
+}
+
 func (m Model) renderRulesList(width, maxHeight int) string {
-	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Active Rules (%d)", len(m.snap.Rules)))}
 	if len(m.snap.Rules) == 0 {
-		lines = append(lines,
-			m.styles.muted.Render("  No active custom rules yet."),
-			m.styles.value.Render("  Arm baseline rules : ")+m.styles.keyHint.Render("/protect"),
-			m.styles.value.Render("  Browse rule packs  : ")+m.styles.keyHint.Render("/packs")+m.styles.subtle.Render(" or Ctrl+V"),
-		)
+		lines := []string{
+			m.styles.sectionTitle.Render("No safety rules turned on yet"),
+			"",
+			m.styles.value.Render("  Your AI agents can currently run terminal commands and read files freely."),
+			m.styles.value.Render("  Turn on 1-click protection : ") + m.styles.keyHint.Render(":protect") + m.styles.muted.Render("  (blocks rm -rf, force-push, .env & SSH keys)"),
+			m.styles.value.Render("  Browse all protection packs: ") + m.styles.keyHint.Render("v") + m.styles.muted.Render(" or ") + m.styles.keyHint.Render(":packs"),
+		}
 		return strings.Join(lines, "\n")
 	}
 
 	cur := clampInt(m.cursors[TabRules], 0, len(m.snap.Rules)-1)
-	maxRows := max(maxHeight-2, 3)
+	budget := max(maxHeight-1, 4)
 	if m.expanded {
-		maxRows = max(maxRows-5, 2)
+		budget = max(budget-6, 3)
 	}
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(m.snap.Rules))
 
-	for i := start; i < end; i++ {
-		r := m.snap.Rules[i]
-		text := truncateEllipsis(r.PlainSentence, max(width-14, 20))
+	// Build visual lines (category headers + selectable rule rows) and track selected line index.
+	type visualRow struct {
+		text      string
+		ruleIndex int // -1 for category heading
+	}
+	var allRows []visualRow
+	lastCat := ""
+	selectedVisualIdx := 0
+
+	whyColW := 30
+	if width < 78 {
+		whyColW = 0
+	}
+	titleW := max(width-14-whyColW, 20)
+
+	for i, r := range m.snap.Rules {
+		cat := firstNonEmpty(r.Category, ruleCatCustom)
+		if cat != lastCat {
+			if len(allRows) > 0 {
+				allRows = append(allRows, visualRow{text: "", ruleIndex: -1})
+			}
+			allRows = append(allRows, visualRow{
+				text:      "  " + m.styles.subtle.Render(strings.ToUpper(cat)),
+				ruleIndex: -1,
+			})
+			lastCat = cat
+		}
+
+		mainText := firstNonEmpty(r.Title, r.PlainSentence)
 		if m.showRawMangle && r.RawClause != "" {
-			text = truncateEllipsis(r.RawClause, max(width-14, 20))
+			mainText = r.RawClause
 		}
-		row := fmt.Sprintf("%s %s", m.renderRuleBadge(r.Badge), text)
+		badge := m.renderRuleBadge(r.Badge)
+		rowText := fmt.Sprintf("%s  %s", badge, truncateEllipsis(mainText, titleW))
+		if whyColW > 0 && !m.showRawMangle && r.Why != "" {
+			paddedTitle := fmt.Sprintf("%-*s", titleW, truncateEllipsis(mainText, titleW))
+			rowText = fmt.Sprintf("%s  %s  %s", badge, paddedTitle, m.styles.subtle.Render(truncateEllipsis(r.Why, whyColW-2)))
+		}
+
 		if i == cur {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
+			selectedVisualIdx = len(allRows)
+			allRows = append(allRows, visualRow{text: m.styles.rowSelected.Render("▸ " + rowText), ruleIndex: i})
 		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
+			allRows = append(allRows, visualRow{text: m.styles.rowNormal.Render("  " + rowText), ruleIndex: i})
 		}
+	}
+
+	// Scroll window keeping the selected row (and its category header right above it) visible.
+	start := max(selectedVisualIdx-budget+2, 0)
+	if start > 0 && allRows[start-1].ruleIndex == -1 && allRows[start-1].text != "" {
+		start--
+	}
+	end := min(start+budget, len(allRows))
+
+	lines := make([]string, 0, end-start+2)
+	for i := start; i < end; i++ {
+		lines = append(lines, allRows[i].text)
+	}
+	if end < len(allRows) {
+		lines = append(lines, m.styles.subtle.Render(fmt.Sprintf("  ↓ %d more rules (use ↑/↓ to scroll)", len(m.snap.Rules)-cur-1)))
 	}
 
 	if !m.expanded {
 		return strings.Join(lines, "\n")
 	}
+
 	r := m.snap.Rules[cur]
-	detailLines := []string{
-		m.styles.sectionTitle.Render("Rule · " + SanitizeText(r.Scope)),
-		m.styles.label.Render("Plain  ") + m.styles.valueStrong.Render(truncateEllipsis(r.PlainSentence, max(width-14, 20))),
-	}
-	if r.RawClause != "" {
-		detailLines = append(detailLines, m.styles.label.Render("Mangle ")+m.styles.muted.Render(truncateEllipsis(r.RawClause, max(width-14, 20))))
-	}
+	detailLines := m.renderRuleDetailCard(r, width)
 	return strings.Join(lines, "\n") + "\n\n" + m.styles.gutterAccent.Width(width).Render(strings.Join(detailLines, "\n"))
+}
+
+func (m Model) renderRuleDetailCard(r RuleItem, width int) []string {
+	cat := firstNonEmpty(r.Category, r.Scope, ruleCatCustom)
+	whatLabel := "What it stops : "
+	bypassText := "No — blocked automatically before the AI tool runs."
+	switch r.Badge {
+	case "[ALLOW]":
+		whatLabel = "What it allows: "
+		bypassText = "Hard blocks always win over allow rules."
+	case "[GATE]":
+		whatLabel = "What it checks: "
+		bypassText = "Enforced automatically by the local hook (toggle with Shift+Tab)."
+	}
+	detail := []string{
+		m.renderRuleBadge(r.Badge) + "  " + m.styles.sectionTitle.Render(SanitizeText(cat)),
+		m.styles.label.Render(whatLabel) + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(r.PlainSentence, r.Title), max(width-20, 24))),
+	}
+	if r.Why != "" {
+		detail = append(detail, m.styles.label.Render("Why it matters: ")+m.styles.value.Render(truncateEllipsis(r.Why, max(width-20, 24))))
+	}
+	detail = append(detail, m.styles.label.Render("Can AI bypass?: ")+m.styles.muted.Render(bypassText))
+	if m.showRawMangle && r.RawClause != "" {
+		detail = append(detail, m.styles.label.Render("Engine rule   : ")+m.styles.subtle.Render(truncateEllipsis(r.RawClause, max(width-20, 24))))
+	}
+	return detail
 }
 
 func (m Model) renderRuleBadge(badge string) string {
 	switch badge {
 	case "[BLOCK]":
-		return m.styles.badgeBad.Render("[BLOCK]")
+		return m.styles.badgeBad.Render("✕ BLOCK")
 	case "[ALLOW]":
-		return m.styles.badgeOK.Render("[ALLOW]")
+		return m.styles.badgeOK.Render("✓ ALLOW")
 	case "[GATE]":
-		return m.styles.badgeWarn.Render("[GATE] ")
+		return m.styles.badgeWarn.Render("! GATE ")
 	default:
-		return m.styles.badgeInfo.Render("[RULE] ")
+		return m.styles.badgeInfo.Render("• RULE ")
 	}
 }
 
-func (m Model) renderRulesPacksAndTriggers(_, maxHeight int) string {
+func (m Model) renderRulesPacksAndTriggers(width, maxHeight int) string {
 	trigLines := m.renderTriggerLines()
-	packLines := []string{"", m.styles.sectionTitle.Render(fmt.Sprintf("Built-in Rule Packs (%d)", len(m.snap.Packs))) + m.styles.subtle.Render("  (arm via /protect <id>)")}
+	packLines := []string{
+		"",
+		m.styles.sectionTitle.Render(fmt.Sprintf("1-Click Protection Packs (%d)", len(m.snap.Packs))) +
+			m.styles.subtle.Render("  (↑/↓ select · Enter turn on)"),
+	}
 	if len(m.snap.Packs) == 0 {
 		packLines = append(packLines, m.styles.muted.Render("  No built-in packs found."))
 	} else {
@@ -118,12 +220,12 @@ func (m Model) renderRulesPacksAndTriggers(_, maxHeight int) string {
 		maxRows := max(maxHeight-len(trigLines)-3, 3)
 		start := max(cur-maxRows+1, 0)
 		end := min(start+maxRows, len(m.snap.Packs))
+		descW := max(width-34, 18)
 		for i := start; i < end; i++ {
 			p := m.snap.Packs[i]
-			row := fmt.Sprintf("%-20s %-26s %s",
-				truncateEllipsis(p.ID, 20),
-				truncateEllipsis(p.Label, 26),
-				m.styles.keyHint.Render("/protect "+p.ID),
+			row := fmt.Sprintf("%-28s %s",
+				truncateEllipsis(firstNonEmpty(p.Label, p.ID), 28),
+				m.styles.muted.Render(truncateEllipsis(firstNonEmpty(p.Summary, p.Hint), descW)),
 			)
 			if i == cur {
 				packLines = append(packLines, m.styles.rowSelected.Render("▸ "+row))
@@ -136,9 +238,9 @@ func (m Model) renderRulesPacksAndTriggers(_, maxHeight int) string {
 }
 
 func (m Model) renderTriggerLines() []string {
-	lines := []string{m.styles.sectionTitle.Render("Gate Triggers") + m.styles.subtle.Render("  (zero raw commands or secrets logged)")}
+	lines := []string{m.styles.sectionTitle.Render("Protection Stats") + m.styles.subtle.Render("  (zero commands or secrets logged)")}
 	if len(m.snap.Triggers) == 0 {
-		lines = append(lines, m.styles.muted.Render("  No triggers recorded yet."))
+		lines = append(lines, m.styles.muted.Render("  No AI tool calls checked yet — stats appear as your agents work."))
 		return lines
 	}
 	var totalAllow, totalBlock int64
@@ -147,35 +249,34 @@ func (m Model) renderTriggerLines() []string {
 		totalBlock += c.Blocked
 	}
 	lines = append(lines,
-		"  "+m.styles.badgeOK.Render(fmt.Sprintf("%d allowed", totalAllow))+
+		"  "+m.styles.badgeOK.Render(fmt.Sprintf("%d safe actions allowed", totalAllow))+
 			m.styles.muted.Render(" · ")+
-			m.styles.badgeBad.Render(fmt.Sprintf("%d blocked", totalBlock)),
+			m.styles.badgeBad.Render(fmt.Sprintf("%d risky actions stopped", totalBlock)),
 	)
 	for i := 0; i < min(len(m.snap.Triggers), 4); i++ {
 		c := m.snap.Triggers[i]
-		lines = append(lines, fmt.Sprintf("  %-26s  %s  %s",
-			truncateEllipsis(c.Category, 26),
-			m.styles.badgeOK.Render(fmt.Sprintf("allow=%-4d", c.Allowed)),
-			m.styles.badgeBad.Render(fmt.Sprintf("block=%d", c.Blocked)),
+		lines = append(lines, fmt.Sprintf("  %-34s  %s  %s",
+			truncateEllipsis(humanTriggerLabel(c.Category), 34),
+			m.styles.badgeOK.Render(fmt.Sprintf("%4d ok", c.Allowed)),
+			m.styles.badgeBad.Render(fmt.Sprintf("%d stopped", c.Blocked)),
 		))
 	}
 	return lines
 }
 
 func (m Model) renderRulesEscalations(width, maxHeight int) string {
-	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Pending Escalations (%d)", len(m.snap.Escalations)))}
+	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Waiting for Your Approval (%d)", len(m.snap.Escalations)))}
 	if len(m.snap.Escalations) == 0 {
-		lines = append(lines, m.styles.badgeOK.Render("  ✓ No pending escalations."))
+		lines = append(lines, m.styles.badgeOK.Render("  ✓ Nothing waiting for approval."))
 		return strings.Join(lines, "\n")
 	}
 	cur := clampInt(m.cursors[TabRules], 0, len(m.snap.Escalations)-1)
 	maxRows := max(maxHeight-3, 3)
 	for i := 0; i < min(len(m.snap.Escalations), maxRows); i++ {
 		e := m.snap.Escalations[i]
-		row := fmt.Sprintf("%-14s %-14s %s",
-			truncateEllipsis(e.ID, 14),
+		row := fmt.Sprintf("%-14s  %s",
 			truncateEllipsis(firstNonEmpty(e.Space, "default"), 14),
-			truncateEllipsis(firstNonEmpty(e.Summary, e.Action), max(width-38, 16)),
+			truncateEllipsis(firstNonEmpty(e.Summary, e.Action, e.ID), max(width-24, 16)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -183,6 +284,6 @@ func (m Model) renderRulesEscalations(width, maxHeight int) string {
 			lines = append(lines, m.styles.rowNormal.Render("  "+row))
 		}
 	}
-	lines = append(lines, "", m.styles.subtle.Render("  Press 1 to allow or 2 to deny (when prompt is empty), or /approve · /deny"))
+	lines = append(lines, "", m.styles.subtle.Render("  Press a to allow once, or x to block (logs signed DENIED receipt)"))
 	return strings.Join(lines, "\n")
 }

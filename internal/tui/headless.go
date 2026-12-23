@@ -5,8 +5,45 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"time"
 )
+
+// ReadOptionalPipeStdin reads piped stdin for `nektar -p` without hanging in non-TTY
+// runners where stdin is an idle inherited pipe. When explicit is true (`nektar -p -`),
+// it blocks until EOF; otherwise it reads regular files immediately and waits at most
+// 60ms for piped data before falling back to empty string.
+func ReadOptionalPipeStdin(f *os.File, explicit bool) string {
+	if f == nil {
+		return ""
+	}
+	if explicit {
+		raw, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+		return strings.TrimSpace(string(raw))
+	}
+	fi, err := f.Stat()
+	if err != nil || (fi.Mode()&os.ModeCharDevice) != 0 {
+		return ""
+	}
+	if fi.Mode().IsRegular() {
+		raw, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+		return strings.TrimSpace(string(raw))
+	}
+	ch := make(chan string, 1)
+	go func() {
+		raw, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+		ch <- strings.TrimSpace(string(raw))
+	}()
+	timer := time.NewTimer(60 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case s := <-ch:
+		return s
+	case <-timer.C:
+		return ""
+	}
+}
 
 // PrintOptions configures non-interactive one-shot `nektar -p` execution.
 type PrintOptions struct {

@@ -200,6 +200,38 @@ func SanitizeInput(raw string) string {
 	return b.String()
 }
 
+// FriendlyEngineError turns raw Go dial/timeout errors into calm, actionable copy
+// instead of dumping `dial tcp 127.0.0.1:18422: connectex: ...` into the cockpit.
+func FriendlyEngineError(err error, service string) string {
+	if err == nil {
+		return ""
+	}
+	raw := SanitizeText(err.Error())
+	low := strings.ToLower(raw)
+	isConnErr := strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "connectex") ||
+		strings.Contains(low, "actively refused") ||
+		strings.Contains(low, "verweigerte") ||
+		strings.Contains(low, "no connection could be made")
+	if isConnErr {
+		switch strings.ToLower(strings.TrimSpace(service)) {
+		case "brain":
+			return "Brain (:18422) is stopped — press s to start local engines"
+		case "rules":
+			return "Rules (:18420) is stopped — press s to start local engines"
+		default:
+			return "Local Nektar engines are stopped — press s to start"
+		}
+	}
+	if strings.Contains(low, "context deadline exceeded") || strings.Contains(low, "i/o timeout") {
+		if service != "" {
+			return fmt.Sprintf("%s timed out — press r to retry or s to start engines", service)
+		}
+		return "Local engine timed out — press r to retry"
+	}
+	return raw
+}
+
 func skipEscapeSequence(s string, start int) int {
 	n := len(s)
 	i := start + 1
@@ -398,22 +430,18 @@ func colorForPixel(code byte, col, row, frame int, animated bool) color.Color {
 	switch code {
 	case 'E', 'S':
 		return colorSurface
-	case 'O':
-		if animated && (frame == 2 || frame == 3 || frame == 9) {
-			return colorAmberGlow
-		}
-		return colorAmberHi
-	case 'A':
+	case 'A', 'O':
+		// Static rendering matches site/logo.svg exact #f7991b uniformly across blob and bubble.
 		if !animated {
 			return colorAmber
 		}
-		wave := col + row - frame*3
+		wave := col + row - frame*4
 		switch {
-		case wave >= -2 && wave <= 1:
+		case wave >= -2 && wave <= 2:
 			return colorAmberGlow
-		case wave >= -5 && wave <= 4:
+		case wave >= -5 && wave <= 5:
 			return colorAmberHi
-		case frame < 3 && wave > 4:
+		case frame < 3 && wave > 5:
 			return colorAmberDim
 		default:
 			return colorAmber

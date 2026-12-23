@@ -243,12 +243,16 @@ type RecallNote struct {
 	Public bool   `json:"public"`
 }
 
-// RuleItem represents one compiled rule in plain English and raw Mangle.
+// RuleItem represents one compiled rule translated into effortless everyday language
+// plus its raw Mangle clause for audit mode (/mangle).
 type RuleItem struct {
 	Badge         string // [BLOCK], [ALLOW], [GATE], [RULE]
+	Category      string // Terminal & Git | Secrets & Files | Brain & Chat | Spend & Limits | Coding Discipline | Custom Rules
+	Title         string // short 4-8 word human label (e.g. "Delete files with rm -rf")
+	Why           string // short plain-English reason (e.g. "Stops wiping folders")
 	Scope         string // Base Safety (Public) | Space Rules | Discipline
-	PlainSentence string
-	RawClause     string
+	PlainSentence string // full plain-English sentence shown in detail view
+	RawClause     string // raw Mangle clause shown in /mangle audit mode
 }
 
 // TriggerStat summarizes aggregate guardrail allow/deny counts by rule category.

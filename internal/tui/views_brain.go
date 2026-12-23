@@ -39,7 +39,7 @@ func (m Model) renderBrainHeader(width int) string {
 		}
 	}
 	left := strings.Join(pills, "  ")
-	right := m.styles.subtle.Render("Ctrl+V view · type below to search · `remember …`")
+	right := m.styles.subtle.Render("v view · / search · n remember")
 	if h := m.snap.Hygiene; h.Available {
 		right = m.styles.muted.Render(fmt.Sprintf("Public %d · Working Memory %d · Locked Vault %d",
 			h.PublicNotes, h.WorkingMemoryNotes, h.LockedVaultNotes))
@@ -53,7 +53,7 @@ func (m Model) renderBrainSessionsList(width, maxHeight int) string {
 	if len(m.snap.Sessions) == 0 {
 		msg := "No captured sessions yet — verified fixes auto-save as your agents work."
 		if !m.snap.BrainEngine.Online {
-			msg = "Brain (:18422) is offline — type /up to start local engines."
+			msg = "Brain (:18422) is stopped — press s to start local engines."
 		}
 		lines = append(lines, m.styles.muted.Render("  "+msg))
 		return strings.Join(lines, "\n")
@@ -110,7 +110,11 @@ func (m Model) renderSessionDetail(ses SessionItem, width int) string {
 func (m Model) renderBrainSpacesList(width, maxHeight int) string {
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Spaces (%d)", len(m.snap.Spaces)))}
 	if len(m.snap.Spaces) == 0 {
-		lines = append(lines, m.styles.muted.Render("  No Spaces yet — type `remember <note>` below to create your first note."))
+		msg := "No Spaces yet — press n to save your first note."
+		if !m.snap.BrainEngine.Online {
+			msg = "Brain (:18422) is stopped — press s to start local engines."
+		}
+		lines = append(lines, m.styles.muted.Render("  "+msg))
 		return strings.Join(lines, "\n")
 	}
 
@@ -159,11 +163,14 @@ func (m Model) renderBrainSpacesList(width, maxHeight int) string {
 func (m Model) renderBrainSearchResults(width, maxHeight int) string {
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Matches for %q (%d)", m.searchQuery, len(m.searchResults)))}
 	if m.searchErr != "" {
-		lines = append(lines, m.styles.badgeBad.Render("  Search error: "+m.searchErr))
+		notice := m.styles.gutterAccent.Width(width).Render(
+			m.styles.badgeWarn.Render("● "+m.searchErr),
+		)
+		lines = append(lines, "", notice)
 		return strings.Join(lines, "\n")
 	}
 	if len(m.searchResults) == 0 {
-		lines = append(lines, m.styles.muted.Render("  No matching memories — type a new query below or press Ctrl+V."))
+		lines = append(lines, m.styles.muted.Render("  No matching memories — press / to search again or v to switch view."))
 		return strings.Join(lines, "\n")
 	}
 
