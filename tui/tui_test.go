@@ -18,8 +18,11 @@ import (
 type mockDataSource struct {
 	snap              Snapshot
 	recallNotes       []RecallNote
-	spaceNotes        map[string][]RecallNote
+	spaceTrees        map[string]SpaceTree
+	spaceFiles        map[string]string
+	vaultReveals      int
 	rememberedText    string
+	rememberedSpace   string
 	undoCalled        string
 	syncCalled        bool
 	doctorCalled      bool
@@ -48,16 +51,31 @@ func (m *mockDataSource) Recall(_ context.Context, _, _ string, _ int) ([]Recall
 	return m.recallNotes, nil
 }
 
-func (m *mockDataSource) ListSpaceNotes(_ context.Context, space string, _ int) ([]RecallNote, error) {
-	if m.spaceNotes != nil {
-		return m.spaceNotes[space], nil
-	}
-	return nil, nil
+func (m *mockDataSource) ListSpaceTree(_ context.Context, space string) (SpaceTree, error) {
+	return m.spaceTrees[space], nil
 }
 
-func (m *mockDataSource) Remember(_ context.Context, _, text string) (string, error) {
+func (m *mockDataSource) ReadSpaceFile(_ context.Context, space string, f SpaceFile, reveal bool) (string, error) {
+	if f.Level >= 80 {
+		if !reveal {
+			return "", fmt.Errorf("sealed")
+		}
+		m.vaultReveals++
+	}
+	return m.spaceFiles[space+"/"+f.Path], nil
+}
+
+func (m *mockDataSource) DiffSpace(_ context.Context, _, _, to string) ([]SpaceDiffEntry, error) {
+	return []SpaceDiffEntry{
+		{Status: "modified", Path: "auth/oauth.md", DiffText: "--- a/auth/oauth.md\n+++ b/auth/oauth.md\n-old retry loop\n+Mutex around token refresh (" + to + ")\n"},
+		{Status: "modified", Path: "auth/oauth.md#intro", DiffText: "+section duplicate"},
+	}, nil
+}
+
+func (m *mockDataSource) Remember(_ context.Context, space, text string) (string, error) {
 	m.rememberedText = text
-	return "Saved to personal (#1): " + text, nil
+	m.rememberedSpace = space
+	return "Saved to " + firstNonEmpty(space, "personal") + " (#1): " + text, nil
 }
 
 func (m *mockDataSource) Undo(_ context.Context, captureID string) (string, error) {
@@ -686,6 +704,9 @@ func TestAdversarialTerminalEscapeSanitization(t *testing.T) {
 			t.Errorf("rendered Brain view missing plain-English zone %s", zone)
 		}
 	}
+	if strings.Contains(SanitizeText(view), "secret ref") {
+		t.Fatalf("Locked Vault search hit must stay sealed in the result list: %q", SanitizeText(view))
+	}
 }
 
 func TestHTTPDataSourceRefusesNonLoopbackEndpoints(t *testing.T) {
@@ -1170,90 +1191,166 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		t.Fatalf("Rules tab must not list STORED FACTS under Rules (they belong in Brain -> Spaces):\n%s", rulesFinView)
 	}
 
-	// Verify 2 Brain -> Spaces displays Access Zones (Public / Working Memory / Locked Vault — secrets sealed) + Structured Facts.
-	mock.spaceNotes = map[string][]RecallNote{
+	// 2 Brain = GitHub-style repo browser: Spaces │ Files │ File reader, history on `h`, search at the bottom.
+	now := time.Now().Unix()
+	mock.spaceTrees = map[string]SpaceTree{
 		"dev": {
-			{Space: "dev", Seq: 1, Path: "docs/public-guide.md", Level: 0, Public: true, Text: "# Public Architecture Guide"},
-			{Space: "dev", Seq: 2, Path: "memory/oauth.md", Level: 25, Class: "working_memory", Text: "Mutex around token refresh"},
-			{Space: "dev", Seq: 3, Path: "secrets/bank.md#iban", Level: 80, Class: "only-me-vault", Text: "IBAN: CH93-TOP-SECRET-NEVER-SHOW"},
+			Space: "dev", Branch: "main", TotalCommits: 3,
+			Files: []SpaceFile{
+				{Path: "auth/oauth.md", Level: 25, Edits: 2, UpdatedAt: now - 7200, LastAuthor: "claude", LastMessage: "Edited auth/oauth.md"},
+				{Path: "docs/public-guide.md", Level: 0, Edits: 1, UpdatedAt: now - 86400, LastAuthor: "you"},
+				{Path: "secrets/bank.md", Level: 80, LockedSeq: 9, Edits: 1, UpdatedAt: now - 3600, LastAuthor: "hermes"},
+			},
+			Edits: []SpaceEdit{
+				{CommitHash: "c3", FromCommit: "c2", Timestamp: now - 3600, Author: "hermes", Message: "Sealed secrets/bank.md", Action: "sealed", Paths: []string{"secrets/bank.md"}},
+				{CommitHash: "c2", FromCommit: "c1", Timestamp: now - 7200, Author: "claude", Message: "Edited auth/oauth.md", Action: "edited", Paths: []string{"auth/oauth.md"}},
+				{CommitHash: "c1", Timestamp: now - 86400, Author: "you", Message: "Added docs/public-guide.md", Action: "added", Paths: []string{"docs/public-guide.md", "auth/oauth.md"}},
+			},
 		},
 	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
-	m = next.(Model)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	m = next.(Model)
-	next, loadCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	m = next.(Model)
-	if loadCmd == nil {
-		t.Fatal("expected selecting Brain -> Spaces to trigger lazy ListSpaceNotes fetch")
+	mock.spaceFiles = map[string]string{
+		"dev/auth/oauth.md":        "Mutex around token refresh",
+		"dev/docs/public-guide.md": "# Public Architecture Guide",
+		"dev/secrets/bank.md":      "IBAN: CH93-TOP-SECRET-NEVER-SHOW",
 	}
-	next, _ = m.Update(loadCmd())
-	m = next.(Model)
-	brainSpaceView := SanitizeText(m.View().Content)
-	for _, want := range []string{"Access Zones", "[Public] 1", "[Working Memory] 1", "[Locked Vault] 1", "public-guide.md", "oauth.md", "secrets/bank.md#iban (sealed)", "Structured Facts (1)", "Spending limit: 5000 EUR"} {
-		if !strings.Contains(brainSpaceView, want) {
-			t.Errorf("Brain -> Spaces detail view missing %q:\n%s", want, brainSpaceView)
+	var drain func(tea.Cmd)
+	drain = func(cmd tea.Cmd) {
+		for i := 0; cmd != nil && i < 8; i++ {
+			msg := cmd()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, c := range batch {
+					drain(c)
+				}
+				return
+			}
+			var nm tea.Model
+			nm, cmd = m.Update(msg)
+			m = nm.(Model)
 		}
 	}
-	if strings.Contains(brainSpaceView, "CH93-TOP-SECRET-NEVER-SHOW") {
-		t.Fatalf("SECURITY FAILURE: Locked Vault plaintext secret leaked into Brain -> Spaces detail view:\n%s", brainSpaceView)
+	next, cmd := m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	m = next.(Model)
+	drain(cmd)
+	brainView := SanitizeText(m.View().Content)
+	for _, want := range []string{"SPACES", "dev", "3 files", "auth/", "docs/", "secrets/", "oauth.md", "bank.md (sealed)", "Facts", "Search Brain"} {
+		if !strings.Contains(brainView, want) {
+			t.Errorf("Brain repo view missing %q:\n%s", want, brainView)
+		}
+	}
+	for _, gone := range []string{"Sessions", "Access Zones", "CH93-TOP-SECRET-NEVER-SHOW"} {
+		if strings.Contains(brainView, gone) {
+			t.Fatalf("Brain repo view must not show %q:\n%s", gone, brainView)
+		}
 	}
 
-	// Press → (focus Spaces list) then Enter to drill inside `dev`, filter to Locked Vault, and verify Enter reveals & moving re-seals!
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
-	m = next.(Model)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	if !m.inOpenSpace() || m.openSpace != "dev" {
-		t.Fatalf("expected Enter on Space row to drill into dev, openSpace=%q", m.openSpace)
+	// Move to oauth.md: right column shows its content + who edited it.
+	rows := m.treeRows()
+	for i, r := range rows {
+		if r.Path == "auth/oauth.md" {
+			for range i - m.treeCursor {
+				next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+				m = next.(Model)
+				drain(cmd)
+			}
+		}
 	}
-	// Filter left sidebar to Locked Vault (← then ↓×3 then →).
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	m = next.(Model)
-	for range 3 {
-		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		m = next.(Model)
+	fileView := SanitizeText(m.View().Content)
+	for _, want := range []string{"Mutex around token refresh", "edited 2h ago", "claude", "History (2)"} {
+		if !strings.Contains(fileView, want) {
+			t.Errorf("file reader missing %q:\n%s", want, fileView)
+		}
 	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
-	m = next.(Model)
-	sealedView := SanitizeText(m.View().Content)
-	if !strings.Contains(sealedView, "Sealed Locked Vault Secret") || strings.Contains(sealedView, "CH93-TOP-SECRET-NEVER-SHOW") {
-		t.Fatalf("expected Locked Vault note sealed by default inside open Space:\n%s", sealedView)
+
+	// Locked Vault file is sealed until an explicit Enter, and re-seals on move.
+	for i, r := range m.treeRows() {
+		if r.Path == "secrets/bank.md" {
+			for range i - m.treeCursor {
+				next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+				m = next.(Model)
+				drain(cmd)
+			}
+		}
 	}
-	// Explicit Enter reveals secret locally; Esc re-seals first, second Esc returns to Spaces list.
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if v := SanitizeText(m.View().Content); !strings.Contains(v, "Sealed") || strings.Contains(v, "CH93-TOP-SECRET") || mock.vaultReveals != 0 {
+		t.Fatalf("expected sealed Locked Vault file without any reveal call (reveals=%d):\n%s", mock.vaultReveals, v)
+	}
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
-	revealedView := SanitizeText(m.View().Content)
-	if !strings.Contains(revealedView, "CH93-TOP-SECRET-NEVER-SHOW") {
-		t.Fatalf("expected explicit Enter to reveal Locked Vault secret for owner:\n%s", revealedView)
+	drain(cmd)
+	if v := SanitizeText(m.View().Content); !strings.Contains(v, "CH93-TOP-SECRET-NEVER-SHOW") || mock.vaultReveals != 1 {
+		t.Fatalf("expected explicit Enter to reveal Locked Vault file:\n%s", v)
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(Model)
-	if m.revealLockedNote || !m.inOpenSpace() {
-		t.Fatalf("expected first Esc to re-seal secret while staying in open Space, reveal=%v open=%v", m.revealLockedNote, m.inOpenSpace())
+	if m.revealText != "" || strings.Contains(SanitizeText(m.View().Content), "CH93-TOP-SECRET") {
+		t.Fatal("expected Esc to re-seal the Locked Vault file and wipe it from RAM")
+	}
+
+	// `h` switches to "who changed what" history with a readable diff (section duplicates hidden).
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	m = next.(Model)
+	drain(cmd)
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(Model)
+	drain(cmd)
+	histView := SanitizeText(m.View().Content)
+	for _, want := range []string{"History (3)", "hermes", "claude", "Edited auth/oauth.md", "+Mutex around token refresh (c2)", "-old retry loop"} {
+		if !strings.Contains(histView, want) {
+			t.Errorf("history view missing %q:\n%s", want, histView)
+		}
+	}
+	if strings.Contains(histView, "section duplicate") {
+		t.Fatalf("history diff must hide derived #section entries:\n%s", histView)
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(Model)
-	if m.inOpenSpace() {
-		t.Fatal("expected second Esc to exit open Space back to Spaces list")
+	if m.brainHistory {
+		t.Fatal("expected Esc to leave history and return to files")
 	}
 
-	// Verify HTTPDataSource.ListSpaceNotes handles spaces with '/' via ServeMux path parameter.
+	// `n` inside Brain saves into the selected Space (and says so in the prompt).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	m = next.(Model)
+	if !strings.Contains(SanitizeText(m.View().Content), "+ [dev]") {
+		t.Fatalf("expected remember prompt to name target Space:\n%s", SanitizeText(m.View().Content))
+	}
+	m = typeString(m, "rotate keys")
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	msg := cmd()
+	if mock.rememberedSpace != "dev" || mock.rememberedText != "rotate keys" {
+		t.Fatalf("expected note saved into dev, got space=%q text=%q", mock.rememberedSpace, mock.rememberedText)
+	}
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if _, cached := m.spaceTrees["dev"]; cached {
+		t.Fatal("expected saving a note to invalidate the cached Space tree so it reloads")
+	}
+
+	// Verify HTTPDataSource tree/file endpoints handle spaces with '/' via ServeMux path parameter.
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/spaces/{space}/notes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/spaces/{space}/tree", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"space": r.PathValue("space"),
-			"notes": []map[string]any{
-				{"shard": r.PathValue("space"), "seq": 1, "path": "README.md", "level": 0, "public": true, "text": "hello"},
-			},
+			"files": []map[string]any{{"path": "README.md", "level": 0, "lastAuthor": "claude"}},
 		})
+	})
+	mux.HandleFunc("GET /v1/spaces/{space}/file", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.Query().Get("path"), "text": "hello " + r.PathValue("space")})
 	})
 	memTS := httptest.NewServer(mux)
 	defer memTS.Close()
 	httpDS := NewHTTPDataSource(Config{MemoryURL: memTS.URL})
-	gotNotes, err := httpDS.ListSpaceNotes(context.Background(), "project/nektar", 50)
-	if err != nil || len(gotNotes) != 1 || gotNotes[0].Space != "project/nektar" {
-		t.Fatalf("HTTPDataSource.ListSpaceNotes failed for slash space: notes=%+v err=%v", gotNotes, err)
+	gotTree, err := httpDS.ListSpaceTree(context.Background(), "project/nektar")
+	if err != nil || gotTree.Space != "project/nektar" || len(gotTree.Files) != 1 || gotTree.Files[0].LastAuthor != "claude" {
+		t.Fatalf("HTTPDataSource.ListSpaceTree failed for slash space: tree=%+v err=%v", gotTree, err)
+	}
+	gotText, err := httpDS.ReadSpaceFile(context.Background(), "project/nektar", SpaceFile{Path: "README.md"}, false)
+	if err != nil || gotText != "hello project/nektar" {
+		t.Fatalf("HTTPDataSource.ReadSpaceFile failed: text=%q err=%v", gotText, err)
+	}
+	if _, err := httpDS.ReadSpaceFile(context.Background(), "project/nektar", SpaceFile{Path: "s.md", Level: 80}, false); err == nil {
+		t.Fatal("HTTPDataSource.ReadSpaceFile must refuse Locked Vault files without explicit reveal")
 	}
 
 	// Switch back to Rules -> finance for Live Rule Tester check.
@@ -1267,7 +1364,7 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		t.Fatalf("expected inputTestRule on t, got %v", m.inputMode)
 	}
 	m = typeString(m, "git push --force")
-	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
 	if cmd == nil {
 		t.Fatal("expected TestRule command on Enter")

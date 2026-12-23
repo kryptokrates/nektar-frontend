@@ -169,24 +169,70 @@ func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit 
 	return out.Notes, nil
 }
 
-// ListSpaceNotes loads notes for one Space over GET /v1/spaces/{space}/notes
-// so the Brain -> Spaces detail view can display Public, Working Memory, and Locked Vault contents.
-func (d *HTTPDataSource) ListSpaceNotes(ctx context.Context, space string, limit int) ([]RecallNote, error) {
+// ListSpaceTree loads a Space's GitHub-style file tree and recent edit history
+// over GET /v1/spaces/{space}/tree.
+func (d *HTTPDataSource) ListSpaceTree(ctx context.Context, space string) (SpaceTree, error) {
 	sp := strings.TrimSpace(space)
 	if sp == "" {
-		return nil, nil
+		return SpaceTree{}, errors.New("no space selected")
 	}
-	if limit <= 0 {
-		limit = 100
+	var out SpaceTree
+	path := "/v1/spaces/" + url.PathEscape(sp) + "/tree"
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, path, nil, &out); err != nil {
+		return SpaceTree{}, err
 	}
-	path := fmt.Sprintf("/v1/spaces/%s/notes?limit=%d", url.PathEscape(sp), limit)
+	return out, nil
+}
+
+// ReadSpaceFile returns the decrypted text of one file. Locked Vault files are only read when
+// reveal is true (explicit owner action): whole-file secrets via the audited vault reader,
+// otherwise via GET /v1/spaces/{space}/file?locked=1.
+func (d *HTTPDataSource) ReadSpaceFile(ctx context.Context, space string, file SpaceFile, reveal bool) (string, error) {
+	sp := strings.TrimSpace(space)
+	locked := file.Level >= 80
+	if locked && !reveal {
+		return "", errors.New("locked vault file is sealed")
+	}
 	var out struct {
-		Notes []RecallNote `json:"notes"`
+		Text string `json:"text"`
+		Item struct {
+			Text string `json:"text"`
+		} `json:"item"`
 	}
+	if locked && file.LockedSeq > 0 {
+		body := map[string]any{"space": sp, "seq": file.LockedSeq}
+		if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/v1/vault/items/read", body, &out); err != nil {
+			return "", err
+		}
+		return firstNonEmpty(out.Item.Text, out.Text), nil
+	}
+	q := url.Values{}
+	q.Set("path", file.Path)
+	if locked {
+		q.Set("locked", "1")
+	}
+	path := "/v1/spaces/" + url.PathEscape(sp) + "/file?" + q.Encode()
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, path, nil, &out); err != nil {
+		return "", err
+	}
+	return out.Text, nil
+}
+
+// DiffSpace returns the per-file changes between two Space commits (GET /v1/spaces/{space}/diff).
+func (d *HTTPDataSource) DiffSpace(ctx context.Context, space, fromCommit, toCommit string) ([]SpaceDiffEntry, error) {
+	q := url.Values{}
+	if f := strings.TrimSpace(fromCommit); f != "" {
+		q.Set("from", f)
+	}
+	q.Set("to", strings.TrimSpace(toCommit))
+	var out struct {
+		Changes []SpaceDiffEntry `json:"changes"`
+	}
+	path := "/v1/spaces/" + url.PathEscape(strings.TrimSpace(space)) + "/diff?" + q.Encode()
 	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
-	return out.Notes, nil
+	return out.Changes, nil
 }
 
 // Remember saves a private note into Brain over POST /v1/remember.

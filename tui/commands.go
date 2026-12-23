@@ -16,7 +16,7 @@ type SlashCommand struct {
 // builtinSlashCommands is the single canonical command registry powering the `:` palette.
 var builtinSlashCommands = []SlashCommand{
 	{Name: "home", Aliases: []string{"pulse", "overview"}, Usage: ":home", Description: "Live overview, attention checks, and activity feed"},
-	{Name: "brain", Aliases: []string{"memory", "ask"}, Usage: ":brain", Description: "Browse Sessions, Spaces, and search Brain"},
+	{Name: "brain", Aliases: []string{"memory", "ask"}, Usage: ":brain", Description: "Browse your Spaces like a repo: files, who changed what, search"},
 	{Name: "rules", Aliases: []string{"shield"}, Usage: ":rules", Description: "System rules (all agents) & per-Space business rules"},
 	{Name: "receipts", Aliases: []string{"proofs", "history"}, Usage: ":receipts", Description: "Signed verdicts, offline verification & unified Activity Log"},
 	{Name: "activity", Aliases: []string{"traces", "commits", "access", "log"}, Usage: ":activity", Description: "Jump to unified Activity Log in Receipts"},
@@ -30,8 +30,8 @@ var builtinSlashCommands = []SlashCommand{
 	{Name: "protect", Aliases: []string{"arm"}, Usage: ":protect [pack]", Description: "Arm built-in rule pack (default: soul_baseline)"},
 	{Name: "freeze", Usage: ":freeze [path|off]", Description: "Restrict agent edits to a path (or clear freeze)"},
 	{Name: "mangle", Usage: ":mangle", Description: "Toggle plain-English vs. raw Mangle clauses (or press m)"},
-	{Name: "spaces", Usage: ":spaces", Description: "Jump to Spaces in Brain"},
-	{Name: "sessions", Usage: ":sessions", Description: "Jump to Sessions in Brain"},
+	{Name: "spaces", Aliases: []string{"files", "sessions"}, Usage: ":spaces", Description: "Show the files of the selected Space in Brain"},
+	{Name: "changes", Aliases: []string{"edits"}, Usage: ":changes", Description: "Show who changed what in the selected Space (or press h)"},
 	{Name: "packs", Usage: ":packs", Description: "Jump to 1-Click Packs & Stats in Rules"},
 	{Name: "sync", Usage: ":sync", Description: "Trigger immediate multi-device E2E sync"},
 	{Name: "doctor", Aliases: []string{"health"}, Usage: ":doctor", Description: "Run live health & agent pre-flight diagnostics (or press d)"},

@@ -50,10 +50,11 @@ func (m Model) executeSearchInput(raw string) (tea.Model, tea.Cmd) {
 	}
 
 	m.activeTab = TabBrain
-	m.brainSec = 2
 	m.paneFocus = focusMain
 	m.searchLoading = true
 	m.searchErr = ""
+	m.searchQuery = raw
+	m.searchResults = nil
 	return m, m.recallCmd(raw, "")
 }
 
@@ -95,14 +96,14 @@ func (m Model) dispatchSlashCommand(name, arg string) (tea.Model, tea.Cmd) {
 		m.switchTab(TabAgents)
 		m.agentsSec = 1
 		return m, nil
-	case "sessions":
+	case "sessions", "spaces", "files":
 		m.switchTab(TabBrain)
-		m.brainSec = 0
-		return m, nil
-	case "spaces":
+		m.brainHistory = false
+		return m, m.maybeFetchBrain()
+	case "changes", "edits":
 		m.switchTab(TabBrain)
-		m.brainSec = 1
-		return m, m.maybeFetchSelectedSpaceNotes()
+		m.brainHistory = true
+		return m, m.maybeFetchBrain()
 	case "packs":
 		m.switchTab(TabRules)
 		m.rulesSec = 1
@@ -210,57 +211,17 @@ func (m Model) hasSidebar() bool {
 	return m.activeTab != TabHome
 }
 
-func (m Model) inOpenSpace() bool {
-	return m.activeTab == TabBrain && m.brainSec == 1 && m.openSpace != ""
-}
-
-func (m *Model) enterSelectedSpace() {
-	if len(m.snap.Spaces) == 0 {
-		return
-	}
-	sp := m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)]
-	if sp.Name == "" {
-		return
-	}
-	m.openSpace = sp.Name
-	m.spaceFilter = 0
-	m.spaceItemCursor = 0
-	m.revealLockedNote = false
-	m.paneFocus = focusMain
-}
-
-func (m *Model) exitOpenSpace() {
-	m.openSpace = ""
-	m.spaceFilter = 0
-	m.spaceItemCursor = 0
-	m.revealLockedNote = false
-	m.paneFocus = focusMain
-}
-
-func (m *Model) toggleRevealSelectedVaultItem() {
-	items := m.filteredOpenSpaceItems()
-	if len(items) == 0 {
-		return
-	}
-	sel := items[clampInt(m.spaceItemCursor, 0, len(items)-1)]
-	if sel.IsFact || sel.Zone != "Locked Vault" {
-		m.expanded = !m.expanded
-		return
-	}
-	m.revealLockedNote = !m.revealLockedNote
-}
-
 func (m *Model) switchTab(id TabID) {
 	m.activeTab = id
 	m.paneFocus = focusMain
 	m.expanded = false
-	m.revealLockedNote = false
+	m.sealVault()
 }
 
 func (m Model) sidebarLen(tab TabID) int {
 	switch tab {
 	case TabBrain:
-		return 3
+		return 1
 	case TabRules:
 		return 3 + len(m.snap.SpaceRuleBooks)
 	case TabReceipts:
@@ -274,8 +235,6 @@ func (m Model) sidebarLen(tab TabID) int {
 
 func (m Model) activeSidebarIdx(tab TabID) int {
 	switch tab {
-	case TabBrain:
-		return m.brainSec
 	case TabRules:
 		return m.rulesSec
 	case TabReceipts:
@@ -294,8 +253,6 @@ func (m *Model) setSidebarIdx(tab TabID, idx int) {
 	}
 	clamped := clampInt(idx, 0, n-1)
 	switch tab {
-	case TabBrain:
-		m.brainSec = clamped
 	case TabRules:
 		m.rulesSec = clamped
 	case TabReceipts:
@@ -316,21 +273,6 @@ func (m *Model) cycleSubView() {
 }
 
 func (m *Model) moveActiveCursor(delta int) {
-	if m.inOpenSpace() {
-		m.revealLockedNote = false
-		if m.paneFocus == focusSidebar {
-			m.spaceFilter = clampInt(m.spaceFilter+delta, 0, 4)
-			m.spaceItemCursor = 0
-			return
-		}
-		n := len(m.filteredOpenSpaceItems())
-		if n <= 0 {
-			m.spaceItemCursor = 0
-			return
-		}
-		m.spaceItemCursor = clampInt(m.spaceItemCursor+delta, 0, n-1)
-		return
-	}
 	if m.hasSidebar() && m.paneFocus == focusSidebar {
 		n := m.sidebarLen(m.activeTab)
 		if n <= 0 {
@@ -367,14 +309,7 @@ func (m Model) activeListLen() int {
 	case TabHome:
 		return len(m.events)
 	case TabBrain:
-		switch m.brainSec {
-		case 1:
-			return len(m.snap.Spaces)
-		case 2:
-			return len(m.searchResults)
-		default:
-			return len(m.snap.Sessions)
-		}
+		return len(m.snap.Spaces)
 	case TabRules:
 		switch m.rulesSec {
 		case 0:
@@ -411,7 +346,6 @@ func (m Model) activeListLen() int {
 }
 
 func (m *Model) clampAllCursors() {
-	m.brainSec = clampInt(m.brainSec, 0, max(m.sidebarLen(TabBrain)-1, 0))
 	m.rulesSec = clampInt(m.rulesSec, 0, max(m.sidebarLen(TabRules)-1, 0))
 	m.receiptsSec = clampInt(m.receiptsSec, 0, max(m.sidebarLen(TabReceipts)-1, 0))
 	m.agentsSec = clampInt(m.agentsSec, 0, max(m.sidebarLen(TabAgents)-1, 0))
@@ -449,10 +383,20 @@ func (m Model) triggerRemember(text string) (tea.Model, tea.Cmd) {
 		m.setToast("Press n or run :remember <note text>", true)
 		return m, nil
 	}
-	m.setToast("Saving note to Brain…", false)
+	space := m.rememberTargetSpace()
+	m.setToast("Saving note to "+firstNonEmpty(space, "personal")+"…", false)
 	return m, m.runActionCmd("Remember", func(ctx context.Context) (string, error) {
-		return m.ds.Remember(ctx, "", text)
+		return m.ds.Remember(ctx, space, text)
 	}, true)
+}
+
+// rememberTargetSpace is the Space a quick note (`n`) lands in: the Space selected in Brain,
+// otherwise "" (the daemon's default personal Space).
+func (m Model) rememberTargetSpace() string {
+	if m.activeTab == TabBrain {
+		return m.selectedSpaceName()
+	}
+	return ""
 }
 
 func (m Model) triggerUndo() (tea.Model, tea.Cmd) {

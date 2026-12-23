@@ -8,120 +8,445 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
+// renderBrainTab renders the GitHub-style Brain browser:
+// Spaces │ Files (or History / Search results) │ File reader (or Edit diff), with search at the bottom.
 func (m Model) renderBrainTab(width, height int) string {
 	innerW := max(width-4, 52)
 	sideW, mainW, detailW := m.threeColWidths(innerW)
+	top := m.renderBrainTopBar(innerW)
+	bodyH := max(height-4, 5)
 
-	if m.inOpenSpace() {
-		return m.renderOpenSpaceView(innerW, sideW, mainW, detailW, height)
-	}
-
-	top := m.renderBrainStatusBar(innerW)
-	bodyH := max(height-3, 5)
-
-	searchCount := ""
-	if len(m.searchResults) > 0 {
-		searchCount = fmt.Sprintf("%d", len(m.searchResults))
-	}
-	entries := []sidebarEntry{
-		{Header: "BRAIN"},
-		{Label: "Sessions", Count: fmt.Sprintf("%d", len(m.snap.Sessions))},
-		{Label: "Spaces", Count: fmt.Sprintf("%d", len(m.snap.Spaces))},
-		{Label: "Search", Count: searchCount},
-	}
-	sidebar := m.renderSidebarColumn(sideW, bodyH, entries, m.brainSec, m.paneFocus == focusSidebar)
-
+	sidebar := m.renderSpacesColumn(sideW, bodyH)
 	var main, detail string
-	switch m.brainSec {
-	case 1:
-		main, detail = m.renderBrainSpacesPane(mainW, detailW, bodyH)
-	case 2:
-		main, detail = m.renderBrainSearchPane(mainW, detailW, bodyH)
+	switch {
+	case m.searchActive():
+		main, detail = m.renderSearchColumns(mainW, detailW, bodyH)
+	case m.brainHistory:
+		main, detail = m.renderHistoryColumns(mainW, detailW, bodyH)
 	default:
-		main, detail = m.renderBrainSessionsPane(mainW, detailW, bodyH)
+		main, detail = m.renderFilesColumns(mainW, detailW, bodyH)
 	}
-
-	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n\n" + m.renderFinderLayout(innerW, bodyH, sidebar, main, detail))
+	body := m.renderFinderLayout(innerW, bodyH, sidebar, capLines(main, bodyH), capLines(detail, bodyH))
+	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n\n" + body + "\n" + m.renderBrainSearchBar(innerW))
 }
 
-func (m Model) renderBrainStatusBar(width int) string {
-	left := m.styles.sectionTitle.Render("Brain")
-	if h := m.snap.Hygiene; h.Available {
-		left += "  " + m.styles.renderZoneBadge("Public") + m.styles.muted.Render(fmt.Sprintf(" %d  ", h.PublicNotes)) +
-			m.styles.renderZoneBadge("Working Memory") + m.styles.muted.Render(fmt.Sprintf(" %d  ", h.WorkingMemoryNotes)) +
-			m.styles.renderZoneBadge("Locked Vault") + m.styles.muted.Render(fmt.Sprintf(" %d", h.LockedVaultNotes))
-	} else if m.snap.BrainEngine.Online {
-		left += m.styles.muted.Render(fmt.Sprintf("  %d spaces · %d sessions", len(m.snap.Spaces), m.snap.BrainEngine.SessionCount))
-	} else {
-		left += "  " + m.styles.badgeMuted.Render("stopped (press s)")
+func capLines(s string, maxLines int) string {
+	lines := strings.Split(s, "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[:maxLines]
 	}
-	right := m.styles.subtle.Render("←→ pane · / search · n note")
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderBrainTopBar(width int) string {
+	left := m.styles.sectionTitle.Render("Brain")
+	switch {
+	case !m.snap.BrainEngine.Online:
+		left += "  " + m.styles.badgeMuted.Render("stopped (press s)")
+	default:
+		left += m.styles.muted.Render(fmt.Sprintf("  %d spaces", len(m.snap.Spaces)))
+	}
+	right := m.styles.subtle.Render("← spaces · h history · n note")
+	if m.brainHistory {
+		right = m.styles.subtle.Render("h files · Esc back")
+	}
 	if lipgloss.Width(left)+lipgloss.Width(right)+2 <= width {
-		gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 2)
-		return left + strings.Repeat(" ", gap) + right
+		return left + strings.Repeat(" ", max(width-lipgloss.Width(left)-lipgloss.Width(right), 2)) + right
 	}
 	return left
 }
 
-func (m Model) renderBrainSessionsPane(mainW, detailW, maxHeight int) (main, detail string) {
-	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Sessions (%d)", len(m.snap.Sessions)))}
-	if len(m.snap.Sessions) == 0 {
-		msg := "No captured sessions yet — verified fixes auto-save as your agents work."
+func (m Model) renderSpacesColumn(width, maxHeight int) string {
+	focused := m.paneFocus == focusSidebar
+	hdr := m.styles.subtle
+	if focused {
+		hdr = m.styles.label
+	}
+	lines := []string{hdr.Render("SPACES")}
+	if len(m.snap.Spaces) == 0 {
+		msg := "No Spaces yet — press n to save your first note."
 		if !m.snap.BrainEngine.Online {
-			msg = "Brain (:18422) is stopped — press s to start local engines."
+			msg = "Brain is stopped — press s to start."
 		}
-		lines = append(lines, m.styles.muted.Render("  "+msg))
-		return strings.Join(lines, "\n"), m.styles.muted.Render("Select a session to inspect goal, modified files, and verification runs.")
+		return strings.Join(append(lines, m.styles.muted.Render(msg)), "\n")
 	}
-
-	cur := clampInt(m.cursors[TabBrain], 0, len(m.snap.Sessions)-1)
-	maxRows := max(maxHeight-2, 3)
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(m.snap.Sessions))
-
+	cur := clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)
+	rowsH := max(maxHeight-1, 3)
+	start := max(cur-rowsH+1, 0)
+	end := min(start+rowsH, len(m.snap.Spaces))
 	for i := start; i < end; i++ {
-		ses := m.snap.Sessions[i]
-		vTag := m.styles.muted.Render("draft")
-		if len(ses.VerificationRuns) > 0 {
-			vTag = m.styles.badgeOK.Render("✓    ")
+		sp := m.snap.Spaces[i]
+		age := ""
+		if sp.UpdatedAt > 0 {
+			age = formatAgeShort(time.Since(time.Unix(sp.UpdatedAt, 0)))
 		}
-		title := sessionRowSummary(ses)
-		row := fmt.Sprintf("%-11s %s %s",
-			truncateEllipsis(firstNonEmpty(ses.Client, "agent"), 11),
-			vTag,
-			truncateEllipsis(title, max(mainW-21, 10)),
+		nameW := max(width-lipgloss.Width(age)-3, 6)
+		name := truncateEllipsis(SanitizeText(sp.Name), nameW)
+		pad := strings.Repeat(" ", max(width-2-lipgloss.Width(name)-lipgloss.Width(age), 1))
+		switch {
+		case i == cur && focused:
+			lines = append(lines, m.styles.rowSelected.Render("▸ "+name)+pad+m.styles.badgeWarn.Render(age))
+		case i == cur:
+			lines = append(lines, m.styles.valueStrong.Render("● "+name)+pad+m.styles.subtle.Render(age))
+		default:
+			lines = append(lines, m.styles.muted.Render("  "+name)+pad+m.styles.subtle.Render(age))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) spaceHeaderLine(suffix string) string {
+	name := SanitizeText(m.selectedSpaceName())
+	return m.styles.sectionTitle.Render(name) + m.styles.subtle.Render(suffix)
+}
+
+// renderListWindow renders rows with a scrolling window around cur.
+func (m Model) renderListWindow(rows []string, cur, maxRows int, focused bool) []string {
+	start := max(cur-maxRows+1, 0)
+	end := min(start+maxRows, len(rows))
+	out := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		switch {
+		case i == cur && focused:
+			out = append(out, m.styles.rowSelected.Render("▸ "+rows[i]))
+		case i == cur:
+			out = append(out, m.styles.valueStrong.Render("● "+rows[i]))
+		default:
+			out = append(out, m.styles.rowNormal.Render("  "+rows[i]))
+		}
+	}
+	return out
+}
+
+func (m Model) zoneGlyph(f SpaceFile) string {
+	switch f.Zone() {
+	case "Locked Vault":
+		return m.styles.badgeVault.Render("■")
+	case "Public":
+		return m.styles.badgeOK.Render("○")
+	default:
+		return m.styles.badgeInfo.Render("•")
+	}
+}
+
+// ---- Files ----
+
+func (m Model) renderFilesColumns(mainW, detailW, maxHeight int) (main, detail string) {
+	space := m.selectedSpaceName()
+	tree, loaded := m.spaceTrees[space]
+	if space == "" {
+		return m.styles.muted.Render("Pick a Space on the left."), ""
+	}
+	suffix := ""
+	if loaded {
+		more := ""
+		if tree.Truncated {
+			more = "+"
+		}
+		suffix = fmt.Sprintf("  ·  %s  ·  %d%s changes", plural(len(tree.Files), "file"), len(tree.Edits), more)
+	}
+	lines := []string{m.spaceHeaderLine(suffix)}
+	rows := m.treeRows()
+	switch {
+	case !loaded && m.treeErr[space] != "":
+		lines = append(lines, "", m.styles.badgeWarn.Render("● "+m.treeErr[space]))
+		return strings.Join(lines, "\n"), m.styles.muted.Render("Press r to retry.")
+	case !loaded:
+		lines = append(lines, "", m.styles.subtle.Render("  Loading files…"))
+		return strings.Join(lines, "\n"), ""
+	case len(rows) == 0:
+		lines = append(lines, "", m.styles.muted.Render("  No files yet — press n to save a note into "+SanitizeText(space)+"."))
+		return strings.Join(lines, "\n"), ""
+	}
+	labels := make([]string, len(rows))
+	for i, r := range rows {
+		labels[i] = m.treeRowLabel(r, mainW-2)
+	}
+	cur := clampInt(m.treeCursor, 0, len(rows)-1)
+	lines = append(lines, m.renderListWindow(labels, cur, max(maxHeight-1, 3), m.paneFocus == focusMain)...)
+	return strings.Join(lines, "\n"), m.renderTreeRowDetail(rows[cur], detailW)
+}
+
+func (m Model) treeRowLabel(r treeRow, width int) string {
+	indent := strings.Repeat("  ", r.Depth)
+	var left, right string
+	switch {
+	case r.IsFacts:
+		left = m.styles.badgeInfo.Render("◆") + " Facts"
+		right = fmt.Sprintf("%d", r.Count)
+	case r.IsDir:
+		arrow := "▸"
+		if r.Open {
+			arrow = "▾"
+		}
+		left = indent + arrow + " " + SanitizeText(r.Name) + "/"
+		right = fmt.Sprintf("%d", r.Count)
+	default:
+		name := SanitizeText(r.Name)
+		if r.File.Level >= 80 {
+			name += " (sealed)"
+		}
+		left = indent + m.zoneGlyph(r.File) + " " + name
+		if r.File.UpdatedAt > 0 {
+			right = formatAgeShort(time.Since(time.Unix(r.File.UpdatedAt, 0)))
+		}
+	}
+	avail := max(width-lipgloss.Width(right)-2, 8)
+	if lipgloss.Width(left) > avail {
+		left = truncateEllipsis(left, avail)
+	}
+	return left + strings.Repeat(" ", max(width-lipgloss.Width(left)-lipgloss.Width(right)-2, 1)) + m.styles.subtle.Render(right)
+}
+
+func (m Model) renderTreeRowDetail(r treeRow, width int) string {
+	switch {
+	case r.IsFacts:
+		return m.renderFactsDetail(width)
+	case r.IsDir:
+		lines := []string{
+			m.styles.sectionTitle.Render(SanitizeText(r.Path)+"/") + m.styles.subtle.Render(fmt.Sprintf("  ·  %d files", r.Count)),
+		}
+		lines = append(lines, m.renderEditList(m.editsForPath(r.Path, true), width, 10, "Recent changes")...)
+		return strings.Join(lines, "\n")
+	default:
+		return m.renderFileDetail(r.File, width)
+	}
+}
+
+func (m Model) renderFileDetail(f SpaceFile, width int) string {
+	space := m.selectedSpaceName()
+	key := fileKey(space, f.Path)
+	lines := []string{
+		m.styles.sectionTitle.Render(truncateEllipsis(SanitizeText(f.Path), max(width-2, 16))),
+		m.styles.renderZoneBadge(f.Zone()) + m.styles.subtle.Render(fileMetaLine(f)),
+		"",
+	}
+	switch {
+	case f.Level >= 80 && m.revealKey == key && m.revealText != "":
+		lines = append(lines,
+			m.styles.badgeWarn.Render("! Revealed in RAM — moving or Esc seals it again"),
+			"",
+			m.styles.value.Render(truncateEllipsis(SanitizeText(m.revealText), max(width*12, 360))),
 		)
-		if i == cur && m.paneFocus == focusMain {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
-		} else if i == cur {
-			lines = append(lines, m.styles.valueStrong.Render("● "+row))
+	case f.Level >= 80 && m.revealKey == key:
+		lines = append(lines, m.styles.subtle.Render("Unsealing…"))
+	case f.Level >= 80:
+		lines = append(lines,
+			m.styles.badgeVault.Render("■ Sealed"),
+			m.styles.muted.Render("Hidden from search, AI chat bots, and exports."),
+			m.styles.keyHint.Render("Enter")+m.styles.value.Render(" reveal on this screen only"),
+		)
+	case m.fileErr[key] != "":
+		lines = append(lines, m.styles.badgeWarn.Render("● "+m.fileErr[key]))
+	default:
+		text, ok := m.fileCache[key]
+		if !ok {
+			lines = append(lines, m.styles.subtle.Render("Loading…"))
 		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
+			if strings.TrimSpace(text) == "" {
+				text = "(empty file)"
+			}
+			lines = append(lines, m.styles.value.Render(truncateEllipsis(SanitizeText(text), max(width*10, 300))))
 		}
 	}
-
-	return strings.Join(lines, "\n"), m.renderSessionDetailBody(m.snap.Sessions[cur], detailW)
+	if f.LockedParts > 0 {
+		lines = append(lines, "", m.styles.badgeVault.Render(fmt.Sprintf("■ %d sealed part(s) inside this file", f.LockedParts)))
+	}
+	lines = append(lines, m.renderEditList(m.editsForPath(f.Path, false), width, 5, "History")...)
+	return strings.Join(lines, "\n")
 }
 
-func sessionRowSummary(ses SessionItem) string {
-	if g := strings.TrimSpace(ses.PromptGoal); g != "" && !isLikelyUUID(g) {
-		return g
+func fileMetaLine(f SpaceFile) string {
+	if f.UpdatedAt <= 0 {
+		return ""
 	}
-	if o := strings.TrimSpace(ses.OutcomeSummary); o != "" && !isLikelyUUID(o) {
-		return o
+	meta := fmt.Sprintf("  edited %s ago by %s", formatAgeShort(time.Since(time.Unix(f.UpdatedAt, 0))), firstNonEmpty(SanitizeText(f.LastAuthor), "local"))
+	if f.Edits > 1 {
+		meta += fmt.Sprintf(" · %d edits", f.Edits)
 	}
-	if len(ses.FilesModified) > 0 {
-		first := shortFileName(ses.FilesModified[0])
-		if len(ses.FilesModified) > 1 {
-			return fmt.Sprintf("%s (+%d files · %d tools)", first, len(ses.FilesModified)-1, ses.ToolCount)
+	return meta
+}
+
+func (m Model) editGlyph(action string) string {
+	switch action {
+	case "verified":
+		return m.styles.badgeOK.Render("✓")
+	case "added":
+		return m.styles.badgeOK.Render("+")
+	case "removed":
+		return m.styles.badgeBad.Render("−")
+	case "sealed":
+		return m.styles.badgeVault.Render("■")
+	default:
+		return m.styles.badgeInfo.Render("✎")
+	}
+}
+
+func (m Model) editRow(e SpaceEdit, width int) string {
+	age := formatAgeShort(time.Since(time.Unix(e.Timestamp, 0)))
+	who := truncateEllipsis(firstNonEmpty(SanitizeText(e.Author), "local"), 11)
+	return fmt.Sprintf("%s %-11s %4s  %s", m.editGlyph(e.Action), who, age, truncateEllipsis(SanitizeText(e.Message), max(width-22, 10)))
+}
+
+func (m Model) renderEditList(edits []SpaceEdit, width, limit int, title string) []string {
+	if len(edits) == 0 {
+		return nil
+	}
+	out := []string{"", m.styles.label.Render(fmt.Sprintf("%s (%d)", title, len(edits)))}
+	for i := 0; i < min(len(edits), limit); i++ {
+		out = append(out, m.editRow(edits[i], width))
+	}
+	if len(edits) > limit {
+		out = append(out, m.styles.subtle.Render(fmt.Sprintf("+%d more · press h for full history", len(edits)-limit)))
+	}
+	return out
+}
+
+func (m Model) renderFactsDetail(width int) string {
+	facts := m.factsForSpace(m.selectedSpaceName())
+	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Facts (%d)", len(facts))), m.styles.subtle.Render("Structured facts your Rules can check"), ""}
+	for i := 0; i < min(len(facts), 12); i++ {
+		f := facts[i]
+		lines = append(lines,
+			m.styles.badgeInfo.Render("◆ ")+m.styles.valueStrong.Render(truncateEllipsis(SanitizeText(f.PlainText), max(width-3, 16))),
+			"  "+m.styles.renderZoneBadge(f.Zone)+m.styles.subtle.Render(" · "+SanitizeText(f.Domain)),
+		)
+	}
+	if len(facts) > 12 {
+		lines = append(lines, m.styles.subtle.Render(fmt.Sprintf("+%d more", len(facts)-12)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// ---- History ----
+
+func (m Model) renderHistoryColumns(mainW, detailW, maxHeight int) (main, detail string) {
+	tree, loaded := m.currentTree()
+	if !loaded {
+		return m.spaceHeaderLine("  ·  History") + "\n\n" + m.styles.subtle.Render("  Loading history…"), ""
+	}
+	suffix := fmt.Sprintf("  ·  History (%d)", len(tree.Edits))
+	lines := []string{m.spaceHeaderLine(suffix)}
+	if len(tree.Edits) == 0 {
+		return strings.Join(append(lines, "", m.styles.muted.Render("  No changes yet.")), "\n"), ""
+	}
+	labels := make([]string, len(tree.Edits))
+	for i, e := range tree.Edits {
+		labels[i] = m.editRow(e, mainW-2)
+	}
+	cur := clampInt(m.historyCursor, 0, len(tree.Edits)-1)
+	lines = append(lines, m.renderListWindow(labels, cur, max(maxHeight-1, 3), m.paneFocus == focusMain)...)
+	if tree.Truncated && cur == len(tree.Edits)-1 {
+		lines = append(lines, m.styles.subtle.Render(fmt.Sprintf("  showing latest %d of %d commits", len(tree.Edits), tree.TotalCommits)))
+	}
+	return strings.Join(lines, "\n"), m.renderEditDetail(tree.Edits[cur], detailW)
+}
+
+func (m Model) renderEditDetail(e SpaceEdit, width int) string {
+	lines := []string{
+		m.editGlyph(e.Action) + " " + m.styles.valueStrong.Render(truncateEllipsis(SanitizeText(e.Message), max(width-3, 16))),
+		m.styles.subtle.Render(fmt.Sprintf("by %s · %s · %s",
+			firstNonEmpty(SanitizeText(e.Author), "local"),
+			time.Unix(e.Timestamp, 0).Format("2006-01-02 15:04"),
+			plural(len(e.Paths), "file"))),
+		"",
+	}
+	key := fileKey(m.selectedSpaceName(), e.CommitHash)
+	text, ok := m.diffCache[key]
+	if !ok {
+		return strings.Join(append(lines, m.styles.subtle.Render("Loading changes…")), "\n")
+	}
+	if strings.TrimSpace(text) == "" {
+		text = "No visible changes (metadata only)."
+	}
+	for _, ln := range strings.Split(text, "\n") {
+		ln = truncateEllipsis(SanitizeText(ln), max(width, 16))
+		switch {
+		case strings.HasPrefix(ln, "  +"):
+			lines = append(lines, m.styles.badgeOK.Render(ln))
+		case strings.HasPrefix(ln, "  -"):
+			lines = append(lines, m.styles.badgeBad.Render(ln))
+		case strings.HasPrefix(ln, "  ■"):
+			lines = append(lines, m.styles.badgeVault.Render(ln))
+		case !strings.HasPrefix(ln, "  "):
+			lines = append(lines, m.styles.label.Render(ln))
+		default:
+			lines = append(lines, m.styles.muted.Render(ln))
 		}
-		return fmt.Sprintf("%s (%d tools)", first, ses.ToolCount)
 	}
-	if ses.ToolCount > 0 {
-		return fmt.Sprintf("%s · %d tools", firstNonEmpty(ses.Space, "session"), ses.ToolCount)
-	}
-	return firstNonEmpty(ses.Space, "work session")
+	return strings.Join(lines, "\n")
 }
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// ---- Search (bottom bar) ----
+
+func (m Model) renderSearchColumns(mainW, detailW, maxHeight int) (main, detail string) {
+	title := m.styles.sectionTitle.Render("Search") + m.styles.subtle.Render(fmt.Sprintf("  ·  %q", m.searchQuery))
+	lines := []string{title}
+	switch {
+	case m.searchLoading:
+		return strings.Join(append(lines, "", m.styles.subtle.Render("  Searching…")), "\n"), ""
+	case m.searchErr != "":
+		return strings.Join(append(lines, "", m.styles.badgeWarn.Render("● "+m.searchErr)), "\n"), ""
+	case len(m.searchResults) == 0:
+		return strings.Join(append(lines, "", m.styles.muted.Render("  Nothing found. Press / to try other words.")), "\n"), ""
+	}
+	labels := make([]string, len(m.searchResults))
+	for i, n := range m.searchResults {
+		where := truncateEllipsis(SanitizeText(n.Space), 12)
+		zone := AccessZoneName(n.Level, n.Class, n.Public)
+		preview := cleanNotePreview(n.Text)
+		if zone == "Locked Vault" {
+			preview = firstNonEmpty(baseNotePath(SanitizeText(n.Path)), "secret") + " (sealed)"
+		}
+		badge := m.styles.renderZoneBadge(zone)
+		labels[i] = fmt.Sprintf("%-12s %s %s", where, badge, truncateEllipsis(preview, max(mainW-18-lipgloss.Width(badge), 8)))
+	}
+	cur := clampInt(m.searchCursor, 0, len(m.searchResults)-1)
+	lines = append(lines, m.renderListWindow(labels, cur, max(maxHeight-1, 3), m.paneFocus == focusMain)...)
+	n := m.searchResults[cur]
+	zone := AccessZoneName(n.Level, n.Class, n.Public)
+	body := m.styles.value.Render(truncateEllipsis(SanitizeText(n.Text), max(detailW*8, 200)))
+	if zone == "Locked Vault" {
+		body = m.styles.badgeVault.Render("■ Sealed") + m.styles.muted.Render(" — open it in its Space and press Enter to reveal")
+	}
+	detail = strings.Join([]string{
+		m.styles.sectionTitle.Render(SanitizeText(n.Space)) + "  " + m.styles.renderZoneBadge(zone),
+		m.styles.subtle.Render(firstNonEmpty(SanitizeText(baseNotePath(n.Path)), "(note)")),
+		"",
+		body,
+		"",
+		m.styles.keyHint.Render("Enter") + m.styles.subtle.Render(" open in its Space · Esc close search"),
+	}, "\n")
+	return strings.Join(lines, "\n"), detail
+}
+
+func baseNotePath(p string) string {
+	if i := strings.IndexByte(p, '#'); i > 0 {
+		return p[:i]
+	}
+	return p
+}
+
+func (m Model) renderBrainSearchBar(width int) string {
+	if m.inputMode == inputSearch {
+		return ""
+	}
+	bar := m.styles.promptGlyph.Render("/ ") + m.styles.subtle.Render("Search Brain…")
+	if m.searchActive() {
+		bar = m.styles.promptGlyph.Render("/ ") + m.styles.valueStrong.Render(truncateEllipsis(m.searchQuery, 40)) +
+			m.styles.subtle.Render(fmt.Sprintf("  ·  %d results  ·  Enter open  ·  Esc clear", len(m.searchResults)))
+	}
+	return m.styles.hairline.Render(strings.Repeat("─", max(width, 10))) + "\n" + bar
+}
+
+// ---- shared helpers ----
 
 func shortFileName(p string) string {
 	clean := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
@@ -129,425 +454,6 @@ func shortFileName(p string) string {
 		return clean[idx+1:]
 	}
 	return clean
-}
-
-func (m Model) renderSessionDetailBody(ses SessionItem, width int) string {
-	valW := max(width-10, 16)
-	lines := []string{
-		m.styles.sectionTitle.Render("Session · " + firstNonEmpty(SanitizeText(ses.Space), "default")),
-		m.styles.label.Render("Agent   ") + m.styles.value.Render(firstNonEmpty(SanitizeText(ses.Client), "local")),
-		m.styles.label.Render("Goal    ") + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(ses.PromptGoal, "(auto-captured)"), valW)),
-		m.styles.label.Render("Outcome ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(ses.OutcomeSummary, "in progress"), valW)),
-		m.styles.label.Render("Stats   ") + m.styles.muted.Render(fmt.Sprintf("%d tools · %d files · %d verifications",
-			ses.ToolCount, len(ses.FilesModified), len(ses.VerificationRuns))),
-	}
-	if len(ses.FilesModified) > 0 {
-		lines = append(lines, "", m.styles.label.Render(fmt.Sprintf("Modified Files (%d)", len(ses.FilesModified))))
-		limit := min(len(ses.FilesModified), 6)
-		for i := 0; i < limit; i++ {
-			lines = append(lines, "  "+m.styles.muted.Render(truncateEllipsis(ses.FilesModified[i], max(width-4, 18))))
-		}
-		if len(ses.FilesModified) > limit {
-			lines = append(lines, "  "+m.styles.subtle.Render(fmt.Sprintf("+%d more", len(ses.FilesModified)-limit)))
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m Model) renderBrainSpacesPane(mainW, detailW, maxHeight int) (main, detail string) {
-	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Spaces (%d)", len(m.snap.Spaces)))}
-	if len(m.snap.Spaces) == 0 {
-		msg := "No Spaces yet — press n to save your first note."
-		if !m.snap.BrainEngine.Online {
-			msg = "Brain (:18422) is stopped — press s to start local engines."
-		}
-		lines = append(lines, m.styles.muted.Render("  "+msg))
-		return strings.Join(lines, "\n"), m.styles.muted.Render("Each project or topic gets its own encrypted Brain Space.")
-	}
-
-	cur := clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)
-	maxRows := max(maxHeight-2, 3)
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(m.snap.Spaces))
-
-	for i := start; i < end; i++ {
-		sp := m.snap.Spaces[i]
-		age := "—"
-		if sp.UpdatedAt > 0 {
-			age = formatAgeShort(time.Since(time.Unix(sp.UpdatedAt, 0)))
-		}
-		meta := fmt.Sprintf("%3d notes · %s", sp.FragmentCount, age)
-		if sp.FragmentCount == 0 {
-			if fc := len(m.factsForSpace(sp.Name)); fc > 0 {
-				meta = fmt.Sprintf("%3d facts", fc)
-			}
-		}
-		nameW := max(mainW-22, 12)
-		row := fmt.Sprintf("%-*s %s",
-			nameW,
-			truncateEllipsis(sp.Name, nameW),
-			meta,
-		)
-		if i == cur && m.paneFocus == focusMain {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
-		} else if i == cur {
-			lines = append(lines, m.styles.valueStrong.Render("● "+row))
-		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
-		}
-	}
-
-	sp := m.snap.Spaces[cur]
-	detailLines := []string{
-		m.styles.sectionTitle.Render("Space · " + SanitizeText(sp.Name)),
-		m.styles.label.Render("Branch  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(sp.Branch), "main")) +
-			m.styles.subtle.Render(" · ") + m.styles.badgeOK.Render(firstNonEmpty(SanitizeText(sp.State), "active")),
-		m.styles.label.Render("Counts  ") + m.styles.muted.Render(fmt.Sprintf("%d files · %d notes · %d commits · %d anchored", sp.FileCount, sp.FragmentCount, sp.CommitCount, sp.SettledAnchors)),
-	}
-	if msg := strings.TrimSpace(sp.LatestMessage); msg != "" {
-		detailLines = append(detailLines, m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(msg, max(detailW-10, 16))))
-	}
-	if rc := m.ruleCountForSpace(sp.Name); rc > 0 {
-		detailLines = append(detailLines, m.styles.label.Render("Rules   ")+m.styles.badgeInfo.Render(fmt.Sprintf("%d business rule(s)", rc))+m.styles.subtle.Render(" (3 → Rules)"))
-	}
-
-	detailLines = append(detailLines, m.renderSpaceZoneBreakdown(sp, detailW)...)
-
-	if facts := m.factsForSpace(sp.Name); len(facts) > 0 {
-		detailLines = append(detailLines, "", m.styles.sectionTitle.Render(fmt.Sprintf("Structured Facts (%d)", len(facts))))
-		limit := min(len(facts), 6)
-		for i := 0; i < limit; i++ {
-			f := facts[i]
-			detailLines = append(detailLines,
-				m.styles.badgeInfo.Render("◆ ")+m.styles.valueStrong.Render(truncateEllipsis(f.PlainText, max(detailW*2, 48))),
-				"  "+m.styles.renderZoneBadge(f.Zone)+m.styles.subtle.Render(" · "+SanitizeText(f.Domain)),
-			)
-		}
-		if len(facts) > limit {
-			detailLines = append(detailLines, m.styles.subtle.Render(fmt.Sprintf("  +%d more facts", len(facts)-limit)))
-		}
-	}
-	return strings.Join(lines, "\n"), strings.Join(detailLines, "\n")
-}
-
-func (m Model) renderSpaceZoneBreakdown(sp SpaceItem, width int) []string {
-	if sp.FragmentCount == 0 {
-		return nil
-	}
-	notes, loaded := m.spaceNotesCache[sp.Name]
-	if !loaded {
-		if m.spaceNotesLoading == sp.Name {
-			return []string{"", m.styles.subtle.Render("Loading Public · Working Memory · Locked Vault…")}
-		}
-		return nil
-	}
-
-	var pubNotes, workNotes, vaultNotes []RecallNote
-	for _, n := range notes {
-		switch AccessZoneName(n.Level, n.Class, n.Public) {
-		case "Public":
-			pubNotes = append(pubNotes, n)
-		case "Locked Vault":
-			vaultNotes = append(vaultNotes, n)
-		default:
-			workNotes = append(workNotes, n)
-		}
-	}
-
-	hdr := m.styles.sectionTitle.Render("Access Zones")
-	if sp.FragmentCount > len(notes) && len(notes) > 0 {
-		hdr += m.styles.subtle.Render(fmt.Sprintf(" (latest %d)", len(notes)))
-	}
-	var countsLine string
-	if width >= 54 {
-		countsLine = fmt.Sprintf("%s %d  ·  %s %d  ·  %s %d",
-			m.styles.renderZoneBadge("Public"), len(pubNotes),
-			m.styles.renderZoneBadge("Working Memory"), len(workNotes),
-			m.styles.renderZoneBadge("Locked Vault"), len(vaultNotes),
-		)
-	} else {
-		countsLine = fmt.Sprintf("%s %d · %s %d\n%s %d",
-			m.styles.renderZoneBadge("Public"), len(pubNotes),
-			m.styles.renderZoneBadge("Working Memory"), len(workNotes),
-			m.styles.renderZoneBadge("Locked Vault"), len(vaultNotes),
-		)
-	}
-	out := []string{"", hdr, countsLine}
-
-	itemW := max(width-4, 18)
-	if len(pubNotes) > 0 {
-		out = append(out, "", m.styles.renderZoneBadge("Public")+m.styles.subtle.Render(fmt.Sprintf(" (%d)", len(pubNotes))))
-		out = append(out, m.formatZoneItemLines(pubNotes, itemW, false, 3)...)
-	}
-	if len(workNotes) > 0 {
-		out = append(out, "", m.styles.renderZoneBadge("Working Memory")+m.styles.subtle.Render(fmt.Sprintf(" (%d)", len(workNotes))))
-		out = append(out, m.formatZoneItemLines(workNotes, itemW, false, 3)...)
-	}
-	if len(vaultNotes) > 0 {
-		out = append(out, "", m.styles.renderZoneBadge("Locked Vault")+m.styles.subtle.Render(fmt.Sprintf(" (%d · sealed)", len(vaultNotes))))
-		out = append(out, m.formatZoneItemLines(vaultNotes, itemW, true, 3)...)
-	}
-	out = append(out, "", m.styles.keyHint.Render("Enter / →")+m.styles.subtle.Render(" browse & read all items in "+SanitizeText(sp.Name)))
-	return out
-}
-
-type spaceDetailItem struct {
-	IsFact bool
-	Zone   string // Public | Working Memory | Locked Vault
-	Note   RecallNote
-	Fact   FactItem
-}
-
-func (m Model) openSpaceCounts() (allCount, pubCount, workCount, vaultCount, factCount int) {
-	notes := m.spaceNotesCache[m.openSpace]
-	for _, n := range notes {
-		switch AccessZoneName(n.Level, n.Class, n.Public) {
-		case "Public":
-			pubCount++
-		case "Locked Vault":
-			vaultCount++
-		default:
-			workCount++
-		}
-	}
-	factCount = len(m.factsForSpace(m.openSpace))
-	allCount = len(notes) + factCount
-	return allCount, pubCount, workCount, vaultCount, factCount
-}
-
-func (m Model) filteredOpenSpaceItems() []spaceDetailItem {
-	notes := m.spaceNotesCache[m.openSpace]
-	facts := m.factsForSpace(m.openSpace)
-	var out []spaceDetailItem
-	if m.spaceFilter != 4 {
-		for _, n := range notes {
-			z := AccessZoneName(n.Level, n.Class, n.Public)
-			switch m.spaceFilter {
-			case 1:
-				if z != "Public" {
-					continue
-				}
-			case 2:
-				if z != "Working Memory" {
-					continue
-				}
-			case 3:
-				if z != "Locked Vault" {
-					continue
-				}
-			}
-			out = append(out, spaceDetailItem{Zone: z, Note: n})
-		}
-	}
-	if m.spaceFilter == 0 || m.spaceFilter == 4 {
-		for _, f := range facts {
-			out = append(out, spaceDetailItem{IsFact: true, Zone: f.Zone, Fact: f})
-		}
-	}
-	return out
-}
-
-func (m Model) renderOpenSpaceView(innerW, sideW, mainW, detailW, height int) string {
-	allC, pubC, workC, vaultC, factC := m.openSpaceCounts()
-
-	leftTop := m.styles.keyHint.Render("← Spaces") + m.styles.subtle.Render(" / ") +
-		m.styles.sectionTitle.Render(SanitizeText(m.openSpace)) + "  " +
-		m.styles.renderZoneBadge("Public") + m.styles.muted.Render(fmt.Sprintf(" %d  ", pubC)) +
-		m.styles.renderZoneBadge("Working Memory") + m.styles.muted.Render(fmt.Sprintf(" %d  ", workC)) +
-		m.styles.renderZoneBadge("Locked Vault") + m.styles.muted.Render(fmt.Sprintf(" %d", vaultC))
-	rightTop := m.styles.subtle.Render("Esc back · ← filter · Enter reveal vault · y copy")
-	top := leftTop
-	if lipgloss.Width(leftTop)+lipgloss.Width(rightTop)+2 <= innerW {
-		top = leftTop + strings.Repeat(" ", max(innerW-lipgloss.Width(leftTop)-lipgloss.Width(rightTop), 2)) + rightTop
-	}
-
-	bodyH := max(height-3, 5)
-	entries := []sidebarEntry{
-		{Header: "SPACE · " + strings.ToUpper(truncateEllipsis(m.openSpace, max(sideW-10, 8)))},
-		{Label: "All Items", Count: fmt.Sprintf("%d", allC)},
-		{Label: "Public", Count: fmt.Sprintf("%d", pubC)},
-		{Label: "Working Memory", Count: fmt.Sprintf("%d", workC)},
-		{Label: "Locked Vault", Count: fmt.Sprintf("%d", vaultC)},
-		{Label: "Facts", Count: fmt.Sprintf("%d", factC)},
-	}
-	sidebar := m.renderSidebarColumn(sideW, bodyH, entries, m.spaceFilter, m.paneFocus == focusSidebar)
-
-	items := m.filteredOpenSpaceItems()
-	main, detail := m.renderOpenSpaceItemsPane(items, mainW, detailW, bodyH)
-	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n\n" + m.renderFinderLayout(innerW, bodyH, sidebar, main, detail))
-}
-
-func (m Model) renderOpenSpaceItemsPane(items []spaceDetailItem, mainW, detailW, maxHeight int) (main, detail string) {
-	filterNames := []string{"All Items", "Public", "Working Memory", "Locked Vault", "Structured Facts"}
-	secTitle := filterNames[clampInt(m.spaceFilter, 0, len(filterNames)-1)]
-	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("%s (%d)", secTitle, len(items)))}
-
-	if len(items) == 0 {
-		if m.spaceNotesLoading == m.openSpace {
-			lines = append(lines, "", m.styles.subtle.Render("  Loading items for "+SanitizeText(m.openSpace)+"…"))
-			return strings.Join(lines, "\n"), m.styles.subtle.Render("Loading…")
-		}
-		lines = append(lines, "", m.styles.muted.Render("  No items in this zone. Press ← to pick another zone or Esc to return to Spaces."))
-		return strings.Join(lines, "\n"), m.styles.muted.Render("Select Public, Working Memory, Locked Vault, or Facts on the left.")
-	}
-
-	cur := clampInt(m.spaceItemCursor, 0, len(items)-1)
-	maxRows := max(maxHeight-2, 3)
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(items))
-	labelW := max(mainW-13, 14)
-
-	for i := start; i < end; i++ {
-		it := items[i]
-		badge := m.renderCompactZoneTag(it.Zone, it.IsFact)
-		var label string
-		switch {
-		case it.IsFact:
-			label = it.Fact.PlainText
-		case it.Zone == "Locked Vault":
-			label = firstNonEmpty(SanitizeText(it.Note.Path), fmt.Sprintf("vault-#%d", it.Note.Seq)) + " (sealed)"
-		default:
-			p := SanitizeText(it.Note.Path)
-			prev := cleanNotePreview(it.Note.Text)
-			if p != "" && prev != "" {
-				label = shortFileName(p) + " — " + prev
-			} else {
-				label = firstNonEmpty(p, prev, fmt.Sprintf("note-#%d", it.Note.Seq))
-			}
-		}
-		row := fmt.Sprintf("%s %s", badge, truncateEllipsis(label, labelW))
-		if i == cur && m.paneFocus == focusMain {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
-		} else if i == cur {
-			lines = append(lines, m.styles.valueStrong.Render("● "+row))
-		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
-		}
-	}
-
-	return strings.Join(lines, "\n"), m.renderOpenSpaceItemReader(items[cur], detailW)
-}
-
-func (m Model) renderCompactZoneTag(zone string, isFact bool) string {
-	if isFact {
-		return m.styles.badgeInfo.Render("[FACT]  ")
-	}
-	switch zone {
-	case "Public":
-		return m.styles.badgeOK.Render("[PUBLIC]")
-	case "Locked Vault":
-		return m.styles.badgeVault.Render("[VAULT] ")
-	default:
-		return m.styles.badgeInfo.Render("[WORK]  ")
-	}
-}
-
-func (m Model) renderOpenSpaceItemReader(it spaceDetailItem, width int) string {
-	if it.IsFact {
-		lines := []string{
-			m.styles.badgeInfo.Render("◆ FACT") + "  " + m.styles.renderZoneBadge(it.Zone),
-			m.styles.label.Render("Domain  ") + m.styles.value.Render(SanitizeText(it.Fact.Domain)),
-			"",
-			m.styles.valueStrong.Render(truncateEllipsis(it.Fact.PlainText, max(width*6, 180))),
-			"",
-			m.styles.label.Render("Atom    ") + m.styles.subtle.Render(truncateEllipsis(it.Fact.Atom, max(width*2, 48))),
-			"",
-			m.styles.subtle.Render("y copy · Esc back to Spaces"),
-		}
-		return strings.Join(lines, "\n")
-	}
-
-	n := it.Note
-	header := m.styles.sectionTitle.Render(fmt.Sprintf("Note #%d", n.Seq)) + "  " + m.styles.renderZoneBadge(it.Zone)
-	pathLine := m.styles.label.Render("Path  ") + m.styles.muted.Render(truncateEllipsis(firstNonEmpty(SanitizeText(n.Path), "(note)"), max(width-8, 16)))
-
-	if it.Zone == "Locked Vault" && !m.revealLockedNote {
-		return strings.Join([]string{
-			header,
-			pathLine,
-			"",
-			m.styles.badgeVault.Render("■ Sealed Locked Vault Secret"),
-			m.styles.muted.Render("Hidden from search, AI chat bots, and exports."),
-			"",
-			m.styles.keyHint.Render("Enter / Space") + m.styles.value.Render(" reveal locally (auto-seals when you move)"),
-			m.styles.keyHint.Render("y") + m.styles.muted.Render(" copy  ·  ") + m.styles.keyHint.Render("Esc") + m.styles.muted.Render(" back to Spaces"),
-		}, "\n")
-	}
-
-	bodyText := SanitizeText(n.Text)
-	if bodyText == "" {
-		bodyText = "(empty note)"
-	}
-	lines := []string{header, pathLine}
-	if it.Zone == "Locked Vault" {
-		lines = append(lines, m.styles.badgeWarn.Render("! Revealed locally — press Enter or move cursor to re-seal"))
-	}
-	lines = append(lines,
-		"",
-		m.styles.value.Render(truncateEllipsis(bodyText, max(width*14, 420))),
-		"",
-		m.styles.subtle.Render("y copy full text · Esc back to Spaces"),
-	)
-	return strings.Join(lines, "\n")
-}
-
-func (m Model) formatZoneItemLines(notes []RecallNote, maxW int, locked bool, limit int) []string {
-	type entry struct {
-		label string
-		count int
-	}
-	var grouped []entry
-	idxByKey := make(map[string]int)
-
-	for _, n := range notes {
-		var label, key string
-		if locked {
-			// Never expose plaintext Locked Vault secret values in the glanceable Spaces detail view.
-			key = firstNonEmpty(SanitizeText(n.Path), fmt.Sprintf("vault-note-#%d", n.Seq))
-			label = key + " (sealed)"
-		} else {
-			path := SanitizeText(n.Path)
-			preview := cleanNotePreview(n.Text)
-			switch {
-			case path != "" && preview != "":
-				key = path
-				label = shortFileName(path) + " — " + preview
-			case path != "":
-				key = path
-				label = path
-			default:
-				key = fmt.Sprintf("note-#%d", n.Seq)
-				label = preview
-			}
-		}
-		if idx, exists := idxByKey[key]; exists {
-			grouped[idx].count++
-			continue
-		}
-		idxByKey[key] = len(grouped)
-		grouped = append(grouped, entry{label: label, count: 1})
-	}
-
-	var lines []string
-	shown := min(len(grouped), limit)
-	for i := 0; i < shown; i++ {
-		e := grouped[i]
-		text := e.label
-		if e.count > 1 {
-			text = fmt.Sprintf("%s (×%d)", text, e.count)
-		}
-		bullet := m.styles.muted.Render("• ")
-		valStyle := m.styles.value
-		if locked {
-			bullet = m.styles.badgeVault.Render("■ ")
-			valStyle = m.styles.muted
-		}
-		lines = append(lines, "  "+bullet+valStyle.Render(truncateEllipsis(text, maxW)))
-	}
-	if len(grouped) > shown {
-		lines = append(lines, "  "+m.styles.subtle.Render(fmt.Sprintf("+%d more", len(grouped)-shown)))
-	}
-	return lines
 }
 
 func cleanNotePreview(raw string) string {
@@ -575,62 +481,4 @@ func (m Model) factsForSpace(spaceName string) []FactItem {
 		}
 	}
 	return nil
-}
-
-func (m Model) ruleCountForSpace(spaceName string) int {
-	want := normalizeSpaceKey(spaceName)
-	for _, b := range m.snap.SpaceRuleBooks {
-		if normalizeSpaceKey(b.Space) == want {
-			return len(b.Rules)
-		}
-	}
-	return 0
-}
-
-func (m Model) renderBrainSearchPane(mainW, detailW, maxHeight int) (main, detail string) {
-	title := "Search Brain"
-	if m.searchQuery != "" {
-		title = fmt.Sprintf("Matches for %q (%d)", m.searchQuery, len(m.searchResults))
-	}
-	lines := []string{m.styles.sectionTitle.Render(title)}
-	if m.searchErr != "" {
-		lines = append(lines, "", m.styles.gutterAccent.Width(mainW).Render(m.styles.badgeWarn.Render("● "+m.searchErr)))
-		return strings.Join(lines, "\n"), m.styles.muted.Render("Press s to start Brain, or / to try another query.")
-	}
-	if len(m.searchResults) == 0 {
-		lines = append(lines, "", m.styles.muted.Render("  Press / to search across all encrypted Brain Spaces (~10 ms)."))
-		return strings.Join(lines, "\n"), m.styles.muted.Render("Tip: Paste any nektarr1… token into / to verify it offline.")
-	}
-
-	cur := clampInt(m.cursors[TabBrain], 0, len(m.searchResults)-1)
-	maxRows := max(maxHeight-2, 3)
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(m.searchResults))
-
-	for i := start; i < end; i++ {
-		note := m.searchResults[i]
-		zone := AccessZoneName(note.Level, note.Class, note.Public)
-		row := fmt.Sprintf("%-10s %s %s",
-			truncateEllipsis(note.Space, 10),
-			m.styles.renderZoneBadge(zone),
-			truncateEllipsis(note.Text, max(mainW-30, 10)),
-		)
-		if i == cur && m.paneFocus == focusMain {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
-		} else if i == cur {
-			lines = append(lines, m.styles.valueStrong.Render("● "+row))
-		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
-		}
-	}
-
-	note := m.searchResults[cur]
-	zone := AccessZoneName(note.Level, note.Class, note.Public)
-	detail = strings.Join([]string{
-		m.styles.sectionTitle.Render(fmt.Sprintf("Note #%d · %s", note.Seq, SanitizeText(note.Space))) + "  " + m.styles.renderZoneBadge(zone),
-		m.styles.label.Render("Path ") + m.styles.muted.Render(firstNonEmpty(SanitizeText(note.Path), "(note)")),
-		"",
-		m.styles.value.Render(truncateEllipsis(note.Text, max(detailW*5, 100))),
-	}, "\n")
-	return strings.Join(lines, "\n"), detail
 }

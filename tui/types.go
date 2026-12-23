@@ -76,14 +76,14 @@ func NextRuleMode(cur RuleMode) RuleMode {
 
 // Config configures the interactive TUI with safe zero-value defaults.
 type Config struct {
-	Version         string
-	Network         string
-	DataDir         string
-	JudgeURL        string
-	JudgeToken      string
-	MemoryURL       string
-	MemoryToken     string
-	InitialTab      TabID
+	Version          string
+	Network          string
+	DataDir          string
+	JudgeURL         string
+	JudgeToken       string
+	MemoryURL        string
+	MemoryToken      string
+	InitialTab       TabID
 	SkipIntro        bool
 	InlineMode       bool
 	DisableSSE       bool
@@ -121,21 +121,21 @@ type Snapshot struct {
 	SpaceFacts     map[string][]FactItem // Structured ground facts per Space (shown in Brain -> Spaces detail view)
 	PolicyRoot     string
 	RulesRoot      string
-	Triggers    []TriggerStat
-	Packs       []PackItem
-	Discipline  DisciplineInfo
-	Escalations []EscalationItem
-	Receipts    []ReceiptItem
-	Traces      []TraceItem
-	Commits     []CommitItem
-	AccessLog   []AccessLogItem
-	Agents      []AgentItem
-	ArmedRules  []string
-	Doctor      DoctorSnapshot
-	Sync        SyncSnapshot
-	Backup      BackupSnapshot
-	Hubs        []HubItem
-	Metrics     MetricsSnapshot
+	Triggers       []TriggerStat
+	Packs          []PackItem
+	Discipline     DisciplineInfo
+	Escalations    []EscalationItem
+	Receipts       []ReceiptItem
+	Traces         []TraceItem
+	Commits        []CommitItem
+	AccessLog      []AccessLogItem
+	Agents         []AgentItem
+	ArmedRules     []string
+	Doctor         DoctorSnapshot
+	Sync           SyncSnapshot
+	Backup         BackupSnapshot
+	Hubs           []HubItem
+	Metrics        MetricsSnapshot
 }
 
 // RulesEngineInfo holds live status of the :18420 Rules daemon.
@@ -238,6 +238,57 @@ type RecallNote struct {
 	Level  int    `json:"level"`
 	Class  string `json:"class"`
 	Public bool   `json:"public"`
+}
+
+// SpaceFile is one file in a Space's GitHub-style tree (GET /v1/spaces/{space}/tree).
+type SpaceFile struct {
+	Path        string `json:"path"`
+	Level       int    `json:"level"`
+	Size        int64  `json:"size"`
+	Sections    int    `json:"sections"`
+	Edits       int    `json:"edits"`
+	UpdatedAt   int64  `json:"updatedAt"`
+	LastAuthor  string `json:"lastAuthor"`
+	LastMessage string `json:"lastMessage"`
+	LockedSeq   int64  `json:"lockedSeq"`
+	LockedParts int    `json:"lockedParts"`
+}
+
+// Zone returns the plain-English Access Zone of the file.
+func (f SpaceFile) Zone() string {
+	return AccessZoneName(f.Level, "", f.Level == 0)
+}
+
+// SpaceEdit is one human-level change in a Space (who changed which files, when).
+type SpaceEdit struct {
+	CommitHash string   `json:"commitHash"`
+	FromCommit string   `json:"fromCommit"`
+	Seq        int64    `json:"seq"`
+	Timestamp  int64    `json:"timestamp"`
+	Author     string   `json:"author"`
+	Message    string   `json:"message"`
+	Action     string   `json:"action"` // added | edited | removed | verified | sealed
+	Paths      []string `json:"paths"`
+	Commits    int      `json:"commits"`
+}
+
+// SpaceTree is a Space's current files plus its recent edit history.
+type SpaceTree struct {
+	Space        string      `json:"space"`
+	Branch       string      `json:"branch"`
+	HeadCommit   string      `json:"headCommit"`
+	Files        []SpaceFile `json:"files"`
+	Edits        []SpaceEdit `json:"edits"`
+	TotalCommits int         `json:"totalCommits"`
+	Truncated    bool        `json:"truncated"`
+	stamp        int64       // Space UpdatedAt when fetched (cache invalidation)
+}
+
+// SpaceDiffEntry is one changed file between two Space commits.
+type SpaceDiffEntry struct {
+	Status   string `json:"status"`
+	Path     string `json:"path"`
+	DiffText string `json:"diffText"`
 }
 
 // RuleItem represents one compiled rule translated into effortless everyday language
@@ -457,7 +508,9 @@ type ActionResult struct {
 type DataSource interface {
 	FetchSnapshot(ctx context.Context) (Snapshot, error)
 	Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error)
-	ListSpaceNotes(ctx context.Context, space string, limit int) ([]RecallNote, error)
+	ListSpaceTree(ctx context.Context, space string) (SpaceTree, error)
+	ReadSpaceFile(ctx context.Context, space string, file SpaceFile, reveal bool) (string, error)
+	DiffSpace(ctx context.Context, space, fromCommit, toCommit string) ([]SpaceDiffEntry, error)
 	Remember(ctx context.Context, space, text string) (string, error)
 	Undo(ctx context.Context, captureID string) (string, error)
 	SyncNow(ctx context.Context) (string, error)

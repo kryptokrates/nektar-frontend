@@ -94,12 +94,12 @@ func (m Model) renderInputOverlayLine(width int) string {
 		placeholder = "Command (test, sync, doctor, backup, protect, proof, tui, kill…)"
 		hint = "Tab complete · Enter run · Esc cancel"
 	case inputRemember:
-		prefix = m.styles.badgeOK.Render("+ ")
-		placeholder = "Save private note into encrypted local Brain…"
+		prefix = m.styles.badgeOK.Render("+ [" + truncateEllipsis(firstNonEmpty(m.rememberTargetSpace(), "personal"), 24) + "] ")
+		placeholder = "Save a private note into this Space…"
 		hint = "Enter save · Esc cancel"
 	case inputTestRule:
 		_, scopeLabel := m.activeRulesScopeLabel()
-		prefix = m.styles.badgeWarn.Render("? ["+truncateEllipsis(scopeLabel, 20)+"] ")
+		prefix = m.styles.badgeWarn.Render("? [" + truncateEllipsis(scopeLabel, 20) + "] ")
 		placeholder = "Test command or query (e.g. git push --force, rm -rf /tmp)…"
 		hint = "Enter test live · Esc cancel"
 	default:
@@ -206,13 +206,15 @@ func (m Model) contextualFooterHints() string {
 	}
 	switch m.activeTab {
 	case TabBrain:
-		if m.inOpenSpace() {
-			return "Esc back · ← filter · ↑↓ item · Enter reveal vault · y copy · q quit"
+		switch {
+		case m.paneFocus == focusSidebar:
+			return "Tab next tab · ↑↓ space · → files · n note · q quit"
+		case m.searchActive():
+			return "↑↓ result · Enter open · Esc clear · q quit"
+		case m.brainHistory:
+			return "↑↓ change · h files · y copy · Esc back · q quit"
 		}
-		if m.brainSec == 1 {
-			return "Tab next tab · Enter/→ open space · ← pane · / search · q quit"
-		}
-		return "Tab next tab · ←→ pane · / search · n note · q quit"
+		return "← spaces · → open · Enter reveal · h history · n note · q quit"
 	case TabRules:
 		if m.paneFocus == focusSidebar {
 			return "Tab next tab · ↑↓ scope · → list · t test · q quit"
@@ -264,31 +266,35 @@ func (m Model) selectedCopyPayload() (label, payload string) {
 }
 
 func (m Model) selectedBrainCopy() (string, string) {
-	if m.inOpenSpace() {
-		items := m.filteredOpenSpaceItems()
-		if len(items) > 0 {
-			sel := items[clampInt(m.spaceItemCursor, 0, len(items)-1)]
-			if sel.IsFact {
-				return "fact", firstNonEmpty(sel.Fact.Atom, sel.Fact.PlainText)
-			}
-			return "note", firstNonEmpty(sel.Note.Text, sel.Note.Path)
+	switch {
+	case m.paneFocus == focusSidebar:
+		if name := m.selectedSpaceName(); name != "" {
+			return "space", name
 		}
-		return "", ""
-	}
-	switch m.brainSec {
-	case 1:
-		if len(m.snap.Spaces) > 0 {
-			return "space", m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)].Name
-		}
-	case 2:
+	case m.searchActive():
 		if len(m.searchResults) > 0 {
-			return "memory note", m.searchResults[clampInt(m.cursors[TabBrain], 0, len(m.searchResults)-1)].Text
+			return "memory note", m.searchResults[clampInt(m.searchCursor, 0, len(m.searchResults)-1)].Text
+		}
+	case m.brainHistory:
+		if e, ok := m.selectedEdit(); ok {
+			return "change", e.Message + "\n" + strings.Join(e.Paths, "\n")
 		}
 	default:
-		if len(m.snap.Sessions) > 0 {
-			s := m.snap.Sessions[clampInt(m.cursors[TabBrain], 0, len(m.snap.Sessions)-1)]
-			return "session", firstNonEmpty(s.OutcomeSummary, s.PromptGoal, s.SessionID)
+		row, ok := m.selectedTreeRow()
+		if !ok || row.IsFacts {
+			return "", ""
 		}
+		key := fileKey(m.selectedSpaceName(), row.Path)
+		if row.File.Level >= 80 {
+			if m.revealKey == key && m.revealText != "" {
+				return "Locked Vault file", m.revealText
+			}
+			return "path", row.Path
+		}
+		if text, ok := m.fileCache[key]; ok && !row.IsDir {
+			return "file", text
+		}
+		return "path", row.Path
 	}
 	return "", ""
 }
