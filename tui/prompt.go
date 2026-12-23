@@ -206,6 +206,12 @@ func (m Model) contextualFooterHints() string {
 	}
 	switch m.activeTab {
 	case TabBrain:
+		if m.inOpenSpace() {
+			return "Esc back · ← filter · ↑↓ item · Enter reveal vault · y copy · q quit"
+		}
+		if m.brainSec == 1 {
+			return "Tab next tab · Enter/→ open space · ← pane · / search · q quit"
+		}
 		return "Tab next tab · ←→ pane · / search · n note · q quit"
 	case TabRules:
 		if m.paneFocus == focusSidebar {
@@ -258,6 +264,17 @@ func (m Model) selectedCopyPayload() (label, payload string) {
 }
 
 func (m Model) selectedBrainCopy() (string, string) {
+	if m.inOpenSpace() {
+		items := m.filteredOpenSpaceItems()
+		if len(items) > 0 {
+			sel := items[clampInt(m.spaceItemCursor, 0, len(items)-1)]
+			if sel.IsFact {
+				return "fact", firstNonEmpty(sel.Fact.Atom, sel.Fact.PlainText)
+			}
+			return "note", firstNonEmpty(sel.Note.Text, sel.Note.Path)
+		}
+		return "", ""
+	}
 	switch m.brainSec {
 	case 1:
 		if len(m.snap.Spaces) > 0 {

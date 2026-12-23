@@ -88,10 +88,14 @@ type Model struct {
 	confirmKill bool
 
 	// Per-tab Finder sidebar selection indices.
-	brainSec      int // 0=Sessions, 1=Spaces, 2=Search
-	rulesSec      int // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
-	receiptsSec   int // 0=Verdicts, 1=Activity Log
-	agentsSec     int // 0=AI Agents, 1=Health, 2=Sync & Backups, 3=Hubs
+	brainSec         int    // 0=Sessions, 1=Spaces, 2=Search
+	openSpace        string // non-empty when drilled into a specific Space inside Brain -> Spaces
+	spaceFilter      int    // 0=All, 1=Public, 2=Working Memory, 3=Locked Vault, 4=Facts
+	spaceItemCursor  int    // cursor inside openSpace items list
+	revealLockedNote bool   // explicit owner toggle to reveal selected Locked Vault secret
+	rulesSec         int    // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
+	receiptsSec      int    // 0=Verdicts, 1=Activity Log
+	agentsSec        int    // 0=AI Agents, 1=Health, 2=Sync & Backups, 3=Hubs
 	showRawMangle bool
 	cursors       map[TabID]int
 
@@ -247,29 +251,36 @@ func (m Model) fetchSpaceNotesCmd(space string) tea.Cmd {
 		}
 		nCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		notes, err := ds.ListSpaceNotes(nCtx, space, 100)
+		notes, err := ds.ListSpaceNotes(nCtx, space, 200)
 		return spaceNotesMsg{space: space, notes: notes, err: err}
 	}
 }
 
 func (m *Model) maybeFetchSelectedSpaceNotes() tea.Cmd {
-	if m.ds == nil || m.activeTab != TabBrain || m.brainSec != 1 || len(m.snap.Spaces) == 0 {
+	if m.ds == nil || m.activeTab != TabBrain || m.brainSec != 1 {
 		return nil
 	}
-	sp := m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)]
-	if sp.Name == "" || sp.FragmentCount == 0 {
-		return nil
+	spaceName := m.openSpace
+	if spaceName == "" {
+		if len(m.snap.Spaces) == 0 {
+			return nil
+		}
+		sp := m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)]
+		if sp.Name == "" || sp.FragmentCount == 0 {
+			return nil
+		}
+		spaceName = sp.Name
 	}
 	if m.spaceNotesCache != nil {
-		if _, ok := m.spaceNotesCache[sp.Name]; ok {
+		if _, ok := m.spaceNotesCache[spaceName]; ok {
 			return nil
 		}
 	}
-	if m.spaceNotesLoading == sp.Name {
+	if m.spaceNotesLoading == spaceName {
 		return nil
 	}
-	m.spaceNotesLoading = sp.Name
-	return m.fetchSpaceNotesCmd(sp.Name)
+	m.spaceNotesLoading = spaceName
+	return m.fetchSpaceNotesCmd(spaceName)
 }
 
 func (m Model) testRuleCmd(space, input string) tea.Cmd {
@@ -620,15 +631,42 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
 		return m, m.maybeFetchSelectedSpaceNotes()
 	case "left", "h":
+		if m.inOpenSpace() {
+			if m.paneFocus == focusMain {
+				m.paneFocus = focusSidebar
+				m.revealLockedNote = false
+			} else {
+				m.exitOpenSpace()
+			}
+			return m, nil
+		}
 		if m.hasSidebar() {
 			m.paneFocus = focusSidebar
 		}
 		return m, nil
 	case "right", "l":
+		if m.inOpenSpace() {
+			m.paneFocus = focusMain
+			return m, nil
+		}
+		if m.activeTab == TabBrain && m.brainSec == 1 && m.paneFocus == focusMain && len(m.snap.Spaces) > 0 {
+			m.enterSelectedSpace()
+			return m, m.maybeFetchSelectedSpaceNotes()
+		}
 		if m.hasSidebar() {
 			m.paneFocus = focusMain
 		}
 		return m, m.maybeFetchSelectedSpaceNotes()
+	case "backspace":
+		if m.inOpenSpace() {
+			m.exitOpenSpace()
+		}
+		return m, nil
+	case "space", " ":
+		if m.inOpenSpace() && m.paneFocus == focusMain {
+			m.toggleRevealSelectedVaultItem()
+		}
+		return m, nil
 	case "up", "k":
 		m.moveActiveCursor(-1)
 		return m, m.maybeFetchSelectedSpaceNotes()
@@ -649,9 +687,21 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleEnterKey() (tea.Model, tea.Cmd) {
+	if m.inOpenSpace() {
+		if m.paneFocus == focusSidebar {
+			m.paneFocus = focusMain
+			return m, nil
+		}
+		m.toggleRevealSelectedVaultItem()
+		return m, nil
+	}
 	if m.hasSidebar() && m.paneFocus == focusSidebar {
 		m.paneFocus = focusMain
-		return m, nil
+		return m, m.maybeFetchSelectedSpaceNotes()
+	}
+	if m.activeTab == TabBrain && m.brainSec == 1 && len(m.snap.Spaces) > 0 {
+		m.enterSelectedSpace()
+		return m, m.maybeFetchSelectedSpaceNotes()
 	}
 	if m.activeTab == TabRules && m.rulesSec == 1 && len(m.snap.Packs) > 0 {
 		p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
@@ -758,6 +808,15 @@ func (m *Model) stepCommandPalette(delta int) {
 }
 
 func (m Model) handleEscapeKey() (tea.Model, tea.Cmd) {
+	if m.inOpenSpace() {
+		if m.revealLockedNote {
+			m.revealLockedNote = false
+		} else {
+			m.exitOpenSpace()
+		}
+		m.escArmed = false
+		return m, nil
+	}
 	if m.activeTab == TabRules && m.lastRuleTest != nil {
 		m.lastRuleTest = nil
 		m.escArmed = false

@@ -1199,6 +1199,45 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: Locked Vault plaintext secret leaked into Brain -> Spaces detail view:\n%s", brainSpaceView)
 	}
 
+	// Press → (focus Spaces list) then Enter to drill inside `dev`, filter to Locked Vault, and verify Enter reveals & moving re-seals!
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if !m.inOpenSpace() || m.openSpace != "dev" {
+		t.Fatalf("expected Enter on Space row to drill into dev, openSpace=%q", m.openSpace)
+	}
+	// Filter left sidebar to Locked Vault (← then ↓×3 then →).
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m = next.(Model)
+	for range 3 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = next.(Model)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m = next.(Model)
+	sealedView := SanitizeText(m.View().Content)
+	if !strings.Contains(sealedView, "Sealed Locked Vault Secret") || strings.Contains(sealedView, "CH93-TOP-SECRET-NEVER-SHOW") {
+		t.Fatalf("expected Locked Vault note sealed by default inside open Space:\n%s", sealedView)
+	}
+	// Explicit Enter reveals secret locally; Esc re-seals first, second Esc returns to Spaces list.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	revealedView := SanitizeText(m.View().Content)
+	if !strings.Contains(revealedView, "CH93-TOP-SECRET-NEVER-SHOW") {
+		t.Fatalf("expected explicit Enter to reveal Locked Vault secret for owner:\n%s", revealedView)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.revealLockedNote || !m.inOpenSpace() {
+		t.Fatalf("expected first Esc to re-seal secret while staying in open Space, reveal=%v open=%v", m.revealLockedNote, m.inOpenSpace())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.inOpenSpace() {
+		t.Fatal("expected second Esc to exit open Space back to Spaces list")
+	}
+
 	// Verify HTTPDataSource.ListSpaceNotes handles spaces with '/' via ServeMux path parameter.
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/spaces/{space}/notes", func(w http.ResponseWriter, r *http.Request) {

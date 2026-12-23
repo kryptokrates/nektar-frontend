@@ -12,6 +12,10 @@ func (m Model) renderBrainTab(width, height int) string {
 	innerW := max(width-4, 52)
 	sideW, mainW, detailW := m.threeColWidths(innerW)
 
+	if m.inOpenSpace() {
+		return m.renderOpenSpaceView(innerW, sideW, mainW, detailW, height)
+	}
+
 	top := m.renderBrainStatusBar(innerW)
 	bodyH := max(height-3, 5)
 
@@ -254,11 +258,20 @@ func (m Model) renderSpaceZoneBreakdown(sp SpaceItem, width int) []string {
 	if sp.FragmentCount > len(notes) && len(notes) > 0 {
 		hdr += m.styles.subtle.Render(fmt.Sprintf(" (latest %d)", len(notes)))
 	}
-	countsLine := fmt.Sprintf("%s %d  ·  %s %d  ·  %s %d",
-		m.styles.renderZoneBadge("Public"), len(pubNotes),
-		m.styles.renderZoneBadge("Working Memory"), len(workNotes),
-		m.styles.renderZoneBadge("Locked Vault"), len(vaultNotes),
-	)
+	var countsLine string
+	if width >= 54 {
+		countsLine = fmt.Sprintf("%s %d  ·  %s %d  ·  %s %d",
+			m.styles.renderZoneBadge("Public"), len(pubNotes),
+			m.styles.renderZoneBadge("Working Memory"), len(workNotes),
+			m.styles.renderZoneBadge("Locked Vault"), len(vaultNotes),
+		)
+	} else {
+		countsLine = fmt.Sprintf("%s %d · %s %d\n%s %d",
+			m.styles.renderZoneBadge("Public"), len(pubNotes),
+			m.styles.renderZoneBadge("Working Memory"), len(workNotes),
+			m.styles.renderZoneBadge("Locked Vault"), len(vaultNotes),
+		)
+	}
 	out := []string{"", hdr, countsLine}
 
 	itemW := max(width-4, 18)
@@ -274,7 +287,208 @@ func (m Model) renderSpaceZoneBreakdown(sp SpaceItem, width int) []string {
 		out = append(out, "", m.styles.renderZoneBadge("Locked Vault")+m.styles.subtle.Render(fmt.Sprintf(" (%d · sealed)", len(vaultNotes))))
 		out = append(out, m.formatZoneItemLines(vaultNotes, itemW, true, 3)...)
 	}
+	out = append(out, "", m.styles.keyHint.Render("Enter / →")+m.styles.subtle.Render(" browse & read all items in "+SanitizeText(sp.Name)))
 	return out
+}
+
+type spaceDetailItem struct {
+	IsFact bool
+	Zone   string // Public | Working Memory | Locked Vault
+	Note   RecallNote
+	Fact   FactItem
+}
+
+func (m Model) openSpaceCounts() (allCount, pubCount, workCount, vaultCount, factCount int) {
+	notes := m.spaceNotesCache[m.openSpace]
+	for _, n := range notes {
+		switch AccessZoneName(n.Level, n.Class, n.Public) {
+		case "Public":
+			pubCount++
+		case "Locked Vault":
+			vaultCount++
+		default:
+			workCount++
+		}
+	}
+	factCount = len(m.factsForSpace(m.openSpace))
+	allCount = len(notes) + factCount
+	return allCount, pubCount, workCount, vaultCount, factCount
+}
+
+func (m Model) filteredOpenSpaceItems() []spaceDetailItem {
+	notes := m.spaceNotesCache[m.openSpace]
+	facts := m.factsForSpace(m.openSpace)
+	var out []spaceDetailItem
+	if m.spaceFilter != 4 {
+		for _, n := range notes {
+			z := AccessZoneName(n.Level, n.Class, n.Public)
+			switch m.spaceFilter {
+			case 1:
+				if z != "Public" {
+					continue
+				}
+			case 2:
+				if z != "Working Memory" {
+					continue
+				}
+			case 3:
+				if z != "Locked Vault" {
+					continue
+				}
+			}
+			out = append(out, spaceDetailItem{Zone: z, Note: n})
+		}
+	}
+	if m.spaceFilter == 0 || m.spaceFilter == 4 {
+		for _, f := range facts {
+			out = append(out, spaceDetailItem{IsFact: true, Zone: f.Zone, Fact: f})
+		}
+	}
+	return out
+}
+
+func (m Model) renderOpenSpaceView(innerW, sideW, mainW, detailW, height int) string {
+	allC, pubC, workC, vaultC, factC := m.openSpaceCounts()
+
+	leftTop := m.styles.keyHint.Render("← Spaces") + m.styles.subtle.Render(" / ") +
+		m.styles.sectionTitle.Render(SanitizeText(m.openSpace)) + "  " +
+		m.styles.renderZoneBadge("Public") + m.styles.muted.Render(fmt.Sprintf(" %d  ", pubC)) +
+		m.styles.renderZoneBadge("Working Memory") + m.styles.muted.Render(fmt.Sprintf(" %d  ", workC)) +
+		m.styles.renderZoneBadge("Locked Vault") + m.styles.muted.Render(fmt.Sprintf(" %d", vaultC))
+	rightTop := m.styles.subtle.Render("Esc back · ← filter · Enter reveal vault · y copy")
+	top := leftTop
+	if lipgloss.Width(leftTop)+lipgloss.Width(rightTop)+2 <= innerW {
+		top = leftTop + strings.Repeat(" ", max(innerW-lipgloss.Width(leftTop)-lipgloss.Width(rightTop), 2)) + rightTop
+	}
+
+	bodyH := max(height-3, 5)
+	entries := []sidebarEntry{
+		{Header: "SPACE · " + strings.ToUpper(truncateEllipsis(m.openSpace, max(sideW-10, 8)))},
+		{Label: "All Items", Count: fmt.Sprintf("%d", allC)},
+		{Label: "Public", Count: fmt.Sprintf("%d", pubC)},
+		{Label: "Working Memory", Count: fmt.Sprintf("%d", workC)},
+		{Label: "Locked Vault", Count: fmt.Sprintf("%d", vaultC)},
+		{Label: "Facts", Count: fmt.Sprintf("%d", factC)},
+	}
+	sidebar := m.renderSidebarColumn(sideW, bodyH, entries, m.spaceFilter, m.paneFocus == focusSidebar)
+
+	items := m.filteredOpenSpaceItems()
+	main, detail := m.renderOpenSpaceItemsPane(items, mainW, detailW, bodyH)
+	return lipgloss.NewStyle().Padding(0, 2).Render(top + "\n\n" + m.renderFinderLayout(innerW, bodyH, sidebar, main, detail))
+}
+
+func (m Model) renderOpenSpaceItemsPane(items []spaceDetailItem, mainW, detailW, maxHeight int) (main, detail string) {
+	filterNames := []string{"All Items", "Public", "Working Memory", "Locked Vault", "Structured Facts"}
+	secTitle := filterNames[clampInt(m.spaceFilter, 0, len(filterNames)-1)]
+	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("%s (%d)", secTitle, len(items)))}
+
+	if len(items) == 0 {
+		if m.spaceNotesLoading == m.openSpace {
+			lines = append(lines, "", m.styles.subtle.Render("  Loading items for "+SanitizeText(m.openSpace)+"…"))
+			return strings.Join(lines, "\n"), m.styles.subtle.Render("Loading…")
+		}
+		lines = append(lines, "", m.styles.muted.Render("  No items in this zone. Press ← to pick another zone or Esc to return to Spaces."))
+		return strings.Join(lines, "\n"), m.styles.muted.Render("Select Public, Working Memory, Locked Vault, or Facts on the left.")
+	}
+
+	cur := clampInt(m.spaceItemCursor, 0, len(items)-1)
+	maxRows := max(maxHeight-2, 3)
+	start := max(cur-maxRows+1, 0)
+	end := min(start+maxRows, len(items))
+	labelW := max(mainW-13, 14)
+
+	for i := start; i < end; i++ {
+		it := items[i]
+		badge := m.renderCompactZoneTag(it.Zone, it.IsFact)
+		var label string
+		switch {
+		case it.IsFact:
+			label = it.Fact.PlainText
+		case it.Zone == "Locked Vault":
+			label = firstNonEmpty(SanitizeText(it.Note.Path), fmt.Sprintf("vault-#%d", it.Note.Seq)) + " (sealed)"
+		default:
+			p := SanitizeText(it.Note.Path)
+			prev := cleanNotePreview(it.Note.Text)
+			if p != "" && prev != "" {
+				label = shortFileName(p) + " — " + prev
+			} else {
+				label = firstNonEmpty(p, prev, fmt.Sprintf("note-#%d", it.Note.Seq))
+			}
+		}
+		row := fmt.Sprintf("%s %s", badge, truncateEllipsis(label, labelW))
+		if i == cur && m.paneFocus == focusMain {
+			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
+		} else if i == cur {
+			lines = append(lines, m.styles.valueStrong.Render("● "+row))
+		} else {
+			lines = append(lines, m.styles.rowNormal.Render("  "+row))
+		}
+	}
+
+	return strings.Join(lines, "\n"), m.renderOpenSpaceItemReader(items[cur], detailW)
+}
+
+func (m Model) renderCompactZoneTag(zone string, isFact bool) string {
+	if isFact {
+		return m.styles.badgeInfo.Render("[FACT]  ")
+	}
+	switch zone {
+	case "Public":
+		return m.styles.badgeOK.Render("[PUBLIC]")
+	case "Locked Vault":
+		return m.styles.badgeVault.Render("[VAULT] ")
+	default:
+		return m.styles.badgeInfo.Render("[WORK]  ")
+	}
+}
+
+func (m Model) renderOpenSpaceItemReader(it spaceDetailItem, width int) string {
+	if it.IsFact {
+		lines := []string{
+			m.styles.badgeInfo.Render("◆ FACT") + "  " + m.styles.renderZoneBadge(it.Zone),
+			m.styles.label.Render("Domain  ") + m.styles.value.Render(SanitizeText(it.Fact.Domain)),
+			"",
+			m.styles.valueStrong.Render(truncateEllipsis(it.Fact.PlainText, max(width*6, 180))),
+			"",
+			m.styles.label.Render("Atom    ") + m.styles.subtle.Render(truncateEllipsis(it.Fact.Atom, max(width*2, 48))),
+			"",
+			m.styles.subtle.Render("y copy · Esc back to Spaces"),
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	n := it.Note
+	header := m.styles.sectionTitle.Render(fmt.Sprintf("Note #%d", n.Seq)) + "  " + m.styles.renderZoneBadge(it.Zone)
+	pathLine := m.styles.label.Render("Path  ") + m.styles.muted.Render(truncateEllipsis(firstNonEmpty(SanitizeText(n.Path), "(note)"), max(width-8, 16)))
+
+	if it.Zone == "Locked Vault" && !m.revealLockedNote {
+		return strings.Join([]string{
+			header,
+			pathLine,
+			"",
+			m.styles.badgeVault.Render("■ Sealed Locked Vault Secret"),
+			m.styles.muted.Render("Hidden from search, AI chat bots, and exports."),
+			"",
+			m.styles.keyHint.Render("Enter / Space") + m.styles.value.Render(" reveal locally (auto-seals when you move)"),
+			m.styles.keyHint.Render("y") + m.styles.muted.Render(" copy  ·  ") + m.styles.keyHint.Render("Esc") + m.styles.muted.Render(" back to Spaces"),
+		}, "\n")
+	}
+
+	bodyText := SanitizeText(n.Text)
+	if bodyText == "" {
+		bodyText = "(empty note)"
+	}
+	lines := []string{header, pathLine}
+	if it.Zone == "Locked Vault" {
+		lines = append(lines, m.styles.badgeWarn.Render("! Revealed locally — press Enter or move cursor to re-seal"))
+	}
+	lines = append(lines,
+		"",
+		m.styles.value.Render(truncateEllipsis(bodyText, max(width*14, 420))),
+		"",
+		m.styles.subtle.Render("y copy full text · Esc back to Spaces"),
+	)
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) formatZoneItemLines(notes []RecallNote, maxW int, locked bool, limit int) []string {

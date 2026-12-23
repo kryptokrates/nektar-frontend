@@ -210,10 +210,51 @@ func (m Model) hasSidebar() bool {
 	return m.activeTab != TabHome
 }
 
+func (m Model) inOpenSpace() bool {
+	return m.activeTab == TabBrain && m.brainSec == 1 && m.openSpace != ""
+}
+
+func (m *Model) enterSelectedSpace() {
+	if len(m.snap.Spaces) == 0 {
+		return
+	}
+	sp := m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)]
+	if sp.Name == "" {
+		return
+	}
+	m.openSpace = sp.Name
+	m.spaceFilter = 0
+	m.spaceItemCursor = 0
+	m.revealLockedNote = false
+	m.paneFocus = focusMain
+}
+
+func (m *Model) exitOpenSpace() {
+	m.openSpace = ""
+	m.spaceFilter = 0
+	m.spaceItemCursor = 0
+	m.revealLockedNote = false
+	m.paneFocus = focusMain
+}
+
+func (m *Model) toggleRevealSelectedVaultItem() {
+	items := m.filteredOpenSpaceItems()
+	if len(items) == 0 {
+		return
+	}
+	sel := items[clampInt(m.spaceItemCursor, 0, len(items)-1)]
+	if sel.IsFact || sel.Zone != "Locked Vault" {
+		m.expanded = !m.expanded
+		return
+	}
+	m.revealLockedNote = !m.revealLockedNote
+}
+
 func (m *Model) switchTab(id TabID) {
 	m.activeTab = id
 	m.paneFocus = focusMain
 	m.expanded = false
+	m.revealLockedNote = false
 }
 
 func (m Model) sidebarLen(tab TabID) int {
@@ -275,6 +316,21 @@ func (m *Model) cycleSubView() {
 }
 
 func (m *Model) moveActiveCursor(delta int) {
+	if m.inOpenSpace() {
+		m.revealLockedNote = false
+		if m.paneFocus == focusSidebar {
+			m.spaceFilter = clampInt(m.spaceFilter+delta, 0, 4)
+			m.spaceItemCursor = 0
+			return
+		}
+		n := len(m.filteredOpenSpaceItems())
+		if n <= 0 {
+			m.spaceItemCursor = 0
+			return
+		}
+		m.spaceItemCursor = clampInt(m.spaceItemCursor+delta, 0, n-1)
+		return
+	}
 	if m.hasSidebar() && m.paneFocus == focusSidebar {
 		n := m.sidebarLen(m.activeTab)
 		if n <= 0 {

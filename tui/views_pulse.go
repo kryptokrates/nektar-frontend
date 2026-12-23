@@ -100,7 +100,7 @@ func (m Model) renderHelpOverlay() string {
 		m.styles.keyHint.Render("  1–5 / Tab / [ ]   ") + m.styles.value.Render("Switch top tabs (Home · Brain · Rules · Receipts · Agents)"),
 		m.styles.keyHint.Render("  ← → / h l         ") + m.styles.value.Render("Move focus between Scope Sidebar and Main List"),
 		m.styles.keyHint.Render("  ↑ ↓ / j k         ") + m.styles.value.Render("Select scope or list item (live preview on right)"),
-		m.styles.keyHint.Render("  Enter             ") + m.styles.value.Render("Focus list · Arm selected pack · Connect selected agent"),
+		m.styles.keyHint.Render("  Enter / →         ") + m.styles.value.Render("Open Space · Reveal Locked Vault · Arm pack · Connect agent"),
 		m.styles.keyHint.Render("  t                 ") + m.styles.value.Render("Live Rule Tester — dry-run a command or query against Rules"),
 		m.styles.keyHint.Render("  /                 ") + m.styles.value.Render("Search Brain or paste nektarr1… to verify offline"),
 		m.styles.keyHint.Render("  n                 ") + m.styles.value.Render("Save a private note into encrypted local Brain"),
