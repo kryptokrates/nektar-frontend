@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 )
@@ -105,6 +106,7 @@ func (m Model) renderHelpOverlay() string {
 		m.styles.keyHint.Render("  t                 ") + m.styles.value.Render("Live Rule Tester — dry-run a command or query against Rules"),
 		m.styles.keyHint.Render("  /                 ") + m.styles.value.Render("Search Brain or paste nektarr1… to verify offline"),
 		m.styles.keyHint.Render("  n                 ") + m.styles.value.Render("Save a private note into the selected Space"),
+		m.styles.keyHint.Render("  + / x (Home)      ") + m.styles.value.Render("Add a todo (@space to target) · Tick a todo / dismiss an alert"),
 		m.styles.keyHint.Render("  :                 ") + m.styles.value.Render("Command palette (:test, :sync, :doctor, :backup, :protect, :kill…)"),
 		m.styles.keyHint.Render("  Shift+Tab         ") + m.styles.value.Render("Cycle Rule mode (Guardrail ↔ Strict ↔ Freeze ↔ Offline)"),
 		m.styles.keyHint.Render("  m / p / d / y     ") + m.styles.value.Render("Raw Mangle (Rules) · Export HTML receipt · Health check · Copy full item"),
@@ -125,7 +127,6 @@ func (m Model) renderHomeTab(width, height int) string {
 	switch {
 	case m.autoBooting:
 		lines = append(lines,
-			"",
 			m.styles.gutterAccent.Width(leftW).Render(strings.Join([]string{
 				m.styles.badgeWarn.Render("● Starting Brain & Rules in background…"),
 				m.styles.muted.Render("Live data will appear automatically in a moment."),
@@ -133,7 +134,6 @@ func (m Model) renderHomeTab(width, height int) string {
 		)
 	case !m.snap.RulesEngine.Online && !m.snap.BrainEngine.Online:
 		lines = append(lines,
-			"",
 			m.styles.gutterAccent.Width(leftW).Render(strings.Join([]string{
 				m.styles.badgeWarn.Render("● Local engines stopped"),
 				m.styles.value.Render("Press ") + m.styles.keyHint.Render("s") + m.styles.value.Render(" to start Brain & Rules, or run ") + m.styles.keyHint.Render("nektar setup") + m.styles.value.Render(" to wire your AI agents."),
@@ -141,11 +141,7 @@ func (m Model) renderHomeTab(width, height int) string {
 			}, "\n")),
 		)
 	default:
-		lines = append(lines, m.renderHomeSummaryLines(leftW)...)
-	}
-
-	if attn := m.renderHomeAttentionBanner(leftW); attn != "" {
-		lines = append(lines, "", attn)
+		lines = append(lines, m.renderHomeActionList(leftW, height)...)
 	}
 
 	if len(m.snap.UndoQueue) > 0 {
@@ -159,96 +155,101 @@ func (m Model) renderHomeTab(width, height int) string {
 		lines = append(lines, "", m.styles.gutterAccent.Render(undoLine))
 	}
 
-	lines = append(lines, "")
-	used := len(lines) + 2
-	feedRows := max(height-used, 2)
-	lines = append(lines, m.renderHomeFeedLines(leftW, feedRows)...)
-
 	master := strings.Join(lines, "\n")
+	right := m.renderHomeRightColumn(rightW)
 	if m.isSplitLayout(innerW) {
-		detail := m.renderHomeRightColumn(rightW)
-		return lipgloss.NewStyle().Padding(0, 2).Render(m.renderMasterDetail(innerW, height, master, detail))
+		return lipgloss.NewStyle().Padding(0, 2).Render(m.renderMasterDetail(innerW, height, master, right))
 	}
-	return lipgloss.NewStyle().Padding(0, 2).Render(master)
+	return lipgloss.NewStyle().Padding(0, 2).Render(master + "\n\n" + right)
 }
 
-func (m Model) renderHomeSummaryLines(width int) []string {
-	st := m.snap.Impact
-	todayLine := m.styles.muted.Render("Ready — verified fixes auto-save as your agents work")
-	if st.TotalSessions > 0 {
-		todayLine = m.styles.valueStrong.Render(fmt.Sprintf("%d verified today", st.VerifiedToday)) +
-			m.styles.muted.Render(fmt.Sprintf(" · %d dead-ends · %d× reused (~%d steps)",
-				st.DiscardedToday, st.TotalReuses, st.EstimatedSavedSteps))
-	}
-
-	h := m.snap.Hygiene
-	zonesLine := m.styles.renderZoneBadge("Public") + "  " +
-		m.styles.renderZoneBadge("Working Memory") + "  " +
-		m.styles.renderZoneBadge("Locked Vault")
-	if h.Available {
-		zonesLine = fmt.Sprintf("%s %d  ·  %s %d  ·  %s %d",
-			m.styles.renderZoneBadge("Public"), h.PublicNotes,
-			m.styles.renderZoneBadge("Working Memory"), h.WorkingMemoryNotes,
-			m.styles.renderZoneBadge("Locked Vault"), h.LockedVaultNotes,
-		)
-	}
-
-	lines := []string{
-		m.styles.sectionTitle.Render("Today"),
-		m.styles.label.Render("Impact  ") + todayLine,
-		m.styles.label.Render("Zones   ") + zonesLine,
-	}
-
-	if h.Available && (h.DriftedNotes > 0 || h.SettledAnchors > 0) {
-		drift := m.styles.badgeOK.Render("0 drifted")
-		if h.DriftedNotes > 0 {
-			drift = m.styles.badgeWarn.Render(fmt.Sprintf("%d drifted", h.DriftedNotes))
+// renderHomeActionList renders ALERTS (only when any) and TODOS as one selectable list.
+func (m Model) renderHomeActionList(width, height int) []string {
+	rows := m.homeRows()
+	cur := clampInt(m.cursors[TabHome], 0, max(len(rows)-1, 0))
+	selected := func(i int, text string) string {
+		if i == cur {
+			return m.styles.rowSelected.Render("▸ " + text)
 		}
-		lines = append(lines,
-			m.styles.label.Render("Health  ")+drift+
-				m.styles.muted.Render(fmt.Sprintf(" · %d anchored · %d spaces", h.SettledAnchors, max(h.SpacesCount, len(m.snap.Spaces)))),
-		)
+		return m.styles.rowNormal.Render("  " + text)
+	}
+	var lines []string
+	alerts := m.visibleAlerts()
+	if len(alerts) > 0 {
+		lines = append(lines, m.styles.badgeBad.Render(fmt.Sprintf("ALERTS (%d)", len(alerts))))
+		for i, a := range alerts {
+			glyph := m.styles.badgeBad.Render("!")
+			if a.Kind == "secret" || a.Kind == "blocked" {
+				glyph = m.styles.badgeWarn.Render("!")
+			}
+			lines = append(lines, selected(i, glyph+" "+m.styles.valueStrong.Render(truncateEllipsis(a.Title, max(width-6, 16)))))
+			if i == cur && a.Detail != "" {
+				lines = append(lines, "    "+m.styles.muted.Render(truncateEllipsis(a.Detail, max(width-6, 16))))
+			}
+		}
+		lines = append(lines, "")
 	}
 
-	if latest := resolveLatestSummary(m.snap); latest != "" {
+	todos := m.homeTodos()
+	title := m.styles.sectionTitle.Render("TODOS")
+	if len(todos) > 0 {
+		title += m.styles.subtle.Render(fmt.Sprintf(" (%d)", len(todos)))
+	}
+	lines = append(lines, title)
+	switch {
+	case !m.todosLoaded && m.todosErr != "":
+		lines = append(lines, m.styles.badgeWarn.Render("  ● "+m.todosErr))
+	case !m.todosLoaded:
+		lines = append(lines, m.styles.subtle.Render("  Loading todos…"))
+	case len(todos) == 0:
 		lines = append(lines,
-			m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(latest, max(width-24, 16)))+
-				m.styles.subtle.Render("  (p export receipt)"),
-		)
+			m.styles.muted.Render("  Nothing to do. Press ")+m.styles.keyHint.Render("+")+m.styles.muted.Render(" to add a todo —"),
+			m.styles.muted.Render("  agents add theirs automatically in their handoffs."))
+	}
+	lastSpace := ""
+	shown := min(len(todos), homeTodoLimit)
+	for i := 0; i < shown; i++ {
+		t := todos[i]
+		if t.Space != lastSpace {
+			lines = append(lines, "  "+m.styles.label.Render(SanitizeText(t.Space)))
+			lastSpace = t.Space
+		}
+		who := "you"
+		if t.Source == "agent" {
+			who = "agent"
+		}
+		text := truncateEllipsis(SanitizeText(t.Text), max(width-16, 12))
+		pad := strings.Repeat(" ", max(width-10-len([]rune(text))-len(who), 1))
+		lines = append(lines, selected(len(alerts)+i, "☐ "+m.styles.value.Render(text)+pad+m.styles.subtle.Render(who)))
+	}
+	if len(todos) > shown {
+		lines = append(lines, m.styles.subtle.Render(fmt.Sprintf("  +%d more in Brain → todos.md", len(todos)-shown)))
+	}
+	if maxLines := max(height-2, 6); len(lines) > maxLines {
+		lines = lines[:maxLines]
 	}
 	return lines
 }
 
-func (m Model) renderHomeAttentionBanner(width int) string {
-	if !m.snap.Doctor.Available || (m.snap.Doctor.Verdict != "red" && m.snap.Doctor.Verdict != "amber") {
-		return ""
-	}
-	var badCheck *DoctorCheckItem
-	badCount := 0
-	for i := range m.snap.Doctor.Checks {
-		st := strings.ToLower(strings.TrimSpace(m.snap.Doctor.Checks[i].Status))
-		if st == "red" || st == "amber" {
-			badCount++
-			if badCheck == nil || (st == "red" && strings.ToLower(badCheck.Status) != "red") {
-				badCheck = &m.snap.Doctor.Checks[i]
-			}
+func (m Model) renderHomeRightColumn(width int) string {
+	st := m.snap.Impact
+	blocked := 0
+	cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
+	for _, r := range m.snap.Receipts {
+		if v := strings.ToUpper(r.Verdict); (v == "DENIED" || v == "BLOCKED") && r.TimestampMS >= cutoff {
+			blocked++
 		}
 	}
-	badge := m.styles.badgeWarn.Render("! Health warning")
-	if m.snap.Doctor.Verdict == "red" {
-		badge = m.styles.badgeBad.Render(fmt.Sprintf("! Health check needs attention (%d)", max(badCount, 1)))
+	today := m.styles.valueStrong.Render(fmt.Sprintf("%d verified", st.VerifiedToday)) +
+		m.styles.muted.Render(fmt.Sprintf(" · %d blocked · %d× reused", blocked, st.TotalReuses))
+	lines := []string{
+		m.styles.sectionTitle.Render("TODAY"),
+		m.styles.label.Render("Work    ") + today,
 	}
-	detail := "Press 5 → Health (or d) to inspect diagnostics."
-	if badCheck != nil {
-		detail = fmt.Sprintf("%s — %s", SanitizeText(badCheck.Name), truncateEllipsis(badCheck.Detail, max(width-22, 20)))
+	if latest := resolveLatestSummary(m.snap); latest != "" {
+		lines = append(lines, m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(latest, max(width-10, 16))))
 	}
-	return m.styles.gutterAccent.Width(width).Render(strings.Join([]string{
-		badge + m.styles.subtle.Render("  (5 → Health)"),
-		m.styles.muted.Render(detail),
-	}, "\n"))
-}
 
-func (m Model) renderHomeRightColumn(width int) string {
 	mode := m.activeMode()
 	brainVal := m.styles.badgeMuted.Render("stopped")
 	if m.snap.BrainEngine.Online {
@@ -266,65 +267,15 @@ func (m Model) renderHomeRightColumn(width int) string {
 	if len(m.snap.ArmedRules) > 0 {
 		agentsVal = m.styles.valueStrong.Render(truncateEllipsis(strings.Join(m.snap.ArmedRules, ", "), max(width-12, 16)))
 	}
-
-	lines := []string{
-		m.styles.sectionTitle.Render("Protection"),
-		m.styles.label.Render("Mode    ") + m.styles.valueStrong.Render(string(mode)) + m.styles.subtle.Render(" (Shift+Tab)"),
-		m.styles.label.Render("Brain   ") + brainVal,
-		m.styles.label.Render("Rules   ") + rulesVal,
-		m.styles.label.Render("Agents  ") + agentsVal,
-	}
-
-	if len(m.snap.SpaceRuleBooks) > 0 {
-		lines = append(lines, "", m.styles.sectionTitle.Render(fmt.Sprintf("Project Rule Spaces (%d)", len(m.snap.SpaceRuleBooks)))+m.styles.subtle.Render("  (3 → Rules)"))
-		for i := 0; i < min(len(m.snap.SpaceRuleBooks), 4); i++ {
-			b := m.snap.SpaceRuleBooks[i]
-			lines = append(lines, "  "+m.styles.value.Render(truncateEllipsis(b.Space, 20))+m.styles.subtle.Render("  "+formatSpaceRuleCounts(len(b.Rules))))
-		}
-	}
-
 	lines = append(lines,
 		"",
-		m.styles.sectionTitle.Render("Quick Keys"),
-		"  "+m.styles.keyHint.Render("Tab")+m.styles.muted.Render("  Next tab · ")+m.styles.keyHint.Render("1–5")+m.styles.muted.Render(" Jump · ")+m.styles.keyHint.Render("←→")+m.styles.muted.Render(" Sidebar / list"),
-		"  "+m.styles.keyHint.Render("t  ")+m.styles.muted.Render("  Test a command against live Rules"),
-		"  "+m.styles.keyHint.Render("/  ")+m.styles.muted.Render("  Search Brain or verify nektarr1…"),
-		"  "+m.styles.keyHint.Render("n  ")+m.styles.muted.Render("  Save private note · ")+m.styles.keyHint.Render(":")+m.styles.muted.Render(" Commands"),
+		m.styles.sectionTitle.Render("PROTECTION"),
+		m.styles.label.Render("Mode    ")+m.styles.valueStrong.Render(string(mode))+m.styles.subtle.Render(" (Shift+Tab)"),
+		m.styles.label.Render("Brain   ")+brainVal,
+		m.styles.label.Render("Rules   ")+rulesVal,
+		m.styles.label.Render("Agents  ")+agentsVal,
 	)
 	return strings.Join(lines, "\n")
-}
-
-func (m Model) renderHomeFeedLines(width, maxRows int) []string {
-	liveTag := m.styles.badgeMuted.Render("polling")
-	if m.sseCh != nil {
-		liveTag = m.styles.badgeOK.Render("● live")
-	}
-	lines := []string{m.styles.sectionTitle.Render("Activity") + "  " + liveTag}
-	if len(m.events) == 0 {
-		lines = append(lines, m.styles.subtle.Render("  Listening for live agent recalls, auto-saves, and rule checks…"))
-		return lines
-	}
-	cur := clampInt(m.cursors[TabHome], 0, len(m.events)-1)
-	start := max(cur-maxRows+1, 0)
-	end := min(start+maxRows, len(m.events))
-	for i := start; i < end; i++ {
-		ev := m.events[i]
-		ts := m.styles.subtle.Render(ev.At.Format("15:04:05"))
-		badge := m.styles.badgeInfo.Render("LIVE")
-		switch ev.Kind {
-		case "action":
-			badge = m.styles.badgeOK.Render("DONE")
-		case "alert":
-			badge = m.styles.badgeBad.Render("ERR ")
-		}
-		row := fmt.Sprintf("%s  %s  %-10s  %s", ts, badge, truncateEllipsis(ev.Topic, 10), truncateEllipsis(ev.Summary, max(width-34, 14)))
-		if i == cur {
-			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
-		} else {
-			lines = append(lines, m.styles.rowNormal.Render("  "+row))
-		}
-	}
-	return lines
 }
 
 func resolveLatestSummary(snap Snapshot) string {
@@ -343,14 +294,4 @@ func resolveLatestSummary(snap Snapshot) string {
 		return "Latest session in " + sp
 	}
 	return ""
-}
-
-func formatSpaceRuleCounts(rules int) string {
-	if rules == 1 {
-		return "1 business rule"
-	}
-	if rules > 1 {
-		return fmt.Sprintf("%d business rules", rules)
-	}
-	return "no rules"
 }

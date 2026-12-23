@@ -112,6 +112,11 @@ func (d *HTTPDataSource) fetchBrainHistoryAndAgents(ctx context.Context, mu *syn
 	}
 	_ = d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, "/v1/access-log?limit=40", nil, &accWrap)
 
+	var vaWrap struct {
+		Entries []VaultAuditItem `json:"entries"`
+	}
+	_ = d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, "/v1/vault/audit?limit=50", nil, &vaWrap)
+
 	traces := make([]TraceItem, 0, len(trWrap.Traces))
 	for _, t := range trWrap.Traces {
 		tr := t.Transition
@@ -146,6 +151,40 @@ func (d *HTTPDataSource) fetchBrainHistoryAndAgents(ctx context.Context, mu *syn
 	snap.Agents = clWrap.Clients
 	snap.Traces = traces
 	snap.AccessLog = accWrap.Entries
+	snap.VaultAudit = vaWrap.Entries
+}
+
+// ListTodos loads open todos across all Spaces (GET /v1/todos).
+func (d *HTTPDataSource) ListTodos(ctx context.Context) ([]TodoItem, error) {
+	var out struct {
+		Todos []TodoItem `json:"todos"`
+	}
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, "/v1/todos", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Todos, nil
+}
+
+// AddTodo appends a todo to a Space's todos.md (POST /v1/todos).
+func (d *HTTPDataSource) AddTodo(ctx context.Context, space, text string) (string, error) {
+	sp := firstNonEmpty(space, "personal")
+	body := map[string]any{"space": sp, "text": strings.TrimSpace(text)}
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/v1/todos", body, nil); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Added todo to %s: %s", sp, truncateEllipsis(text, 44)), nil
+}
+
+// CompleteTodo ticks a todo (POST /v1/todos/done).
+func (d *HTTPDataSource) CompleteTodo(ctx context.Context, space, id string) (string, error) {
+	var res struct {
+		Todo TodoItem `json:"todo"`
+	}
+	body := map[string]any{"space": space, "id": id}
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/v1/todos/done", body, &res); err != nil {
+		return "", err
+	}
+	return "Done: " + truncateEllipsis(res.Todo.Text, 50), nil
 }
 
 // Recall executes a live Brain search over POST /v1/recall.

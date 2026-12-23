@@ -24,6 +24,8 @@ func (m Model) submitPrompt() (tea.Model, tea.Cmd) {
 		return m.triggerRemember(raw)
 	case inputTestRule:
 		return m.triggerTestRule(raw)
+	case inputTodo:
+		return m.triggerAddTodo(raw)
 	default:
 		return m.executeSearchInput(raw)
 	}
@@ -307,7 +309,7 @@ func (m Model) activeRulesScopeLabel() (spaceArg, display string) {
 func (m Model) activeListLen() int {
 	switch m.activeTab {
 	case TabHome:
-		return len(m.events)
+		return len(m.homeRows())
 	case TabBrain:
 		return len(m.snap.Spaces)
 	case TabRules:

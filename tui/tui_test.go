@@ -21,6 +21,7 @@ type mockDataSource struct {
 	spaceTrees        map[string]SpaceTree
 	spaceFiles        map[string]string
 	vaultReveals      int
+	todos             []TodoItem
 	rememberedText    string
 	rememberedSpace   string
 	undoCalled        string
@@ -70,6 +71,30 @@ func (m *mockDataSource) DiffSpace(_ context.Context, _, _, to string) ([]SpaceD
 		{Status: "modified", Path: "auth/oauth.md", DiffText: "--- a/auth/oauth.md\n+++ b/auth/oauth.md\n-old retry loop\n+Mutex around token refresh (" + to + ")\n"},
 		{Status: "modified", Path: "auth/oauth.md#intro", DiffText: "+section duplicate"},
 	}, nil
+}
+
+func (m *mockDataSource) ListTodos(_ context.Context) ([]TodoItem, error) {
+	out := []TodoItem{}
+	for _, t := range m.todos {
+		if !t.Done {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (m *mockDataSource) AddTodo(_ context.Context, space, text string) (string, error) {
+	m.todos = append(m.todos, TodoItem{ID: fmt.Sprintf("t%d", len(m.todos)+1), Space: space, Text: text, Source: "you", Origin: "todos"})
+	return "Added todo to " + space, nil
+}
+
+func (m *mockDataSource) CompleteTodo(_ context.Context, space, id string) (string, error) {
+	for i := range m.todos {
+		if m.todos[i].ID == id && m.todos[i].Space == space {
+			m.todos[i].Done = true
+		}
+	}
+	return "Done", nil
 }
 
 func (m *mockDataSource) Remember(_ context.Context, space, text string) (string, error) {
@@ -1382,5 +1407,100 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 	m = next.(Model)
 	if m.lastRuleTest != nil {
 		t.Fatal("expected Esc to dismiss Live Rule Tester result card")
+	}
+}
+
+func TestHomeDashboardAlertsTodosAndPersistedDismissals(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	dataDir := t.TempDir()
+	snap := sampleSnapshot()
+	snap.Doctor = DoctorSnapshot{Available: true, Verdict: "red", Checks: []DoctorCheckItem{{Name: "shard_integrity", Status: "red", Detail: "broken at seq 11"}}}
+	snap.VaultAudit = []VaultAuditItem{{ID: 7, TimeUnix: time.Now().Unix(), Event: "door_sealed", Space: "dev"}}
+	ds := &mockDataSource{snap: snap, todos: []TodoItem{
+		{ID: "a1", Space: "dev", Text: "migrate @PROD_DB", Source: "agent", Origin: "handoff"},
+		{ID: "y1", Space: "dev", Text: "renew domain", Source: "you", Origin: "todos"},
+	}}
+	cfg := Config{Version: "1.3.0", SkipIntro: true, DataDir: dataDir}
+	m := NewModel(context.Background(), cfg, ds)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 130, Height: 36})
+	m = next.(Model)
+	next, cmd := m.Update(snapshotMsg{snap: snap})
+	m = next.(Model)
+	for i := 0; cmd != nil && i < 4; i++ {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				if c != nil {
+					if tm, ok := c().(todosMsg); ok {
+						next, _ = m.Update(tm)
+						m = next.(Model)
+					}
+				}
+			}
+			break
+		}
+		next, cmd = m.Update(msg)
+		m = next.(Model)
+	}
+
+	view := SanitizeText(m.View().Content)
+	for _, want := range []string{"ALERTS (4)", "Approval needed", "Rules blocked 1 action", "Health broken — shard_integrity", "Secret caught", "TODOS (2)", "migrate @PROD_DB", "renew domain", "TODAY", "PROTECTION", "! 4 alerts"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("Home dashboard missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Quick Keys") {
+		t.Fatalf("Quick Keys must move to ? help:\n%s", view)
+	}
+
+	// x on the health alert (row 3) dismisses it and persists to disk.
+	for range 2 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = next.(Model)
+	}
+	if row, _ := m.selectedHomeRow(); row.Alert == nil || row.Alert.Kind != "health" {
+		t.Fatalf("expected health alert selected, got %+v", row)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(Model)
+	if strings.Contains(SanitizeText(m.View().Content), "Health broken") {
+		t.Fatal("expected dismissed health alert to disappear")
+	}
+	reloaded := NewModel(context.Background(), cfg, ds)
+	next, _ = reloaded.Update(snapshotMsg{snap: snap})
+	reloaded = next.(Model)
+	for _, a := range reloaded.visibleAlerts() {
+		if a.Kind == "health" {
+			t.Fatal("dismissed alert must stay dismissed after restart")
+		}
+	}
+
+	// x on an agent todo completes it via the API (never editing the handoff).
+	rows := m.homeRows()
+	for i, r := range rows {
+		if r.Todo != nil && r.Todo.ID == "a1" {
+			m.cursors[TabHome] = i
+		}
+	}
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(Model)
+	_ = cmd()
+	if !ds.todos[0].Done {
+		t.Fatal("expected x on a todo to complete it")
+	}
+
+	// + adds a todo; @space prefix overrides the target Space.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '+', Text: "+"})
+	m = next.(Model)
+	if m.inputMode != inputTodo || !strings.Contains(SanitizeText(m.View().Content), "☐ [dev]") {
+		t.Fatalf("expected todo prompt targeting dev:\n%s", SanitizeText(m.View().Content))
+	}
+	m = typeString(m, "@personal call bank")
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	_ = cmd()
+	last := ds.todos[len(ds.todos)-1]
+	if last.Space != "personal" || last.Text != "call bank" {
+		t.Fatalf("expected @personal todo, got %+v", last)
 	}
 }

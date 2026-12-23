@@ -25,6 +25,7 @@ const (
 	inputCommand
 	inputRemember
 	inputTestRule
+	inputTodo
 )
 
 type paneFocusKind uint8
@@ -124,6 +125,14 @@ type Model struct {
 	diffLoading      string
 	pendingFocusPath string // file to select once the Space tree loads (after opening a search hit)
 
+	// Home dashboard: shared todos + persisted alert dismissals (key -> fingerprint).
+	todos          []TodoItem
+	todosLoaded    bool
+	todosLoading   bool
+	todosFetchedAt time.Time
+	todosErr       string
+	dismissed      map[string]string
+
 	// On-demand input bar (`/` search, `:` commands, `n` remember, `t` test rule).
 	inputMode     inputMode
 	prompt        string
@@ -178,6 +187,7 @@ func NewModel(ctx context.Context, cfg Config, ds DataSource) Model {
 		historyIdx: -1,
 	}
 	m.resetBrainCaches()
+	m.dismissed = loadDismissed(m.dismissedPath())
 	return m
 }
 
@@ -317,6 +327,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleSpaceFile(msg)
 	case spaceDiffMsg:
 		return m.handleSpaceDiff(msg)
+	case todosMsg:
+		return m.handleTodos(msg)
 	case ruleTestDoneMsg:
 		return m.handleRuleTestDone(msg)
 	case actionDoneMsg:
@@ -377,7 +389,12 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 		m.autoBooting = true
 		return m, m.runActionCmd("Auto-boot", m.ds.StartEngines, true)
 	}
-	return m, m.maybeFetchBrain()
+	return m, m.maybeFetchForTab()
+}
+
+// maybeFetchForTab lazily loads data the visible tab needs (Space trees in Brain, todos on Home).
+func (m *Model) maybeFetchForTab() tea.Cmd {
+	return tea.Batch(m.maybeFetchBrain(), m.maybeFetchTodos())
 }
 
 func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
@@ -455,7 +472,8 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	if res.Refresh {
 		m.refreshing = true
 		m.resetBrainCaches()
-		cmds = append(cmds, m.fetchSnapshotCmd(), m.maybeFetchBrain())
+		m.todosLoaded = false
+		cmds = append(cmds, m.fetchSnapshotCmd(), m.maybeFetchForTab())
 	}
 	return m, tea.Batch(cmds...)
 }
@@ -573,6 +591,11 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 			return next, cmd
 		}
 	}
+	if m.activeTab == TabHome {
+		if next, cmd, handled := m.handleHomeKey(keyStr); handled {
+			return next, cmd
+		}
+	}
 	switch keyStr {
 	case "q", "ctrl+c", "ctrl+d":
 		return m, tea.Quit
@@ -595,16 +618,19 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "1", "2", "3", "4", "5":
 		m.switchTab(TabID(keyStr[0] - '1'))
-		return m, m.maybeFetchBrain()
+		return m, m.maybeFetchForTab()
 	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
 		m.switchTab(TabID(keyStr[len(keyStr)-1] - '1'))
-		return m, m.maybeFetchBrain()
+		return m, m.maybeFetchForTab()
 	case "tab", "]", "ctrl+right":
 		m.switchTab(TabID((int(m.activeTab) + 1) % len(dashboardTabs)))
-		return m, m.maybeFetchBrain()
+		return m, m.maybeFetchForTab()
 	case "[", "ctrl+left":
 		m.switchTab(TabID((int(m.activeTab) + len(dashboardTabs) - 1) % len(dashboardTabs)))
-		return m, m.maybeFetchBrain()
+		return m, m.maybeFetchForTab()
+	case "+":
+		m.openInput(inputTodo)
+		return m, nil
 	case "left", "h":
 		if m.hasSidebar() {
 			m.paneFocus = focusSidebar
@@ -664,8 +690,9 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 	case "r", "ctrl+r":
 		m.refreshing = true
 		m.resetBrainCaches()
+		m.todosLoaded = false
 		m.setToast("Refreshing…", false)
-		return m, tea.Batch(m.fetchSnapshotCmd(), m.maybeFetchBrain())
+		return m, tea.Batch(m.fetchSnapshotCmd(), m.maybeFetchForTab())
 	case "i":
 		m.altScreen = !m.altScreen
 		if m.altScreen {

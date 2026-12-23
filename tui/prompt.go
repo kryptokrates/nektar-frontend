@@ -102,6 +102,11 @@ func (m Model) renderInputOverlayLine(width int) string {
 		prefix = m.styles.badgeWarn.Render("? [" + truncateEllipsis(scopeLabel, 20) + "] ")
 		placeholder = "Test command or query (e.g. git push --force, rm -rf /tmp)…"
 		hint = "Enter test live · Esc cancel"
+	case inputTodo:
+		space, _ := parseTodoInput(m.prompt, m.todoTargetSpace())
+		prefix = m.styles.badgeOK.Render("☐ [" + truncateEllipsis(space, 24) + "] ")
+		placeholder = "New todo… (start with @space to put it elsewhere)"
+		hint = "Enter add · Esc cancel"
 	default:
 		prefix = m.styles.promptGlyph.Render("/ ")
 		placeholder = "Search Brain or paste nektarr1… to verify"
@@ -190,6 +195,9 @@ func (m Model) renderStatusLine(width int) string {
 	if len(m.snap.UndoQueue) > 0 {
 		leftParts = append(leftParts, m.styles.badgeWarn.Render("Undo "+formatCountdown(m.snap.UndoQueue[0].RemainingSec)))
 	}
+	if n := len(m.visibleAlerts()); n > 0 {
+		leftParts = append(leftParts, m.styles.badgeBad.Render("! "+plural(n, "alert")))
+	}
 
 	left := strings.Join(leftParts, m.styles.subtle.Render(" · "))
 	right := m.styles.subtle.Render(m.contextualFooterHints())
@@ -234,7 +242,7 @@ func (m Model) contextualFooterHints() string {
 		if !m.snap.BrainEngine.Online && !m.snap.RulesEngine.Online {
 			return "s start · Tab/1-5 tabs · ? help · q quit"
 		}
-		return "Tab/1-5 tabs · / search · t test rule · : cmd · q quit"
+		return "Tab/1-5 tabs · ↑↓ select · Enter open · x done/dismiss · + todo · q quit"
 	}
 }
 
@@ -249,9 +257,11 @@ func (m Model) activeMode() RuleMode {
 func (m Model) selectedCopyPayload() (label, payload string) {
 	switch m.activeTab {
 	case TabHome:
-		if len(m.events) > 0 {
-			ev := m.events[clampInt(m.cursors[TabHome], 0, len(m.events)-1)]
-			return "event", ev.Topic + ": " + ev.Summary
+		if row, ok := m.selectedHomeRow(); ok {
+			if row.Todo != nil {
+				return "todo", row.Todo.Text
+			}
+			return "alert", row.Alert.Title + " — " + row.Alert.Detail
 		}
 	case TabBrain:
 		return m.selectedBrainCopy()

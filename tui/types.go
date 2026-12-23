@@ -129,6 +129,7 @@ type Snapshot struct {
 	Traces         []TraceItem
 	Commits        []CommitItem
 	AccessLog      []AccessLogItem
+	VaultAudit     []VaultAuditItem
 	Agents         []AgentItem
 	ArmedRules     []string
 	Doctor         DoctorSnapshot
@@ -289,6 +290,25 @@ type SpaceDiffEntry struct {
 	Status   string `json:"status"`
 	Path     string `json:"path"`
 	DiffText string `json:"diffText"`
+}
+
+// TodoItem is one open todo from a Space's todos.md (yours) or an agent ::PROGRESS `next:` item.
+type TodoItem struct {
+	ID     string `json:"id"`
+	Space  string `json:"space"`
+	Text   string `json:"text"`
+	Source string `json:"source"` // you | agent
+	Origin string `json:"origin"` // todos | handoff
+	Done   bool   `json:"done"`
+}
+
+// VaultAuditItem is one secret-free Locked Vault audit event (GET /v1/vault/audit).
+type VaultAuditItem struct {
+	ID       int64  `json:"id"`
+	TimeUnix int64  `json:"ts"`
+	Event    string `json:"event"`
+	Space    string `json:"space"`
+	Target   string `json:"target"`
 }
 
 // RuleItem represents one compiled rule translated into effortless everyday language
@@ -511,6 +531,9 @@ type DataSource interface {
 	ListSpaceTree(ctx context.Context, space string) (SpaceTree, error)
 	ReadSpaceFile(ctx context.Context, space string, file SpaceFile, reveal bool) (string, error)
 	DiffSpace(ctx context.Context, space, fromCommit, toCommit string) ([]SpaceDiffEntry, error)
+	ListTodos(ctx context.Context) ([]TodoItem, error)
+	AddTodo(ctx context.Context, space, text string) (string, error)
+	CompleteTodo(ctx context.Context, space, id string) (string, error)
 	Remember(ctx context.Context, space, text string) (string, error)
 	Undo(ctx context.Context, captureID string) (string, error)
 	SyncNow(ctx context.Context) (string, error)
