@@ -187,6 +187,54 @@ func (d *HTTPDataSource) CompleteTodo(ctx context.Context, space, id string) (st
 	return "Done: " + truncateEllipsis(res.Todo.Text, 50), nil
 }
 
+// SellSpace syncs ONLY Public-zone (level 0) notes from Brain to the Space's Law Book on :18420
+// and publishes a pay-per-answer BRC-105 offer strictly capped at maxPublicTier=0.
+func (d *HTTPDataSource) SellSpace(ctx context.Context, space string, priceSats uint64) (string, error) {
+	sp := strings.TrimSpace(space)
+	if sp == "" || priceSats == 0 {
+		return "", errors.New("space and positive price in sats are required")
+	}
+	var synced struct {
+		Shard       string `json:"shard"`
+		PublicCount int    `json:"publicCount"`
+		Synced      int    `json:"synced"`
+	}
+	syncPath := "/v1/spaces/" + url.PathEscape(sp) + "/sync-public"
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, syncPath, map[string]any{}, &synced); err != nil {
+		return "", err
+	}
+	if synced.PublicCount == 0 {
+		return "", errors.New("nothing to sell yet — only Public notes can be sold; mark notes Public first")
+	}
+	shard := firstNonEmpty(synced.Shard, sanitizeSellShard(sp))
+	pubBody := map[string]any{
+		"shard":            shard,
+		"offerId":          shard,
+		"title":            sp,
+		"summary":          fmt.Sprintf("Verified answers from %d Public note(s) in %s", synced.PublicCount, sp),
+		"maxPublicTier":    0,
+		"verdictPriceSats": priceSats,
+		"tunnel":           true,
+	}
+	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, "/v1/offers/publish", pubBody, nil); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Selling %s (%d Public notes) for %d sats/answer", sp, synced.PublicCount, priceSats), nil
+}
+
+// StopSellingSpace revokes a published paid offer for a Space (DELETE /v1/offers/revoke).
+func (d *HTTPDataSource) StopSellingSpace(ctx context.Context, offer SellingSpaceItem) (string, error) {
+	body := map[string]any{
+		"hubUrl":  offer.HubURL,
+		"offerId": offer.OfferID,
+		"shard":   offer.Space,
+	}
+	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodDelete, "/v1/offers/revoke", body, nil); err != nil {
+		return "", err
+	}
+	return "Stopped selling " + firstNonEmpty(offer.Space, offer.OfferID), nil
+}
+
 // Recall executes a live Brain search over POST /v1/recall.
 func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error) {
 	if limit <= 0 {

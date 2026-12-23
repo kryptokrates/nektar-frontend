@@ -12,6 +12,9 @@ func (m Model) submitPrompt() (tea.Model, tea.Cmd) {
 	mode := m.inputMode
 	raw := strings.TrimSpace(m.prompt)
 	m.closeInput()
+	if mode == inputSellPrice {
+		return m.submitSellPrice(raw)
+	}
 	if raw == "" {
 		return m, nil
 	}

@@ -125,6 +125,9 @@ func (m Model) renderWalletTab(width, height int) string {
 		}
 	}
 	right := m.styles.subtle.Render("f fund address · ←→ pane · read-only")
+	if m.walletSec == 1 && len(w.Selling) > 0 {
+		right = m.styles.subtle.Render("$ stop selling · f fund address · ←→ pane · read-only")
+	}
 	if lipgloss.Width(top)+lipgloss.Width(right)+2 <= innerW {
 		top += strings.Repeat(" ", max(innerW-lipgloss.Width(top)-lipgloss.Width(right), 2)) + right
 	}

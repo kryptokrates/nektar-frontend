@@ -26,6 +26,7 @@ const (
 	inputRemember
 	inputTestRule
 	inputTodo
+	inputSellPrice
 )
 
 type paneFocusKind uint8
@@ -94,11 +95,15 @@ type Model struct {
 	autoBooting       bool
 	lastErr           string
 
-	activeTab   TabID
-	paneFocus   paneFocusKind
-	showHelp    bool
-	expanded    bool
-	confirmKill bool
+	activeTab         TabID
+	paneFocus         paneFocusKind
+	showHelp          bool
+	expanded          bool
+	confirmKill       bool
+	sellPriceSpace    string
+	sellPricePubCount int
+	confirmSell       *pendingSell
+	confirmSellStop   *SellingSpaceItem
 
 	// Per-tab Finder sidebar selection indices.
 	rulesSec      int // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
@@ -515,6 +520,9 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.confirmKill {
 		return m.handleKillConfirmKey(keyStr)
 	}
+	if m.confirmSell != nil || m.confirmSellStop != nil {
+		return m.handleSellConfirmKey(keyStr)
+	}
 	if m.inputMode != inputNone {
 		return m.handleInputOverlayKey(msg)
 	}
@@ -728,6 +736,8 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 			m.showFundAddr = !m.showFundAddr
 		}
 		return m, nil
+	case "$":
+		return m.handleSellKey()
 	case "a":
 		if len(m.snap.Escalations) > 0 {
 			return m.triggerEscalationDecision(true)

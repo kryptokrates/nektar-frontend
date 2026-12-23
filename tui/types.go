@@ -596,6 +596,8 @@ type DataSource interface {
 	ListTodos(ctx context.Context) ([]TodoItem, error)
 	AddTodo(ctx context.Context, space, text string) (string, error)
 	CompleteTodo(ctx context.Context, space, id string) (string, error)
+	SellSpace(ctx context.Context, space string, priceSats uint64) (string, error)
+	StopSellingSpace(ctx context.Context, offer SellingSpaceItem) (string, error)
 	Remember(ctx context.Context, space, text string) (string, error)
 	Undo(ctx context.Context, captureID string) (string, error)
 	SyncNow(ctx context.Context) (string, error)

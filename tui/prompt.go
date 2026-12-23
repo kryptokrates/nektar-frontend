@@ -67,6 +67,11 @@ func (m Model) renderInlineConfirmation(width int) string {
 			m.styles.gutterAccent.Width(max(width-4, 40)).Render(strings.Join(lines, "\n")),
 		)
 	}
+	if sell := m.renderSellConfirmation(); sell != "" {
+		return lipgloss.NewStyle().Padding(0, 1).Render(
+			m.styles.gutterAccent.Width(max(width-4, 40)).Render(sell),
+		)
+	}
 
 	if len(m.snap.Escalations) == 0 {
 		return ""
@@ -107,6 +112,10 @@ func (m Model) renderInputOverlayLine(width int) string {
 		prefix = m.styles.badgeOK.Render("☐ [" + truncateEllipsis(space, 24) + "] ")
 		placeholder = "New todo… (start with @space to put it elsewhere)"
 		hint = "Enter add · Esc cancel"
+	case inputSellPrice:
+		prefix = m.styles.badgeOK.Render("$ [" + truncateEllipsis(m.sellPriceSpace, 24) + "] ")
+		placeholder = fmt.Sprintf("Price per answer in sats (default %d, %s)…", defaultSellPriceSats, plural(m.sellPricePubCount, "Public note"))
+		hint = "Enter continue · Esc cancel"
 	default:
 		prefix = m.styles.promptGlyph.Render("/ ")
 		placeholder = "Search Brain or paste nektarr1… to verify"
@@ -216,13 +225,13 @@ func (m Model) contextualFooterHints() string {
 	case TabBrain:
 		switch {
 		case m.paneFocus == focusSidebar:
-			return "Tab next tab · ↑↓ space · → files · n note · q quit"
+			return "Tab next tab · ↑↓ space · → files · n note · $ sell · q quit"
 		case m.searchActive():
 			return "↑↓ result · Enter open · Esc clear · q quit"
 		case m.brainHistory:
 			return "↑↓ change · h files · y copy · Esc back · q quit"
 		}
-		return "← spaces · → open · Enter reveal · h history · n note · q quit"
+		return "← spaces · → open · Enter reveal · h history · n note · $ sell · q quit"
 	case TabRules:
 		if m.paneFocus == focusSidebar {
 			return "Tab next tab · ↑↓ scope · → list · t test · q quit"
@@ -234,6 +243,9 @@ func (m Model) contextualFooterHints() string {
 	case TabReceipts:
 		return "Tab next tab · ←→ pane · p export HTML · / verify · y copy · q quit"
 	case TabWallet:
+		if m.walletSec == 1 && len(m.snap.Wallet.Selling) > 0 {
+			return "Tab next tab · ←→ pane · $ stop · f fund address · q quit"
+		}
 		return "Tab next tab · ←→ pane · f fund address · y copy · read-only · q quit"
 	case TabAgents:
 		if m.agentsSec == 0 {

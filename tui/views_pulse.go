@@ -109,6 +109,7 @@ func (m Model) renderHelpOverlay() string {
 		m.styles.keyHint.Render("  t                 ") + m.styles.value.Render("Live Rule Tester — dry-run a command or query against Rules"),
 		m.styles.keyHint.Render("  /                 ") + m.styles.value.Render("Search Brain or paste nektarr1… to verify offline"),
 		m.styles.keyHint.Render("  n                 ") + m.styles.value.Render("Save a private note into the selected Space"),
+		m.styles.keyHint.Render("  $                 ") + m.styles.value.Render("Sell a Space's Public notes (or stop selling)"),
 		m.styles.keyHint.Render("  + / x (Home)      ") + m.styles.value.Render("Add a todo (@space to target) · Tick a todo / dismiss an alert"),
 		m.styles.keyHint.Render("  :                 ") + m.styles.value.Render("Command palette (:test, :sync, :doctor, :backup, :protect, :kill…)"),
 		m.styles.keyHint.Render("  Shift+Tab         ") + m.styles.value.Render("Cycle Rule mode (Guardrail ↔ Strict ↔ Freeze ↔ Offline)"),

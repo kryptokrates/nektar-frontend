@@ -46,7 +46,7 @@ func (m Model) renderBrainTopBar(width int) string {
 	default:
 		left += m.styles.muted.Render(fmt.Sprintf("  %d spaces", len(m.snap.Spaces)))
 	}
-	right := m.styles.subtle.Render("← spaces · h history · n note")
+	right := m.styles.subtle.Render("← spaces · h history · n note · $ sell")
 	if m.brainHistory {
 		right = m.styles.subtle.Render("h files · Esc back")
 	}

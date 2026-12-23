@@ -42,6 +42,9 @@ type mockDataSource struct {
 	testedSpace       string
 	testedInput       string
 	testResult        RuleTestResult
+	soldSpace         string
+	soldPrice         uint64
+	stoppedOffer      string
 }
 
 func (m *mockDataSource) FetchSnapshot(_ context.Context) (Snapshot, error) {
@@ -196,6 +199,17 @@ func (m *mockDataSource) SubscribeEvents(_ context.Context) (<-chan ActivityEven
 	ch := make(chan ActivityEvent)
 	close(ch)
 	return ch, nil
+}
+
+func (m *mockDataSource) SellSpace(_ context.Context, space string, priceSats uint64) (string, error) {
+	m.soldSpace = space
+	m.soldPrice = priceSats
+	return fmt.Sprintf("Selling %s for %d sats/answer", space, priceSats), nil
+}
+
+func (m *mockDataSource) StopSellingSpace(_ context.Context, offer SellingSpaceItem) (string, error) {
+	m.stoppedOffer = firstNonEmpty(offer.OfferID, offer.Space)
+	return "Stopped selling " + firstNonEmpty(offer.Space, offer.OfferID), nil
 }
 
 func sampleSnapshot() Snapshot {
