@@ -90,7 +90,7 @@ type Model struct {
 	// Per-tab Finder sidebar selection indices.
 	brainSec      int // 0=Sessions, 1=Spaces, 2=Search
 	rulesSec      int // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
-	proofsSec     int // 0=Receipts, 1=Proof Cards, 2=Traces, 3=Commits, 4=Access Log
+	receiptsSec   int // 0=Verdicts, 1=Activity Log
 	agentsSec     int // 0=AI Agents, 1=Health, 2=Sync & Backups, 3=Hubs
 	showRawMangle bool
 	cursors       map[TabID]int
@@ -445,7 +445,7 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	if res.Title == "Auto-boot" {
 		m.autoBooting = false
 	}
-	needsClear := m.altScreen && (res.Title == "Proof" || res.Title == "Handoff" || res.Title == "Setup" || res.Title == "Up")
+	needsClear := m.altScreen && (res.Title == "Receipt" || res.Title == "Proof" || res.Title == "Handoff" || res.Title == "Setup" || res.Title == "Up")
 	var cmds []tea.Cmd
 	if needsClear {
 		cmds = append(cmds, tea.ClearScreen)
@@ -695,7 +695,7 @@ func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "p":
-		if m.activeTab == TabProofs || m.activeTab == TabHome {
+		if m.activeTab == TabReceipts || m.activeTab == TabHome {
 			return m.triggerOpenProof()
 		}
 		return m, nil

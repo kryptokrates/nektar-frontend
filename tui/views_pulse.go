@@ -24,8 +24,8 @@ func (m Model) renderDashboard() string {
 		body = m.renderBrainTab(w, contentHeight)
 	case TabRules:
 		body = m.renderRulesTab(w, contentHeight)
-	case TabProofs:
-		body = m.renderProofsTab(w, contentHeight)
+	case TabReceipts:
+		body = m.renderReceiptsTab(w, contentHeight)
 	case TabAgents:
 		body = m.renderAgentsTab(w, contentHeight)
 	default:
@@ -97,7 +97,7 @@ func (m Model) renderHelpOverlay() string {
 	lines := []string{
 		m.styles.brandTitle.Render("nektar — Cockpit Shortcuts"),
 		"",
-		m.styles.keyHint.Render("  1–5 / Tab / [ ]   ") + m.styles.value.Render("Switch top tabs (Home · Brain · Rules · Proofs · Agents)"),
+		m.styles.keyHint.Render("  1–5 / Tab / [ ]   ") + m.styles.value.Render("Switch top tabs (Home · Brain · Rules · Receipts · Agents)"),
 		m.styles.keyHint.Render("  ← → / h l         ") + m.styles.value.Render("Move focus between Scope Sidebar and Main List"),
 		m.styles.keyHint.Render("  ↑ ↓ / j k         ") + m.styles.value.Render("Select scope or list item (live preview on right)"),
 		m.styles.keyHint.Render("  Enter             ") + m.styles.value.Render("Focus list · Arm selected pack · Connect selected agent"),
@@ -106,7 +106,7 @@ func (m Model) renderHelpOverlay() string {
 		m.styles.keyHint.Render("  n                 ") + m.styles.value.Render("Save a private note into encrypted local Brain"),
 		m.styles.keyHint.Render("  :                 ") + m.styles.value.Render("Command palette (:test, :sync, :doctor, :backup, :protect, :kill…)"),
 		m.styles.keyHint.Render("  Shift+Tab         ") + m.styles.value.Render("Cycle Rule mode (Guardrail ↔ Strict ↔ Freeze ↔ Offline)"),
-		m.styles.keyHint.Render("  m / p / d / y     ") + m.styles.value.Render("Raw Mangle (Rules) · Proof Card · Health check · Copy full item"),
+		m.styles.keyHint.Render("  m / p / d / y     ") + m.styles.value.Render("Raw Mangle (Rules) · Export HTML receipt · Health check · Copy full item"),
 		m.styles.keyHint.Render("  u / Esc Esc       ") + m.styles.value.Render("Instant Undo inside 5-minute grace window"),
 		m.styles.keyHint.Render("  a / x             ") + m.styles.value.Render("Allow once / Deny pending approval inline"),
 		m.styles.keyHint.Render("  s / r / i / q     ") + m.styles.value.Render("Start engines · Refresh · Toggle Fullscreen/Inline · Quit"),
@@ -212,7 +212,7 @@ func (m Model) renderHomeSummaryLines(width int) []string {
 	if latest := resolveLatestSummary(m.snap); latest != "" {
 		lines = append(lines,
 			m.styles.label.Render("Latest  ")+m.styles.value.Render(truncateEllipsis(latest, max(width-24, 16)))+
-				m.styles.subtle.Render("  (p proof)"),
+				m.styles.subtle.Render("  (p export receipt)"),
 		)
 	}
 	return lines

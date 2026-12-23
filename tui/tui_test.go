@@ -319,7 +319,7 @@ func typeString(m Model, s string) Model {
 
 func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	wantLabels := []string{"Home", "Brain", "Rules", "Proofs", "Agents"}
+	wantLabels := []string{"Home", "Brain", "Rules", "Receipts", "Agents"}
 	if len(dashboardTabs) != len(wantLabels) {
 		t.Fatalf("expected %d one-word views, got %d", len(wantLabels), len(dashboardTabs))
 	}
@@ -329,7 +329,7 @@ func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		}
 	}
 	// Legacy tab names still map gracefully via ParseTabName.
-	if ParseTabName("pulse") != TabHome || ParseTabName("receipts") != TabProofs || ParseTabName("history") != TabProofs || ParseTabName("settings") != TabAgents {
+	if ParseTabName("pulse") != TabHome || ParseTabName("proofs") != TabReceipts || ParseTabName("history") != TabReceipts || ParseTabName("settings") != TabAgents {
 		t.Fatal("ParseTabName broke legacy tab aliases")
 	}
 
@@ -376,7 +376,7 @@ func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 		}
 	}
 
-	// Unified Finder ← / ↓ / → navigation walks Proofs sections (Receipts -> Proof Cards -> Traces -> Commits -> Access Log).
+	// Unified Finder ← / ↓ / → navigation walks the 2 clean Receipts sections (Verdicts -> Activity Log) — zero Proof Cards clutter.
 	updated, _ := m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	m = updated.(Model)
 	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
@@ -384,13 +384,23 @@ func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
 	if m.paneFocus != focusSidebar {
 		t.Fatal("expected Left arrow to focus Finder sidebar")
 	}
-	for sec := 0; sec < 5; sec++ {
-		if m.proofsSec != sec {
-			t.Fatalf("expected proofsSec=%d, got %d", sec, m.proofsSec)
+	if m.receiptsSec != 0 {
+		t.Fatalf("expected receiptsSec=0 (Verdicts), got %d", m.receiptsSec)
+	}
+	verdictsView := SanitizeText(m.View().Content)
+	if strings.Contains(verdictsView, "Proof Cards") {
+		t.Fatalf("Receipts tab must not show a separate Proof Cards sidebar section:\n%s", verdictsView)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = updated.(Model)
+	if m.receiptsSec != 1 {
+		t.Fatalf("expected receiptsSec=1 (Activity Log), got %d", m.receiptsSec)
+	}
+	activityView := SanitizeText(m.View().Content)
+	for _, want := range []string{"Activity Log", "[TOOL]", "[BRAIN]", "[SAVE]"} {
+		if !strings.Contains(activityView, want) {
+			t.Errorf("Unified Activity Log missing %q:\n%s", want, activityView)
 		}
-		_ = m.View().Content
-		updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		m = updated.(Model)
 	}
 	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	m = updated.(Model)
@@ -468,8 +478,8 @@ func TestOnDemandSearchRememberAutoVerifyAndCommandPalette(t *testing.T) {
 		t.Fatal("expected auto-verify command")
 	}
 	_ = cmd()
-	if ds.verifiedToken != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" || m.activeTab != TabProofs {
-		t.Fatalf("expected Proofs auto-verify, tok=%q tab=%d", ds.verifiedToken, m.activeTab)
+	if ds.verifiedToken != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" || m.activeTab != TabReceipts {
+		t.Fatalf("expected Receipts auto-verify, tok=%q tab=%d", ds.verifiedToken, m.activeTab)
 	}
 
 	// 4. Pressing `:` opens fuzzy command palette (`syn` -> `sync`), Tab completes, Enter executes.

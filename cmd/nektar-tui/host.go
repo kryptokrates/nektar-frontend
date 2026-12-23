@@ -88,7 +88,7 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 			if err := runNektarCLI(ctx, "proof"); err != nil {
 				return "", err
 			}
-			return "Opened latest offline .proof.html Proof Card", nil
+			return "Exported & opened latest shareable HTML receipt", nil
 		},
 		CopyHandoff: func(ctx context.Context) (string, error) {
 			if err := runNektarCLI(ctx, "handoff", "-copy"); err != nil {

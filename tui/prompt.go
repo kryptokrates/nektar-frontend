@@ -215,8 +215,8 @@ func (m Model) contextualFooterHints() string {
 			return "Tab next tab · Enter arm · ← scopes · t test · q quit"
 		}
 		return "Tab next tab · ← scopes · t test · m raw · q quit"
-	case TabProofs:
-		return "Tab next tab · ←→ pane · p proof · / verify · q quit"
+	case TabReceipts:
+		return "Tab next tab · ←→ pane · p export HTML · / verify · y copy · q quit"
 	case TabAgents:
 		if m.agentsSec == 0 {
 			return "Tab next tab · ←→ pane · Enter connect · d health · q quit"
@@ -249,8 +249,8 @@ func (m Model) selectedCopyPayload() (label, payload string) {
 		return m.selectedBrainCopy()
 	case TabRules:
 		return m.selectedRulesCopy()
-	case TabProofs:
-		return m.selectedProofsCopy()
+	case TabReceipts:
+		return m.selectedReceiptsCopy()
 	case TabAgents:
 		return m.selectedAgentsCopy()
 	}
@@ -302,33 +302,18 @@ func (m Model) selectedRulesCopy() (string, string) {
 	return "", ""
 }
 
-func (m Model) selectedProofsCopy() (string, string) {
-	switch m.proofsSec {
-	case 1:
-		verified := m.verifiedSessions()
-		if len(verified) > 0 {
-			s := verified[clampInt(m.cursors[TabProofs], 0, len(verified)-1)]
-			return "session", firstNonEmpty(s.PromptGoal, s.OutcomeSummary, s.SessionID)
+func (m Model) selectedReceiptsCopy() (string, string) {
+	if m.receiptsSec == 1 {
+		entries := m.buildUnifiedActivityLog()
+		if len(entries) > 0 {
+			e := entries[clampInt(m.cursors[TabReceipts], 0, len(entries)-1)]
+			return e.CopyLabel, e.CopyValue
 		}
-	case 2:
-		if len(m.snap.Traces) > 0 {
-			tr := m.snap.Traces[clampInt(m.cursors[TabProofs], 0, len(m.snap.Traces)-1)]
-			return "trace digest", firstNonEmpty(tr.OutputDigest, tr.ID)
-		}
-	case 3:
-		if len(m.snap.Commits) > 0 {
-			return "commit hash", m.snap.Commits[clampInt(m.cursors[TabProofs], 0, len(m.snap.Commits)-1)].CommitHash
-		}
-	case 4:
-		if len(m.snap.AccessLog) > 0 {
-			a := m.snap.AccessLog[clampInt(m.cursors[TabProofs], 0, len(m.snap.AccessLog)-1)]
-			return "access receipt", firstNonEmpty(a.Receipt, a.Client+" "+a.Op+" "+a.Space)
-		}
-	default:
-		if len(m.snap.Receipts) > 0 {
-			r := m.snap.Receipts[clampInt(m.cursors[TabProofs], 0, len(m.snap.Receipts)-1)]
-			return "receipt", firstNonEmpty(r.Token, r.PostStateRoot, r.ID)
-		}
+		return "", ""
+	}
+	if len(m.snap.Receipts) > 0 {
+		r := m.snap.Receipts[clampInt(m.cursors[TabReceipts], 0, len(m.snap.Receipts)-1)]
+		return "receipt", firstNonEmpty(r.Token, r.PostStateRoot, r.ID)
 	}
 	return "", ""
 }

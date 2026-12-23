@@ -13,7 +13,7 @@ const (
 	TabHome TabID = iota
 	TabBrain
 	TabRules
-	TabProofs
+	TabReceipts
 	TabAgents
 )
 
@@ -27,7 +27,7 @@ var dashboardTabs = []tabMeta{
 	{ID: TabHome, Key: "1", Label: "Home"},
 	{ID: TabBrain, Key: "2", Label: "Brain"},
 	{ID: TabRules, Key: "3", Label: "Rules"},
-	{ID: TabProofs, Key: "4", Label: "Proofs"},
+	{ID: TabReceipts, Key: "4", Label: "Receipts"},
 	{ID: TabAgents, Key: "5", Label: "Agents"},
 }
 
@@ -38,8 +38,8 @@ func ParseTabName(raw string) TabID {
 		return TabBrain
 	case "rules", "rule", "shield", "3":
 		return TabRules
-	case "proofs", "proof", "receipts", "receipt", "history", "traces", "log", "commits", "4":
-		return TabProofs
+	case "receipts", "receipt", "proofs", "proof", "history", "traces", "log", "commits", "activity", "4":
+		return TabReceipts
 	case "agents", "clients", "settings", "health", "sync", "doctor", "config", "5", "6", "7":
 		return TabAgents
 	default:

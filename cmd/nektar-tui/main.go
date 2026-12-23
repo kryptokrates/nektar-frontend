@@ -35,7 +35,7 @@ func run(args []string) error {
 	netFlag := fs.String("network", "", "Network override (main|testnet|regtest)")
 	mainnet := fs.Bool("mainnet", false, "Shorthand for --network main")
 	testnet := fs.Bool("testnet", false, "Shorthand for --network testnet")
-	tabFlag := fs.String("tab", "home", "Initial view (home|brain|rules|proofs|agents)")
+	tabFlag := fs.String("tab", "home", "Initial view (home|brain|rules|receipts|agents)")
 	noAnim := fs.Bool("no-anim", false, "Skip the animated Nektar mascot intro")
 	inlineMode := fs.Bool("inline", false, "Start in inline scrollback renderer instead of fullscreen alt-screen")
 	refresh := fs.Duration("refresh", 5*time.Second, "Background auto-refresh interval")
@@ -113,13 +113,13 @@ func run(args []string) error {
 func printUsage() {
 	fmt.Printf("nektar-tui v%s — Interactive terminal workspace for Nektar (Brain & Rules)\n\n", strings.TrimPrefix(Version, "v"))
 	fmt.Print(`Usage:
-  nektar-tui [flags]                 Open interactive workspace (Home · Brain · Rules · Proofs · Agents)
+  nektar-tui [flags]                 Open interactive workspace (Home · Brain · Rules · Receipts · Agents)
   nektar-tui -p "<query>" [--json]   One-shot Brain search, receipt verify, remember note, or summary
   nektar-tui --line                  Compact 1-line status for Claude Code /statusline or shell prompts
   nektar-tui --stream-json           Stream live Brain activity as newline-delimited JSON
 
 Flags:
-  --tab <view>       Initial view (home|brain|rules|proofs|agents)
+  --tab <view>       Initial view (home|brain|rules|receipts|agents)
   --no-anim          Skip animated honey-droplet intro (or NEKTAR_NO_ANIM=1)
   --inline           Start in inline scrollback mode instead of fullscreen alt-screen
   --refresh <dur>    Background auto-refresh interval (default 5s)
