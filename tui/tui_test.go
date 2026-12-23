@@ -33,6 +33,7 @@ type mockDataSource struct {
 	proofOpened       bool
 	handoffCopied     bool
 	startedEngines    bool
+	connectedAgent    string
 }
 
 func (m *mockDataSource) FetchSnapshot(_ context.Context) (Snapshot, error) {
@@ -108,6 +109,11 @@ func (m *mockDataSource) CopyHandoff(_ context.Context) (string, error) {
 func (m *mockDataSource) StartEngines(_ context.Context) (string, error) {
 	m.startedEngines = true
 	return "Started Brain & Rules engines", nil
+}
+
+func (m *mockDataSource) ConnectAgent(_ context.Context, agentID string) (string, error) {
+	m.connectedAgent = agentID
+	return "Connected " + agentID, nil
 }
 
 func (m *mockDataSource) SubscribeEvents(_ context.Context) (<-chan ActivityEvent, error) {
@@ -882,5 +888,56 @@ func TestHumanRulesDedupePlainClarityAndOneClickPackApply(t *testing.T) {
 	_ = cmd()
 	if mock.appliedPack == "" {
 		t.Fatal("expected ApplyPack to be invoked for selected pack")
+	}
+}
+
+func TestSplitMasterDetailSilentAutoBootAndAgentConnect(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	ds := &mockDataSource{snap: sampleSnapshot()}
+
+	// 1. Wide terminal (120x32) renders live right-hand Master-Detail Inspector immediately without Enter.
+	m := NewModel(context.Background(), Config{Version: "1.3.0", SkipIntro: true, InitialTab: TabRules}, ds)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = next.(Model)
+	next, _ = m.Update(snapshotMsg{snap: ds.snap})
+	m = next.(Model)
+	wideRules := SanitizeText(m.View().Content)
+	if !strings.Contains(wideRules, "What it stops") || !strings.Contains(wideRules, "Can AI bypass?") {
+		t.Fatalf("expected live right-pane Rules inspector on 120-col terminal without pressing Enter:\n%s", wideRules)
+	}
+
+	// 2. Pressing 6 (Agents) -> Enter triggers ConnectAgent right inside the cockpit.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '6', Text: "6"})
+	m = next.(Model)
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Agents tab to invoke ConnectAgent")
+	}
+	_ = cmd()
+	if ds.connectedAgent != "claude" {
+		t.Fatalf("expected ConnectAgent(\"claude\"), got %q", ds.connectedAgent)
+	}
+
+	// 3. Silent Auto-Boot fires StartEngines once when Brain/Rules report offline, and never spin-loops.
+	offlineDS := &mockDataSource{snap: Snapshot{}}
+	am := NewModel(context.Background(), Config{Version: "1.3.0", SkipIntro: true, AutoStartEngines: true}, offlineDS)
+	next, bootCmd := am.Update(snapshotMsg{snap: Snapshot{}})
+	am = next.(Model)
+	if !am.autoBooting || !am.autoBootAttempted || bootCmd == nil {
+		t.Fatalf("expected silent auto-boot to trigger once on offline snapshot, autoBooting=%v cmd=%v", am.autoBooting, bootCmd)
+	}
+	doneMsg := bootCmd()
+	if !offlineDS.startedEngines {
+		t.Fatal("expected silent auto-boot to call StartEngines")
+	}
+	next, _ = am.Update(doneMsg)
+	am = next.(Model)
+	if am.autoBooting {
+		t.Fatal("expected autoBooting cleared when StartEngines completes")
+	}
+	// Second offline snapshot must NOT re-trigger auto-boot.
+	_, secondCmd := am.Update(snapshotMsg{snap: Snapshot{}})
+	if secondCmd != nil {
+		t.Fatal("expected silent auto-boot to trigger at most once per launch")
 	}
 }

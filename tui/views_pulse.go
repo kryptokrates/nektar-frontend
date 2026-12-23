@@ -65,7 +65,9 @@ func (m Model) renderHeader(width int) string {
 		if m.snap.RulesEngine.KillSwitch {
 			right = m.styles.badgeBad.Render("KILL") + "  "
 		}
-		if m.refreshing {
+		if m.autoBooting {
+			right += m.styles.badgeWarn.Render("starting engines…")
+		} else if m.refreshing {
 			right += m.styles.badgeWarn.Render("syncing…")
 		} else if !m.snap.FetchedAt.IsZero() {
 			right += m.styles.subtle.Render(m.snap.FetchedAt.Format("15:04:05"))
@@ -133,19 +135,29 @@ func (m Model) renderHelpOverlay() string {
 
 func (m Model) renderPulseTab(width, height int) string {
 	innerW := max(width-4, 52)
+	leftW, rightW := m.splitWidths(innerW)
 	var lines []string
 
-	if !m.snap.RulesEngine.Online && !m.snap.BrainEngine.Online {
+	switch {
+	case m.autoBooting:
 		lines = append(lines,
 			"",
-			m.styles.gutterAccent.Width(innerW).Render(strings.Join([]string{
+			m.styles.gutterAccent.Width(leftW).Render(strings.Join([]string{
+				m.styles.badgeWarn.Render("● Starting Brain & Rules in background…"),
+				m.styles.muted.Render("Live data will appear automatically in a moment."),
+			}, "\n")),
+		)
+	case !m.snap.RulesEngine.Online && !m.snap.BrainEngine.Online:
+		lines = append(lines,
+			"",
+			m.styles.gutterAccent.Width(leftW).Render(strings.Join([]string{
 				m.styles.badgeWarn.Render("● Local engines stopped"),
 				m.styles.value.Render("Press ") + m.styles.keyHint.Render("s") + m.styles.value.Render(" to start Brain & Rules, or run ") + m.styles.keyHint.Render("nektar setup") + m.styles.value.Render(" to wire your AI agents."),
 				m.styles.muted.Render("Try the 60-second live demo anytime with `nektar demo -open`."),
 			}, "\n")),
 		)
-	} else {
-		lines = append(lines, m.renderPulseSummaryLines(innerW)...)
+	default:
+		lines = append(lines, m.renderPulseSummaryLines(leftW)...)
 	}
 
 	if len(m.snap.UndoQueue) > 0 {
@@ -153,7 +165,7 @@ func (m Model) renderPulseTab(width, height int) string {
 		undoLine := fmt.Sprintf("%s  %s  %s  %s",
 			m.styles.brandTitle.Render(fmt.Sprintf("Undo (%d)", len(m.snap.UndoQueue))),
 			m.styles.badgeWarn.Render(formatCountdown(top.RemainingSec)+" left"),
-			m.styles.value.Render(truncateEllipsis(top.Preview, max(innerW-42, 16))),
+			m.styles.value.Render(truncateEllipsis(top.Preview, max(leftW-42, 16))),
 			m.styles.subtle.Render("u or Esc×2"),
 		)
 		lines = append(lines, "", m.styles.gutterAccent.Render(undoLine))
@@ -162,9 +174,45 @@ func (m Model) renderPulseTab(width, height int) string {
 	lines = append(lines, "")
 	used := len(lines) + 2
 	feedRows := max(height-used, 2)
-	lines = append(lines, m.renderPulseFeedLines(innerW, feedRows)...)
+	lines = append(lines, m.renderPulseFeedLines(leftW, feedRows)...)
 
-	return lipgloss.NewStyle().Padding(0, 2).Render(strings.Join(lines, "\n"))
+	master := strings.Join(lines, "\n")
+	if m.isSplitLayout(innerW) {
+		detail := m.renderPulseInspector(rightW)
+		return lipgloss.NewStyle().Padding(0, 2).Render(m.renderMasterDetail(innerW, height, master, detail))
+	}
+	return lipgloss.NewStyle().Padding(0, 2).Render(master)
+}
+
+func (m Model) renderPulseInspector(width int) string {
+	mode := m.activeMode()
+	brainVal := m.styles.badgeMuted.Render("stopped") + m.styles.subtle.Render(" (s to start)")
+	if m.snap.BrainEngine.Online {
+		brainVal = m.styles.badgeOK.Render("running") + m.styles.muted.Render(fmt.Sprintf(" · %d spaces · %d sessions", len(m.snap.Spaces), m.snap.BrainEngine.SessionCount))
+	}
+	rulesVal := m.styles.badgeMuted.Render("stopped")
+	if m.snap.RulesEngine.Online {
+		rulesVal = m.styles.badgeOK.Render("running") + m.styles.muted.Render(fmt.Sprintf(" · %d active rules", len(m.snap.Rules)))
+	}
+	agentsVal := m.styles.muted.Render("none armed yet (press 6 → Enter)")
+	if len(m.snap.ArmedRules) > 0 {
+		agentsVal = m.styles.valueStrong.Render(truncateEllipsis(strings.Join(m.snap.ArmedRules, ", "), max(width-12, 16)))
+	}
+	lines := []string{
+		m.styles.sectionTitle.Render("Cockpit Overview"),
+		"",
+		m.styles.label.Render("Mode    ") + m.styles.valueStrong.Render(string(mode)) + m.styles.subtle.Render(" (Shift+Tab)"),
+		m.styles.label.Render("Brain   ") + brainVal,
+		m.styles.label.Render("Rules   ") + rulesVal,
+		m.styles.label.Render("Agents  ") + agentsVal,
+		"",
+		m.styles.sectionTitle.Render("Quick Keys"),
+		"  " + m.styles.keyHint.Render("1–7") + m.styles.muted.Render("  Switch tabs (Brain · Rules · Receipts · Agents…)"),
+		"  " + m.styles.keyHint.Render("/  ") + m.styles.muted.Render("  Search Brain or verify a nektarr1… token"),
+		"  " + m.styles.keyHint.Render("n  ") + m.styles.muted.Render("  Save a private note into encrypted Brain"),
+		"  " + m.styles.keyHint.Render(":  ") + m.styles.muted.Render("  Command palette (:sync, :doctor, :backup…)"),
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderPulseSummaryLines(width int) []string {

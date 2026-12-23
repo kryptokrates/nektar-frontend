@@ -49,6 +49,7 @@ func (m Model) renderBrainHeader(width int) string {
 }
 
 func (m Model) renderBrainSessionsList(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Sessions (%d)", len(m.snap.Sessions)))}
 	if len(m.snap.Sessions) == 0 {
 		msg := "No captured sessions yet — verified fixes auto-save as your agents work."
@@ -61,7 +62,7 @@ func (m Model) renderBrainSessionsList(width, maxHeight int) string {
 
 	cur := clampInt(m.cursors[TabBrain], 0, len(m.snap.Sessions)-1)
 	maxRows := max(maxHeight-2, 3)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		maxRows = max(maxRows-6, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -74,11 +75,11 @@ func (m Model) renderBrainSessionsList(width, maxHeight int) string {
 			vTag = m.styles.badgeOK.Render("verified")
 		}
 		title := firstNonEmpty(ses.PromptGoal, ses.OutcomeSummary, ses.SessionID)
-		row := fmt.Sprintf("%-11s %-14s %s  %s",
-			truncateEllipsis(firstNonEmpty(ses.Client, "agent"), 11),
-			truncateEllipsis(firstNonEmpty(ses.Space, "default"), 14),
+		row := fmt.Sprintf("%-10s %-12s %s %s",
+			truncateEllipsis(firstNonEmpty(ses.Client, "agent"), 10),
+			truncateEllipsis(firstNonEmpty(ses.Space, "default"), 12),
 			vTag,
-			truncateEllipsis(title, max(width-44, 16)),
+			truncateEllipsis(title, max(leftW-38, 12)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -87,27 +88,27 @@ func (m Model) renderBrainSessionsList(width, maxHeight int) string {
 		}
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
-	return strings.Join(lines, "\n") + "\n\n" + m.renderSessionDetail(m.snap.Sessions[cur], width)
+	master := strings.Join(lines, "\n")
+	detail := m.renderSessionDetailBody(m.snap.Sessions[cur], rightW)
+	return m.renderMasterDetail(width, maxHeight, master, detail)
 }
 
-func (m Model) renderSessionDetail(ses SessionItem, width int) string {
+func (m Model) renderSessionDetailBody(ses SessionItem, width int) string {
 	lines := []string{
-		m.styles.sectionTitle.Render("Session · " + truncateEllipsis(ses.SessionID, 28)),
-		m.styles.label.Render("Goal    ") + m.styles.valueStrong.Render(truncateEllipsis(ses.PromptGoal, max(width-14, 20))),
-		m.styles.label.Render("Outcome ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(ses.OutcomeSummary, "in progress"), max(width-14, 20))),
-		m.styles.label.Render("Stats   ") + m.styles.muted.Render(fmt.Sprintf("%d tools · %d files · %d verifications · %d dead-ends filtered",
-			ses.ToolCount, len(ses.FilesModified), len(ses.VerificationRuns), len(ses.DiscardedAttempts))),
+		m.styles.sectionTitle.Render("Session · " + truncateEllipsis(ses.SessionID, 24)),
+		m.styles.label.Render("Goal    ") + m.styles.valueStrong.Render(truncateEllipsis(ses.PromptGoal, max(width-10, 16))),
+		m.styles.label.Render("Outcome ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(ses.OutcomeSummary, "in progress"), max(width-10, 16))),
+		m.styles.label.Render("Stats   ") + m.styles.muted.Render(fmt.Sprintf("%d tools · %d files · %d verifications",
+			ses.ToolCount, len(ses.FilesModified), len(ses.VerificationRuns))),
 	}
 	if len(ses.FilesModified) > 0 {
-		lines = append(lines, m.styles.label.Render("Files   ")+m.styles.muted.Render(truncateEllipsis(strings.Join(ses.FilesModified, ", "), max(width-14, 20))))
+		lines = append(lines, m.styles.label.Render("Files   ")+m.styles.muted.Render(truncateEllipsis(strings.Join(ses.FilesModified, ", "), max(width-10, 16))))
 	}
-	return m.styles.gutterAccent.Width(width).Render(strings.Join(lines, "\n"))
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderBrainSpacesList(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Spaces (%d)", len(m.snap.Spaces)))}
 	if len(m.snap.Spaces) == 0 {
 		msg := "No Spaces yet — press n to save your first note."
@@ -120,7 +121,7 @@ func (m Model) renderBrainSpacesList(width, maxHeight int) string {
 
 	cur := clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)
 	maxRows := max(maxHeight-2, 3)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		maxRows = max(maxRows-5, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -132,13 +133,11 @@ func (m Model) renderBrainSpacesList(width, maxHeight int) string {
 		if sp.UpdatedAt > 0 {
 			age = formatAgeShort(time.Since(time.Unix(sp.UpdatedAt, 0))) + " ago"
 		}
-		row := fmt.Sprintf("%-18s %-8s %3d notes · %3d commits · %2d anchored · %s",
-			truncateEllipsis(sp.Name, 18),
+		row := fmt.Sprintf("%-16s %-7s %3d notes · %s",
+			truncateEllipsis(sp.Name, 16),
 			m.styles.badgeOK.Render(firstNonEmpty(sp.State, "active")),
 			sp.FragmentCount,
-			sp.CommitCount,
-			sp.SettledAnchors,
-			age,
+			truncateEllipsis(age, max(leftW-40, 8)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -147,24 +146,22 @@ func (m Model) renderBrainSpacesList(width, maxHeight int) string {
 		}
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
 	sp := m.snap.Spaces[cur]
-	detail := m.styles.gutterAccent.Width(width).Render(strings.Join([]string{
+	detail := strings.Join([]string{
 		m.styles.sectionTitle.Render("Space · " + SanitizeText(sp.Name)),
 		m.styles.label.Render("Branch  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(sp.Branch), "main")),
-		m.styles.label.Render("Latest  ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(sp.LatestMessage, "(no commit message)"), max(width-14, 20))),
-		m.styles.label.Render("Counts  ") + m.styles.muted.Render(fmt.Sprintf("%d files · %d notes · %d settled anchors", sp.FileCount, sp.FragmentCount, sp.SettledAnchors)),
-	}, "\n"))
-	return strings.Join(lines, "\n") + "\n\n" + detail
+		m.styles.label.Render("Latest  ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(sp.LatestMessage, "(no commit message)"), max(rightW-10, 16))),
+		m.styles.label.Render("Counts  ") + m.styles.muted.Render(fmt.Sprintf("%d files · %d notes · %d commits · %d anchored", sp.FileCount, sp.FragmentCount, sp.CommitCount, sp.SettledAnchors)),
+	}, "\n")
+	return m.renderMasterDetail(width, maxHeight, strings.Join(lines, "\n"), detail)
 }
 
 func (m Model) renderBrainSearchResults(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Matches for %q (%d)", m.searchQuery, len(m.searchResults)))}
 	if m.searchErr != "" {
 		notice := m.styles.gutterAccent.Width(width).Render(
-			m.styles.badgeWarn.Render("● "+m.searchErr),
+			m.styles.badgeWarn.Render("● " + m.searchErr),
 		)
 		lines = append(lines, "", notice)
 		return strings.Join(lines, "\n")
@@ -176,7 +173,7 @@ func (m Model) renderBrainSearchResults(width, maxHeight int) string {
 
 	cur := clampInt(m.cursors[TabBrain], 0, len(m.searchResults)-1)
 	maxRows := max(maxHeight-2, 3)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		maxRows = max(maxRows-5, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -185,10 +182,10 @@ func (m Model) renderBrainSearchResults(width, maxHeight int) string {
 	for i := start; i < end; i++ {
 		note := m.searchResults[i]
 		zone := AccessZoneName(note.Level, note.Class, note.Public)
-		row := fmt.Sprintf("%-14s %s %s",
-			truncateEllipsis(note.Space, 14),
+		row := fmt.Sprintf("%-12s %s %s",
+			truncateEllipsis(note.Space, 12),
 			m.styles.renderZoneBadge(zone),
-			truncateEllipsis(note.Text, max(width-38, 16)),
+			truncateEllipsis(note.Text, max(leftW-34, 12)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -197,15 +194,13 @@ func (m Model) renderBrainSearchResults(width, maxHeight int) string {
 		}
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
 	note := m.searchResults[cur]
 	zone := AccessZoneName(note.Level, note.Class, note.Public)
-	detail := m.styles.gutterAccent.Width(width).Render(strings.Join([]string{
+	detail := strings.Join([]string{
 		m.styles.sectionTitle.Render(fmt.Sprintf("Note #%d · %s", note.Seq, SanitizeText(note.Space))) + "  " + m.styles.renderZoneBadge(zone),
 		m.styles.label.Render("Path ") + m.styles.muted.Render(firstNonEmpty(SanitizeText(note.Path), "(note)")),
-		m.styles.value.Render(truncateEllipsis(note.Text, max(width*2-12, 80))),
-	}, "\n"))
-	return strings.Join(lines, "\n") + "\n\n" + detail
+		"",
+		m.styles.value.Render(truncateEllipsis(note.Text, max(rightW*4, 80))),
+	}, "\n")
+	return m.renderMasterDetail(width, maxHeight, strings.Join(lines, "\n"), detail)
 }

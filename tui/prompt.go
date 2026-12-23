@@ -185,15 +185,40 @@ func (m Model) renderStatusLine(width int) string {
 	}
 
 	left := strings.Join(leftParts, m.styles.subtle.Render(" · "))
-	right := m.styles.subtle.Render("1-7 views · / search · : cmd · ? help · q quit")
-	if !m.snap.BrainEngine.Online && !m.snap.RulesEngine.Online {
-		right = m.styles.subtle.Render("s start · 1-7 views · ? help · q quit")
-	}
+	right := m.styles.subtle.Render(m.contextualFooterHints())
 	if lipgloss.Width(left)+lipgloss.Width(right)+4 > width {
 		right = m.styles.subtle.Render("1-7 · / · : · ? · q")
 	}
 	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right)-2, 1)
 	return m.styles.statusBar.Width(width).Render(left + strings.Repeat(" ", gap) + right)
+}
+
+func (m Model) contextualFooterHints() string {
+	if m.autoBooting {
+		return "starting engines… · 1-7 views · ? help · q quit"
+	}
+	switch m.activeTab {
+	case TabBrain:
+		return "v view · / search · n remember · y copy · q quit"
+	case TabRules:
+		if m.rulesSubView == 1 {
+			return "Enter turn on · v rules · Shift+Tab mode · q quit"
+		}
+		return "v packs · m raw · Shift+Tab mode · y copy · q quit"
+	case TabReceipts:
+		return "p proof · v cards · / verify · y copy · q quit"
+	case TabHistory:
+		return "v switch · y copy · / search · ? help · q quit"
+	case TabAgents:
+		return "Enter connect/update · r refresh · 1-7 views · q quit"
+	case TabSettings:
+		return "d doctor · v hubs · :sync · t inline · q quit"
+	default:
+		if !m.snap.BrainEngine.Online && !m.snap.RulesEngine.Online {
+			return "s start · 1-7 views · ? help · q quit"
+		}
+		return "1-7 views · / search · : cmd · ? help · q quit"
+	}
 }
 
 func (m Model) activeMode() RuleMode {

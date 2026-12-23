@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kryptokrates/nektar-tui/internal/tui"
+	"github.com/kryptokrates/nektar-tui/tui"
 )
 
 type localDaemonInfo struct {
@@ -75,6 +75,7 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 		InitialTab:         tui.ParseTabName(tabName),
 		SkipIntro:          noAnim,
 		InlineMode:         inlineMode,
+		AutoStartEngines:   true,
 		RefreshInterval:    refresh,
 		DetectArmedClients: func() []string { return detectLocalArmedClients("") },
 		LoadTriggers:       loadLocalTriggers,
@@ -107,6 +108,19 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 				return "", err
 			}
 			return "Started Brain & Rules engines", nil
+		},
+		ConnectAgent: func(ctx context.Context, agentID string) (string, error) {
+			cliArgs := []string{"setup"}
+			if strings.TrimSpace(agentID) != "" {
+				cliArgs = append(cliArgs, strings.TrimSpace(agentID))
+			}
+			if err := runNektarCLI(ctx, cliArgs...); err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(agentID) != "" {
+				return "Connected & protected " + strings.TrimSpace(agentID), nil
+			}
+			return "Connected & protected detected AI agents", nil
 		},
 	}
 }

@@ -58,9 +58,11 @@ type Model struct {
 	inIntro    bool
 	introFrame int
 	tickCount  int
-	loaded     bool
-	refreshing bool
-	lastErr    string
+	loaded            bool
+	refreshing        bool
+	autoBootAttempted bool
+	autoBooting       bool
+	lastErr           string
 
 	activeTab   TabID
 	showHelp    bool
@@ -292,6 +294,15 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 	m.lastErr = ""
 	m.snap = msg.snap
 	m.clampAllCursors()
+
+	// Silent background auto-boot: when bare `nektar` launches in a TTY and either
+	// Brain or Rules is stopped, bring them up quietly once without printing startup noise.
+	if m.cfg.AutoStartEngines && !m.autoBootAttempted && m.ds != nil &&
+		(!msg.snap.BrainEngine.Online || !msg.snap.RulesEngine.Online) {
+		m.autoBootAttempted = true
+		m.autoBooting = true
+		return m, m.runActionCmd("Auto-boot", m.ds.StartEngines, true)
+	}
 	return m, nil
 }
 
@@ -313,6 +324,9 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	res := msg.res
+	if res.Title == "Auto-boot" {
+		m.autoBooting = false
+	}
 	if res.Err != nil {
 		friendly := FriendlyEngineError(res.Err, res.Title)
 		m.setToast(res.Title+": "+friendly, true)
@@ -487,6 +501,10 @@ func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
 		if m.activeTab == TabRules && m.rulesSubView == 1 && len(m.snap.Packs) > 0 {
 			p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
 			return m.triggerApplyPack(p.ID)
+		}
+		if m.activeTab == TabAgents && len(m.snap.Agents) > 0 {
+			a := m.snap.Agents[clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)]
+			return m.triggerConnectAgent(a.ID)
 		}
 		m.expanded = !m.expanded
 		return m, nil

@@ -35,6 +35,7 @@ func (m Model) renderReceiptsTab(width, height int) string {
 }
 
 func (m Model) renderReceiptsList(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Signed Receipts & Verdicts (%d)", len(m.snap.Receipts)))}
 	if len(m.snap.Receipts) == 0 {
 		lines = append(lines,
@@ -46,7 +47,7 @@ func (m Model) renderReceiptsList(width, maxHeight int) string {
 
 	cur := clampInt(m.cursors[TabReceipts], 0, len(m.snap.Receipts)-1)
 	maxRows := max(maxHeight-2, 3)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		maxRows = max(maxRows-6, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -58,11 +59,11 @@ func (m Model) renderReceiptsList(width, maxHeight int) string {
 		if r.TimestampMS > 0 {
 			ts = time.UnixMilli(r.TimestampMS).Format("15:04:05")
 		}
-		row := fmt.Sprintf("%s  %s  %-12s  %s",
+		row := fmt.Sprintf("%s %s %-10s %s",
 			m.styles.subtle.Render(ts),
 			m.renderVerdictBadge(r.Verdict),
-			truncateEllipsis(r.Space, 12),
-			truncateEllipsis(firstNonEmpty(r.Summary, r.ID), max(width-42, 16)),
+			truncateEllipsis(r.Space, 10),
+			truncateEllipsis(firstNonEmpty(r.Summary, r.ID), max(leftW-38, 12)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -71,25 +72,23 @@ func (m Model) renderReceiptsList(width, maxHeight int) string {
 		}
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
 	r := m.snap.Receipts[cur]
 	detailLines := []string{
-		m.styles.sectionTitle.Render("Receipt · "+truncateEllipsis(r.ID, 26)) + "  " + m.renderVerdictBadge(r.Verdict),
+		m.styles.sectionTitle.Render("Receipt · "+truncateEllipsis(r.ID, 22)) + "  " + m.renderVerdictBadge(r.Verdict),
 		m.styles.label.Render("Space   ") + m.styles.value.Render(fmt.Sprintf("%s #%d", SanitizeText(r.Space), r.Seq)),
-		m.styles.label.Render("Summary ") + m.styles.valueStrong.Render(truncateEllipsis(r.Summary, max(width-14, 20))),
+		m.styles.label.Render("Summary ") + m.styles.valueStrong.Render(truncateEllipsis(r.Summary, max(rightW-10, 16))),
 	}
 	if r.Token != "" {
-		detailLines = append(detailLines, m.styles.label.Render("Token   ")+m.styles.keyHint.Render(truncateEllipsis(r.Token, max(width-14, 24))))
+		detailLines = append(detailLines, m.styles.label.Render("Token   ")+m.styles.keyHint.Render(truncateEllipsis(r.Token, max(rightW-10, 18))))
 	}
 	if r.PostStateRoot != "" {
-		detailLines = append(detailLines, m.styles.label.Render("Root    ")+m.styles.muted.Render(truncateEllipsis(r.PostStateRoot, 32)))
+		detailLines = append(detailLines, m.styles.label.Render("Root    ")+m.styles.muted.Render(truncateEllipsis(r.PostStateRoot, max(rightW-10, 18))))
 	}
 	if r.AnchorTxID != "" {
-		detailLines = append(detailLines, m.styles.label.Render("Anchor  ")+m.styles.badgeOK.Render(truncateEllipsis(r.AnchorTxID, 32)))
+		detailLines = append(detailLines, m.styles.label.Render("Anchor  ")+m.styles.badgeOK.Render(truncateEllipsis(r.AnchorTxID, max(rightW-10, 18))))
 	}
-	return strings.Join(lines, "\n") + "\n\n" + m.styles.gutterAccent.Width(width).Render(strings.Join(detailLines, "\n"))
+	detailLines = append(detailLines, "", m.styles.subtle.Render("Press y to copy full receipt · p for Proof Card"))
+	return m.renderMasterDetail(width, maxHeight, strings.Join(lines, "\n"), strings.Join(detailLines, "\n"))
 }
 
 func (m Model) renderVerdictBadge(verdict string) string {
@@ -164,6 +163,7 @@ func (m Model) renderHistoryTab(width, height int) string {
 }
 
 func (m Model) renderHistoryTraces(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Hash-Chained Traces (%d)", len(m.snap.Traces)))}
 	if len(m.snap.Traces) == 0 {
 		lines = append(lines, m.styles.muted.Render("  No trace transitions yet — connected agent hooks append here automatically."))
@@ -172,7 +172,7 @@ func (m Model) renderHistoryTraces(width, maxHeight int) string {
 
 	cur := clampInt(m.cursors[TabHistory], 0, len(m.snap.Traces)-1)
 	maxRows := max(maxHeight-2, 3)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		maxRows = max(maxRows-6, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -184,12 +184,11 @@ func (m Model) renderHistoryTraces(width, maxHeight int) string {
 		if tr.TimestampMS > 0 {
 			ts = time.UnixMilli(tr.TimestampMS).Format("15:04:05")
 		}
-		row := fmt.Sprintf("%s  %-12s  %-12s  %-10s  %s",
+		row := fmt.Sprintf("%s %-10s %-10s %s",
 			m.styles.subtle.Render(ts),
-			truncateEllipsis(firstNonEmpty(tr.Client, "local"), 12),
-			truncateEllipsis(firstNonEmpty(tr.EventKind, "event"), 12),
-			truncateEllipsis(firstNonEmpty(tr.ToolName, tr.Space), 10),
-			truncateEllipsis(firstNonEmpty(tr.Summary, tr.ID), max(width-54, 14)),
+			truncateEllipsis(firstNonEmpty(tr.Client, "local"), 10),
+			truncateEllipsis(firstNonEmpty(tr.ToolName, tr.EventKind), 10),
+			truncateEllipsis(firstNonEmpty(tr.Summary, tr.ID), max(leftW-34, 12)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -198,20 +197,19 @@ func (m Model) renderHistoryTraces(width, maxHeight int) string {
 		}
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
 	tr := m.snap.Traces[cur]
-	detail := m.styles.gutterAccent.Width(width).Render(strings.Join([]string{
+	detail := strings.Join([]string{
 		m.styles.sectionTitle.Render(fmt.Sprintf("Trace #%d · %s", tr.SessionSeq, SanitizeText(tr.Space))),
-		m.styles.label.Render("Summary  ") + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(tr.Summary, tr.EventKind), max(width-14, 20))),
-		m.styles.label.Render("PrevHash ") + m.styles.muted.Render(truncateEllipsis(tr.PrevTraceHash, 32)),
-		m.styles.label.Render("Digests  ") + m.styles.muted.Render("in="+truncateEllipsis(tr.InputDigest, 14)+" · out="+truncateEllipsis(tr.OutputDigest, 14)),
-	}, "\n"))
-	return strings.Join(lines, "\n") + "\n\n" + detail
+		m.styles.label.Render("Agent    ") + m.styles.value.Render(firstNonEmpty(SanitizeText(tr.Client), "local")+" · "+firstNonEmpty(SanitizeText(tr.EventKind), "event")),
+		m.styles.label.Render("Summary  ") + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(tr.Summary, tr.EventKind), max(rightW-12, 16))),
+		m.styles.label.Render("PrevHash ") + m.styles.muted.Render(truncateEllipsis(tr.PrevTraceHash, max(rightW-12, 16))),
+		m.styles.label.Render("Digests  ") + m.styles.muted.Render("in="+truncateEllipsis(tr.InputDigest, 12)+" · out="+truncateEllipsis(tr.OutputDigest, 12)),
+	}, "\n")
+	return m.renderMasterDetail(width, maxHeight, strings.Join(lines, "\n"), detail)
 }
 
 func (m Model) renderHistoryCommits(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	lines := []string{m.styles.sectionTitle.Render(fmt.Sprintf("Space Commits (%d)", len(m.snap.Commits)))}
 	if len(m.snap.Commits) == 0 {
 		lines = append(lines, m.styles.muted.Render("  No commits recorded yet."))
@@ -220,7 +218,7 @@ func (m Model) renderHistoryCommits(width, maxHeight int) string {
 
 	cur := clampInt(m.cursors[TabHistory], 0, len(m.snap.Commits)-1)
 	maxRows := max(maxHeight-2, 3)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		maxRows = max(maxRows-5, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -228,11 +226,10 @@ func (m Model) renderHistoryCommits(width, maxHeight int) string {
 
 	for i := start; i < end; i++ {
 		c := m.snap.Commits[i]
-		row := fmt.Sprintf("%-10s  %-14s  %-10s  %s",
+		row := fmt.Sprintf("%-10s %-12s %s",
 			m.styles.keyHint.Render(truncateEllipsis(c.CommitHash, 10)),
-			truncateEllipsis(c.Space, 14),
-			truncateEllipsis(firstNonEmpty(c.Branch, "main"), 10),
-			truncateEllipsis(firstNonEmpty(c.Message, "(commit)"), max(width-46, 16)),
+			truncateEllipsis(c.Space, 12),
+			truncateEllipsis(firstNonEmpty(c.Message, "(commit)"), max(leftW-28, 12)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -241,16 +238,15 @@ func (m Model) renderHistoryCommits(width, maxHeight int) string {
 		}
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
 	c := m.snap.Commits[cur]
-	detail := m.styles.gutterAccent.Width(width).Render(strings.Join([]string{
-		m.styles.sectionTitle.Render("Commit · " + truncateEllipsis(c.CommitHash, 24)),
-		m.styles.label.Render("Tree  ") + m.styles.muted.Render(truncateEllipsis(c.TreeHash, 32)),
-		m.styles.label.Render("Model ") + m.styles.value.Render(firstNonEmpty(SanitizeText(c.ModelID), "local")),
-	}, "\n"))
-	return strings.Join(lines, "\n") + "\n\n" + detail
+	detail := strings.Join([]string{
+		m.styles.sectionTitle.Render("Commit · " + truncateEllipsis(c.CommitHash, 22)),
+		m.styles.label.Render("Space  ") + m.styles.value.Render(SanitizeText(c.Space)+" ("+firstNonEmpty(SanitizeText(c.Branch), "main")+")"),
+		m.styles.label.Render("Tree   ") + m.styles.muted.Render(truncateEllipsis(c.TreeHash, max(rightW-10, 16))),
+		m.styles.label.Render("Model  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(c.ModelID), "local")),
+		m.styles.label.Render("Note   ") + m.styles.valueStrong.Render(truncateEllipsis(firstNonEmpty(c.Message, "(commit)"), max(rightW-10, 16))),
+	}, "\n")
+	return m.renderMasterDetail(width, maxHeight, strings.Join(lines, "\n"), detail)
 }
 
 func (m Model) renderHistoryAccessLog(width, maxHeight int) string {

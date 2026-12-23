@@ -10,6 +10,7 @@ import (
 
 func (m Model) renderAgentsTab(width, height int) string {
 	innerW := max(width-4, 52)
+	leftW, rightW := m.splitWidths(innerW)
 	docked, armed := 0, 0
 	for _, a := range m.snap.Agents {
 		if a.Docked {
@@ -23,26 +24,26 @@ func (m Model) renderAgentsTab(width, height int) string {
 		m.styles.sectionTitle.Render("Agents"),
 		m.styles.badgeOK.Render(fmt.Sprintf("%d connected", docked)),
 		m.styles.badgeWarn.Render(fmt.Sprintf("%d protected", armed)),
-		m.styles.subtle.Render("(`nektar setup`)"),
+		m.styles.subtle.Render("(Enter to connect / update)"),
 	)
 
 	lines := []string{
 		top,
 		"",
-		m.styles.subtle.Render(fmt.Sprintf("  %-18s %-11s %-11s %-18s %s", "AGENT", "BRAIN", "RULES", "LAST HOOK", "SESSIONS")),
+		m.styles.subtle.Render(fmt.Sprintf("  %-16s %-10s %-9s %s", "AGENT", "BRAIN", "RULES", "LAST HOOK")),
 	}
 	if len(m.snap.Agents) == 0 {
 		lines = append(lines,
 			"",
 			m.styles.muted.Render("  No AI agents detected yet (or Brain daemon stopped)."),
-			m.styles.value.Render("  Run `")+m.styles.keyHint.Render("nektar setup")+m.styles.value.Render("` to connect Claude Code, Cursor, Codex, Gemini, Hermes & OpenClaw."),
+			m.styles.value.Render("  Press ")+m.styles.keyHint.Render("s")+m.styles.value.Render(" to start engines, or run `")+m.styles.keyHint.Render("nektar setup")+m.styles.value.Render("`."),
 		)
 		return lipgloss.NewStyle().Padding(0, 2).Render(strings.Join(lines, "\n"))
 	}
 
 	cur := clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)
 	maxRows := max(height-4, 3)
-	if m.expanded {
+	if !m.isSplitLayout(innerW) && m.expanded {
 		maxRows = max(maxRows-5, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -50,26 +51,25 @@ func (m Model) renderAgentsTab(width, height int) string {
 
 	for i := start; i < end; i++ {
 		a := m.snap.Agents[i]
-		brainBadge := m.styles.badgeMuted.Render("available  ")
+		brainBadge := m.styles.badgeMuted.Render("available ")
 		if a.Docked {
-			brainBadge = m.styles.badgeOK.Render("CONNECTED  ")
+			brainBadge = m.styles.badgeOK.Render("CONNECTED ")
 		}
-		rulesBadge := m.styles.badgeMuted.Render("unarmed    ")
+		rulesBadge := m.styles.badgeMuted.Render("unarmed  ")
 		if a.RulesArmed {
-			rulesBadge = m.styles.badgeWarn.Render("ARMED      ")
+			rulesBadge = m.styles.badgeWarn.Render("ARMED    ")
 		}
-		lastHook := "not seen yet"
+		lastHook := "not seen"
 		if a.LastSeenAt > 0 {
 			lastHook = formatAgeShort(time.Since(time.UnixMilli(a.LastSeenAt))) + " ago"
 		} else if !a.Docked {
 			lastHook = "—"
 		}
-		row := fmt.Sprintf("%-18s %s %s %-18s %d",
-			truncateEllipsis(firstNonEmpty(a.Label, a.ID), 18),
+		row := fmt.Sprintf("%-16s %s %s %s",
+			truncateEllipsis(firstNonEmpty(a.Label, a.ID), 16),
 			brainBadge,
 			rulesBadge,
-			truncateEllipsis(lastHook, 18),
-			a.Calls,
+			truncateEllipsis(lastHook, max(leftW-40, 10)),
 		)
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -78,13 +78,12 @@ func (m Model) renderAgentsTab(width, height int) string {
 		}
 	}
 
-	if m.expanded {
-		lines = append(lines, "", m.renderAgentDetail(m.snap.Agents[cur], innerW))
-	}
-	return lipgloss.NewStyle().Padding(0, 2).Render(strings.Join(lines, "\n"))
+	master := strings.Join(lines, "\n")
+	detail := m.renderAgentDetailBody(m.snap.Agents[cur], rightW)
+	return lipgloss.NewStyle().Padding(0, 2).Render(m.renderMasterDetail(innerW, height, master, detail))
 }
 
-func (m Model) renderAgentDetail(a AgentItem, width int) string {
+func (m Model) renderAgentDetailBody(a AgentItem, width int) string {
 	hooksState := "unknown"
 	if a.HooksEnabled != nil {
 		if *a.HooksEnabled {
@@ -93,33 +92,52 @@ func (m Model) renderAgentDetail(a AgentItem, width int) string {
 			hooksState = "disabled"
 		}
 	}
-	nextAction := "Connected and protected."
+	nextAction := "Connected and protected. Press Enter to reconcile/update."
 	switch {
 	case !a.Docked:
-		nextAction = "nektar setup " + SanitizeText(a.ID)
+		nextAction = "Press Enter to connect & arm " + SanitizeText(firstNonEmpty(a.Label, a.ID))
 	case a.Docked && a.LastSeenAt == 0 && a.HooksEnabled != nil && *a.HooksEnabled:
 		nextAction = "Restart " + SanitizeText(firstNonEmpty(a.Label, a.ID)) + " once so hooks fire."
 	case !a.RulesArmed:
-		nextAction = "nektar protect " + SanitizeText(a.ID)
+		nextAction = "Press Enter to arm Rules for " + SanitizeText(firstNonEmpty(a.Label, a.ID))
 	}
-	return m.styles.gutterAccent.Width(width).Render(strings.Join([]string{
+	return strings.Join([]string{
 		m.styles.sectionTitle.Render("Agent · " + SanitizeText(firstNonEmpty(a.Label, a.ID))),
-		m.styles.label.Render("Status ") + m.styles.value.Render(fmt.Sprintf("health=%s · hooks=%s · calls=%d", firstNonEmpty(SanitizeText(a.Health), "ready"), hooksState, a.Calls)),
-		m.styles.label.Render("Next   ") + m.styles.keyHint.Render(nextAction),
-	}, "\n"))
+		"",
+		m.styles.label.Render("Health  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(a.Health), "ready")),
+		m.styles.label.Render("Hooks   ") + m.styles.value.Render(fmt.Sprintf("%s · %d sessions", hooksState, a.Calls)),
+		m.styles.label.Render("Action  ") + m.styles.keyHint.Render(truncateEllipsis(nextAction, max(width-10, 16))),
+	}, "\n")
 }
 
 func (m Model) renderSettingsTab(width, height int) string {
 	innerW := max(width-4, 52)
-	summary := m.renderSettingsOverview(innerW)
+	leftW, rightW := m.splitWidths(innerW)
 	subBar := m.renderSettingsSubBar(innerW)
 
+	if m.isSplitLayout(innerW) {
+		listH := max(height-3, 5)
+		var master string
+		if m.settingsSubView == 1 {
+			master = m.renderHubsList(leftW, listH)
+		} else {
+			master = m.renderDoctorChecksList(leftW, listH, false)
+		}
+		detail := m.renderSettingsOverview(rightW)
+		if m.settingsSubView == 0 && len(m.snap.Doctor.Checks) > 0 {
+			c := m.snap.Doctor.Checks[clampInt(m.cursors[TabSettings], 0, len(m.snap.Doctor.Checks)-1)]
+			detail += "\n\n" + m.renderDoctorCheckDetail(c, rightW)
+		}
+		return lipgloss.NewStyle().Padding(0, 2).Render(subBar + "\n\n" + m.renderMasterDetail(innerW, listH, master, detail))
+	}
+
+	summary := m.renderSettingsOverview(innerW)
 	listH := max(height-lipgloss.Height(summary)-4, 4)
 	var body string
 	if m.settingsSubView == 1 {
 		body = m.renderHubsList(innerW, listH)
 	} else {
-		body = m.renderDoctorChecksList(innerW, listH)
+		body = m.renderDoctorChecksList(innerW, listH, m.expanded)
 	}
 	return lipgloss.NewStyle().Padding(0, 2).Render(summary + "\n\n" + subBar + "\n" + body)
 }
@@ -189,14 +207,14 @@ func (m Model) renderSettingsSubBar(width int) string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
-func (m Model) renderDoctorChecksList(width, maxHeight int) string {
+func (m Model) renderDoctorChecksList(width, maxHeight int, inlineDetail bool) string {
 	checks := m.snap.Doctor.Checks
 	if len(checks) == 0 {
 		return m.styles.muted.Render("  Press d to run live health diagnostics.")
 	}
 	cur := clampInt(m.cursors[TabSettings], 0, len(checks)-1)
 	maxRows := max(maxHeight-1, 3)
-	if m.expanded {
+	if inlineDetail {
 		maxRows = max(maxRows-4, 2)
 	}
 	start := max(cur-maxRows+1, 0)
@@ -205,25 +223,28 @@ func (m Model) renderDoctorChecksList(width, maxHeight int) string {
 	lines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		c := checks[i]
-		row := fmt.Sprintf("%s %-20s %s", m.renderDoctorStatus(c.Status), truncateEllipsis(c.Name, 20), truncateEllipsis(c.Detail, max(width-34, 16)))
+		row := fmt.Sprintf("%s %-18s %s", m.renderDoctorStatus(c.Status), truncateEllipsis(c.Name, 18), truncateEllipsis(c.Detail, max(width-30, 14)))
 		if i == cur {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
 		} else {
 			lines = append(lines, m.styles.rowNormal.Render("  "+row))
 		}
 	}
-	if !m.expanded {
+	if !inlineDetail {
 		return strings.Join(lines, "\n")
 	}
-	c := checks[cur]
+	return strings.Join(lines, "\n") + "\n\n" + m.styles.gutterAccent.Width(width).Render(m.renderDoctorCheckDetail(checks[cur], width))
+}
+
+func (m Model) renderDoctorCheckDetail(c DoctorCheckItem, width int) string {
 	detailLines := []string{
 		m.styles.sectionTitle.Render("Check · " + SanitizeText(c.Name)),
-		m.styles.value.Render(truncateEllipsis(c.Detail, max(width*2-12, 80))),
+		m.styles.value.Render(truncateEllipsis(c.Detail, max(width*2-8, 60))),
 	}
 	if len(m.snap.Doctor.NextSteps) > 0 {
-		detailLines = append(detailLines, m.styles.keyHint.Render("Next: ")+m.styles.value.Render(truncateEllipsis(m.snap.Doctor.NextSteps[0], max(width-14, 20))))
+		detailLines = append(detailLines, m.styles.keyHint.Render("Next: ")+m.styles.value.Render(truncateEllipsis(m.snap.Doctor.NextSteps[0], max(width-10, 16))))
 	}
-	return strings.Join(lines, "\n") + "\n\n" + m.styles.gutterAccent.Width(width).Render(strings.Join(detailLines, "\n"))
+	return strings.Join(detailLines, "\n")
 }
 
 func (m Model) renderDoctorStatus(st string) string {

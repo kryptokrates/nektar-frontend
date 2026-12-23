@@ -92,12 +92,13 @@ type Config struct {
 	MemoryURL       string
 	MemoryToken     string
 	InitialTab      TabID
-	SkipIntro       bool
-	InlineMode      bool
-	DisableSSE      bool
-	RefreshInterval time.Duration
+	SkipIntro        bool
+	InlineMode       bool
+	DisableSSE       bool
+	AutoStartEngines bool
+	RefreshInterval  time.Duration
 
-	// Optional local host callbacks injected by cmd/nektar so internal/tui stays decoupled.
+	// Optional local host callbacks injected by nektar so tui stays decoupled.
 	LoadTriggers       func() []TriggerStat
 	DetectArmedClients func() []string
 	LoadDiscipline     func() DisciplineInfo
@@ -106,6 +107,7 @@ type Config struct {
 	OpenProofCard      func(ctx context.Context) (string, error)
 	CopyHandoff        func(ctx context.Context) (string, error)
 	StartEngines       func(ctx context.Context) (string, error)
+	ConnectAgent       func(ctx context.Context, agentID string) (string, error)
 }
 
 // Snapshot is an immutable point-in-time aggregate of both local daemons + local state.
@@ -445,5 +447,6 @@ type DataSource interface {
 	OpenProofCard(ctx context.Context) (string, error)
 	CopyHandoff(ctx context.Context) (string, error)
 	StartEngines(ctx context.Context) (string, error)
+	ConnectAgent(ctx context.Context, agentID string) (string, error)
 	SubscribeEvents(ctx context.Context) (<-chan ActivityEvent, error)
 }

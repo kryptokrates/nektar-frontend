@@ -90,9 +90,10 @@ func (m Model) renderRulesList(width, maxHeight int) string {
 		return strings.Join(lines, "\n")
 	}
 
+	leftW, rightW := m.splitWidths(width)
 	cur := clampInt(m.cursors[TabRules], 0, len(m.snap.Rules)-1)
 	budget := max(maxHeight-1, 4)
-	if m.expanded {
+	if !m.isSplitLayout(width) && m.expanded {
 		budget = max(budget-6, 3)
 	}
 
@@ -105,11 +106,11 @@ func (m Model) renderRulesList(width, maxHeight int) string {
 	lastCat := ""
 	selectedVisualIdx := 0
 
-	whyColW := 30
-	if width < 78 {
-		whyColW = 0
+	whyColW := 0
+	if !m.isSplitLayout(width) && leftW >= 78 {
+		whyColW = 30
 	}
-	titleW := max(width-14-whyColW, 20)
+	titleW := max(leftW-14-whyColW, 18)
 
 	for i, r := range m.snap.Rules {
 		cat := firstNonEmpty(r.Category, ruleCatCustom)
@@ -158,13 +159,10 @@ func (m Model) renderRulesList(width, maxHeight int) string {
 		lines = append(lines, m.styles.subtle.Render(fmt.Sprintf("  ↓ %d more rules (use ↑/↓ to scroll)", len(m.snap.Rules)-cur-1)))
 	}
 
-	if !m.expanded {
-		return strings.Join(lines, "\n")
-	}
-
+	master := strings.Join(lines, "\n")
 	r := m.snap.Rules[cur]
-	detailLines := m.renderRuleDetailCard(r, width)
-	return strings.Join(lines, "\n") + "\n\n" + m.styles.gutterAccent.Width(width).Render(strings.Join(detailLines, "\n"))
+	detail := strings.Join(m.renderRuleDetailCard(r, rightW), "\n")
+	return m.renderMasterDetail(width, maxHeight, master, detail)
 }
 
 func (m Model) renderRuleDetailCard(r RuleItem, width int) []string {
@@ -207,12 +205,14 @@ func (m Model) renderRuleBadge(badge string) string {
 }
 
 func (m Model) renderRulesPacksAndTriggers(width, maxHeight int) string {
+	leftW, rightW := m.splitWidths(width)
 	trigLines := m.renderTriggerLines()
 	packLines := []string{
 		"",
 		m.styles.sectionTitle.Render(fmt.Sprintf("1-Click Protection Packs (%d)", len(m.snap.Packs))) +
 			m.styles.subtle.Render("  (↑/↓ select · Enter turn on)"),
 	}
+	var detail string
 	if len(m.snap.Packs) == 0 {
 		packLines = append(packLines, m.styles.muted.Render("  No built-in packs found."))
 	} else {
@@ -220,11 +220,11 @@ func (m Model) renderRulesPacksAndTriggers(width, maxHeight int) string {
 		maxRows := max(maxHeight-len(trigLines)-3, 3)
 		start := max(cur-maxRows+1, 0)
 		end := min(start+maxRows, len(m.snap.Packs))
-		descW := max(width-34, 18)
+		descW := max(leftW-30, 14)
 		for i := start; i < end; i++ {
 			p := m.snap.Packs[i]
-			row := fmt.Sprintf("%-28s %s",
-				truncateEllipsis(firstNonEmpty(p.Label, p.ID), 28),
+			row := fmt.Sprintf("%-24s %s",
+				truncateEllipsis(firstNonEmpty(p.Label, p.ID), 24),
 				m.styles.muted.Render(truncateEllipsis(firstNonEmpty(p.Summary, p.Hint), descW)),
 			)
 			if i == cur {
@@ -233,8 +233,18 @@ func (m Model) renderRulesPacksAndTriggers(width, maxHeight int) string {
 				packLines = append(packLines, m.styles.rowNormal.Render("  "+row))
 			}
 		}
+		sel := m.snap.Packs[cur]
+		detail = strings.Join([]string{
+			m.styles.sectionTitle.Render(SanitizeText(firstNonEmpty(sel.Label, sel.ID))),
+			m.styles.label.Render("Pack ID ") + m.styles.value.Render(SanitizeText(sel.ID)),
+			"",
+			m.styles.value.Render(truncateEllipsis(firstNonEmpty(sel.Summary, sel.Hint, "Built-in deterministic safety pack."), max(rightW*3, 60))),
+			"",
+			m.styles.keyHint.Render("Press Enter") + m.styles.muted.Render(" to turn on this protection pack now"),
+		}, "\n")
 	}
-	return strings.Join(append(trigLines, packLines...), "\n")
+	master := strings.Join(append(trigLines, packLines...), "\n")
+	return m.renderMasterDetail(width, maxHeight, master, detail)
 }
 
 func (m Model) renderTriggerLines() []string {

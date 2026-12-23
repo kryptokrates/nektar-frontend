@@ -470,6 +470,17 @@ func (m Model) triggerStartEngines() (tea.Model, tea.Cmd) {
 	return m, m.runActionCmd("Up", m.ds.StartEngines, true)
 }
 
+func (m Model) triggerConnectAgent(agentID string) (tea.Model, tea.Cmd) {
+	if m.ds == nil {
+		return m, nil
+	}
+	label := firstNonEmpty(agentID, "AI agents")
+	m.setToast("Connecting & protecting "+label+"…", false)
+	return m, m.runActionCmd("Setup", func(ctx context.Context) (string, error) {
+		return m.ds.ConnectAgent(ctx, agentID)
+	}, true)
+}
+
 func (m Model) triggerEscalationDecision(approve bool) (tea.Model, tea.Cmd) {
 	if m.ds == nil || len(m.snap.Escalations) == 0 {
 		return m, nil

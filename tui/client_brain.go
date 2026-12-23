@@ -329,6 +329,14 @@ func (d *HTTPDataSource) StartEngines(ctx context.Context) (string, error) {
 	return d.cfg.StartEngines(ctx)
 }
 
+// ConnectAgent wires or reconciles one detected AI agent via the host callback.
+func (d *HTTPDataSource) ConnectAgent(ctx context.Context, agentID string) (string, error) {
+	if d.cfg.ConnectAgent == nil {
+		return "", errors.New("run `nektar setup` to connect your AI agents")
+	}
+	return d.cfg.ConnectAgent(ctx, agentID)
+}
+
 // SubscribeEvents streams live Server-Sent Events from nektar-memory /events over loopback.
 func (d *HTTPDataSource) SubscribeEvents(ctx context.Context) (<-chan ActivityEvent, error) {
 	cleanBase := strings.TrimRight(strings.TrimSpace(d.cfg.MemoryURL), "/")
