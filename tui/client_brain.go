@@ -1,12 +1,9 @@
 package tui
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -81,6 +78,9 @@ func (d *HTTPDataSource) fetchBrainSpacesAndSessions(ctx context.Context, mu *sy
 				if cm.Space == "" {
 					cm.Space = spName
 				}
+				if cm.Timestamp == 0 {
+					cm.Timestamp = spWrap.Spaces[i].UpdatedAt
+				}
 				commits = append(commits, cm)
 			}
 		}
@@ -154,88 +154,45 @@ func (d *HTTPDataSource) fetchBrainHistoryAndAgents(ctx context.Context, mu *syn
 	snap.VaultAudit = vaWrap.Entries
 }
 
-// ListTodos loads open todos across all Spaces (GET /v1/todos).
-func (d *HTTPDataSource) ListTodos(ctx context.Context) ([]TodoItem, error) {
-	var out struct {
-		Todos []TodoItem `json:"todos"`
+// fetchBrainDoors loads secret-free {{NAME}} Secret Door handles across active Spaces (never secret values).
+func (d *HTTPDataSource) fetchBrainDoors(ctx context.Context, spaces []string) []DoorHandleItem {
+	seen := make(map[string]bool)
+	var out []DoorHandleItem
+	for _, sp := range spaces {
+		var wrap struct {
+			OK   bool `json:"ok"`
+			Hall struct {
+				Doors []DoorHandleItem `json:"doors"`
+			} `json:"hall"`
+		}
+		path := "/v1/doors/" + url.PathEscape(sp)
+		if d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, path, nil, &wrap) != nil {
+			continue
+		}
+		for _, door := range wrap.Hall.Doors {
+			name := strings.TrimSpace(door.Name)
+			if name == "" {
+				continue
+			}
+			key := sp + "\x00" + name
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			door.Space = sp
+			out = append(out, door)
+		}
 	}
-	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, "/v1/todos", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Todos, nil
+	slices.SortFunc(out, func(a, b DoorHandleItem) int {
+		if a.Space != b.Space {
+			return strings.Compare(a.Space, b.Space)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
 }
 
-// AddTodo appends a todo to a Space's todos.md (POST /v1/todos).
-func (d *HTTPDataSource) AddTodo(ctx context.Context, space, text string) (string, error) {
-	sp := firstNonEmpty(space, "personal")
-	body := map[string]any{"space": sp, "text": strings.TrimSpace(text)}
-	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/v1/todos", body, nil); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Added todo to %s: %s", sp, truncateEllipsis(text, 44)), nil
-}
-
-// CompleteTodo ticks a todo (POST /v1/todos/done).
-func (d *HTTPDataSource) CompleteTodo(ctx context.Context, space, id string) (string, error) {
-	var res struct {
-		Todo TodoItem `json:"todo"`
-	}
-	body := map[string]any{"space": space, "id": id}
-	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/v1/todos/done", body, &res); err != nil {
-		return "", err
-	}
-	return "Done: " + truncateEllipsis(res.Todo.Text, 50), nil
-}
-
-// SellSpace syncs ONLY Public-zone (level 0) notes from Brain to the Space's Law Book on :18420
-// and publishes a pay-per-answer BRC-105 offer strictly capped at maxPublicTier=0.
-func (d *HTTPDataSource) SellSpace(ctx context.Context, space string, priceSats uint64) (string, error) {
-	sp := strings.TrimSpace(space)
-	if sp == "" || priceSats == 0 {
-		return "", errors.New("space and positive price in sats are required")
-	}
-	var synced struct {
-		Shard       string `json:"shard"`
-		PublicCount int    `json:"publicCount"`
-		Synced      int    `json:"synced"`
-	}
-	syncPath := "/v1/spaces/" + url.PathEscape(sp) + "/sync-public"
-	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, syncPath, map[string]any{}, &synced); err != nil {
-		return "", err
-	}
-	if synced.PublicCount == 0 {
-		return "", errors.New("nothing to sell yet — only Public notes can be sold; mark notes Public first")
-	}
-	shard := firstNonEmpty(synced.Shard, sanitizeSellShard(sp))
-	pubBody := map[string]any{
-		"shard":            shard,
-		"offerId":          shard,
-		"title":            sp,
-		"summary":          fmt.Sprintf("Verified answers from %d Public note(s) in %s", synced.PublicCount, sp),
-		"maxPublicTier":    0,
-		"verdictPriceSats": priceSats,
-		"tunnel":           true,
-	}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, "/v1/offers/publish", pubBody, nil); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Selling %s (%d Public notes) for %d sats/answer", sp, synced.PublicCount, priceSats), nil
-}
-
-// StopSellingSpace revokes a published paid offer for a Space (DELETE /v1/offers/revoke).
-func (d *HTTPDataSource) StopSellingSpace(ctx context.Context, offer SellingSpaceItem) (string, error) {
-	body := map[string]any{
-		"hubUrl":  offer.HubURL,
-		"offerId": offer.OfferID,
-		"shard":   offer.Space,
-	}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodDelete, "/v1/offers/revoke", body, nil); err != nil {
-		return "", err
-	}
-	return "Stopped selling " + firstNonEmpty(offer.Space, offer.OfferID), nil
-}
-
-// Recall executes a live Brain search over POST /v1/recall.
+// Recall executes a live Brain search over POST /v1/recall (passing cwd for <2ms live drift checks).
 func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error) {
 	if limit <= 0 {
 		limit = 15
@@ -243,6 +200,7 @@ func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit 
 	body := map[string]any{
 		"query":                strings.TrimSpace(query),
 		"space":                strings.TrimSpace(space),
+		"cwd":                  strings.TrimSpace(d.cfg.CWD),
 		"limit":                limit,
 		"allowUnanchoredDraft": true,
 		"ownerView":            true,
@@ -256,8 +214,78 @@ func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit 
 	return out.Notes, nil
 }
 
-// ListSpaceTree loads a Space's GitHub-style file tree and recent edit history
-// over GET /v1/spaces/{space}/tree.
+// ListSpaceNotes loads notes for one Space with live freshness/drift annotations (GET /v1/spaces/{space}/notes).
+func (d *HTTPDataSource) ListSpaceNotes(ctx context.Context, space string, limit int) ([]RecallNote, error) {
+	sp := strings.TrimSpace(space)
+	if sp == "" {
+		return nil, errors.New("no space selected")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	var out struct {
+		Notes []RecallNote `json:"notes"`
+	}
+	path := fmt.Sprintf("/v1/spaces/%s/notes?limit=%d", url.PathEscape(sp), limit)
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	for i := range out.Notes {
+		if out.Notes[i].Space == "" {
+			out.Notes[i].Space = sp
+		}
+	}
+	return out.Notes, nil
+}
+
+// ForgetNote evicts a bad or outdated note from active recall via :18422 /mcp hygiene(action="forget")
+// while preserving append-only audit history.
+func (d *HTTPDataSource) ForgetNote(ctx context.Context, space string, seq int64) (string, error) {
+	sp := strings.TrimSpace(space)
+	if sp == "" || seq <= 0 {
+		return "", errors.New("select a saved note with a sequence number to forget")
+	}
+	rpcReq := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "hygiene",
+			"arguments": map[string]any{
+				"action": "forget",
+				"space":  sp,
+				"seq":    seq,
+			},
+		},
+	}
+	var rpcResp struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/mcp", rpcReq, &rpcResp); err != nil {
+		return "", err
+	}
+	if rpcResp.Error != nil && strings.TrimSpace(rpcResp.Error.Message) != "" {
+		return "", errors.New(strings.TrimSpace(rpcResp.Error.Message))
+	}
+	if rpcResp.Result.IsError {
+		msg := "could not forget note"
+		if len(rpcResp.Result.Content) > 0 && strings.TrimSpace(rpcResp.Result.Content[0].Text) != "" {
+			msg = strings.TrimSpace(rpcResp.Result.Content[0].Text)
+		}
+		return "", errors.New(msg)
+	}
+	return fmt.Sprintf("Forgot %s #%d from active recall", sp, seq), nil
+}
+
+// ListSpaceTree loads a Space's file tree and recent edit history over GET /v1/spaces/{space}/tree.
 func (d *HTTPDataSource) ListSpaceTree(ctx context.Context, space string) (SpaceTree, error) {
 	sp := strings.TrimSpace(space)
 	if sp == "" {
@@ -272,8 +300,7 @@ func (d *HTTPDataSource) ListSpaceTree(ctx context.Context, space string) (Space
 }
 
 // ReadSpaceFile returns the decrypted text of one file. Locked Vault files are only read when
-// reveal is true (explicit owner action): whole-file secrets via the audited vault reader,
-// otherwise via GET /v1/spaces/{space}/file?locked=1.
+// reveal is true (explicit owner action) and are never cached outside revealText.
 func (d *HTTPDataSource) ReadSpaceFile(ctx context.Context, space string, file SpaceFile, reveal bool) (string, error) {
 	sp := strings.TrimSpace(space)
 	locked := file.Level >= 80
@@ -328,10 +355,11 @@ func (d *HTTPDataSource) Remember(ctx context.Context, space, text string) (stri
 	if cleanText == "" {
 		return "", errors.New("note text cannot be empty")
 	}
-	sp := firstNonEmpty(space, "personal")
+	sp := firstNonEmpty(space, cwdRepoSlug(d.cfg.CWD), "personal")
 	body := map[string]any{
 		"space":  sp,
 		"text":   cleanText,
+		"cwd":    strings.TrimSpace(d.cfg.CWD),
 		"source": "nektar-tui",
 	}
 	var res struct {
@@ -357,317 +385,72 @@ func (d *HTTPDataSource) Undo(ctx context.Context, captureID string) (string, er
 	return fmt.Sprintf("Undid auto-save in %s: %s", firstNonEmpty(res.Space, "brain"), truncateEllipsis(res.Preview, 44)), nil
 }
 
-// SyncNow triggers an immediate multi-device sync cycle on :18420.
-func (d *HTTPDataSource) SyncNow(ctx context.Context) (string, error) {
-	var res map[string]any
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, "/v1/sync/now", map[string]any{}, &res); err != nil {
-		return "", err
+func mergeCompanionDoctorChecks(snap *Snapshot) {
+	if !snap.BrainEngine.Online {
+		return
 	}
-	return "Device sync completed", nil
-}
-
-// RunDoctor triggers live health checks on :18420.
-func (d *HTTPDataSource) RunDoctor(ctx context.Context) (DoctorSnapshot, error) {
-	var raw struct {
-		Verdict   string            `json:"verdict"`
-		Checks    []DoctorCheckItem `json:"checks"`
-		NextSteps []string          `json:"nextSteps"`
+	snap.Doctor.Available = true
+	if snap.Doctor.Verdict == "" {
+		snap.Doctor.Verdict = "green"
 	}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, "/v1/doctor", map[string]any{}, &raw); err != nil {
-		return DoctorSnapshot{}, err
-	}
-	return DoctorSnapshot{
-		Available: true,
-		Verdict:   firstNonEmpty(raw.Verdict, "green"),
-		Checks:    raw.Checks,
-		NextSteps: raw.NextSteps,
-	}, nil
-}
-
-// DecideEscalation approves or denies a pending operator escalation on :18420.
-func (d *HTTPDataSource) DecideEscalation(ctx context.Context, id string, approve bool) (string, error) {
-	path := "/v1/escalations/" + url.PathEscape(strings.TrimSpace(id)) + "/decide"
-	body := map[string]any{"approve": approve, "note": "decided via nektar-tui"}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, path, body, nil); err != nil {
-		return "", err
-	}
-	if approve {
-		return "Allowed escalation " + truncateEllipsis(id, 16), nil
-	}
-	return "Denied escalation " + truncateEllipsis(id, 16) + " (signed DENIED receipt logged)", nil
-}
-
-// VerifyToken checks a literal nektarr1.* receipt token against local :18420 /v1/verify/{token}.
-func (d *HTTPDataSource) VerifyToken(ctx context.Context, token string) (string, error) {
-	clean := strings.TrimSpace(token)
-	if clean == "" {
-		return "", errors.New("no nektarr1.* receipt token on this entry")
-	}
-	var res struct {
-		OK      bool   `json:"ok"`
-		Verdict string `json:"verdict"`
-		Reason  string `json:"reason"`
-	}
-	path := "/v1/verify/" + url.PathEscape(clean)
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, path, nil, &res); err != nil {
-		return "", err
-	}
-	if !res.OK {
-		return "", fmt.Errorf("receipt invalid: %s", firstNonEmpty(res.Reason, res.Verdict))
-	}
-	return "Receipt verified offline: " + firstNonEmpty(res.Verdict, "VALID"), nil
-}
-
-// ApplyPack arms a built-in zero-Datalog safety pack via POST /v1/ilang/packs/{id}/apply.
-func (d *HTTPDataSource) ApplyPack(ctx context.Context, packID string) (string, error) {
-	id := firstNonEmpty(packID, "soul_baseline")
-	path := "/v1/ilang/packs/" + url.PathEscape(id) + "/apply"
-	body := map[string]any{"shard": defaultRulesSpace, "seedStarterRules": true}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, path, body, nil); err != nil {
-		return "", err
-	}
-	return "Armed rule pack " + id, nil
-}
-
-// BackupNow triggers an immediate encrypted WAL-safe backup on :18420.
-func (d *HTTPDataSource) BackupNow(ctx context.Context) (string, error) {
-	var res map[string]any
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, "/v1/autonomy/backup", map[string]any{}, &res); err != nil {
-		return "", err
-	}
-	return "Encrypted backup completed", nil
-}
-
-// SetKillSwitch toggles the local emergency kill switch on :18420.
-func (d *HTTPDataSource) SetKillSwitch(ctx context.Context, enabled bool) (string, error) {
-	body := map[string]bool{"enabled": enabled}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, "/v1/automation/kill", body, nil); err != nil {
-		return "", err
-	}
-	if enabled {
-		return "Kill switch ENGAGED", nil
-	}
-	return "Kill switch cleared", nil
-}
-
-// SetMode switches the local operating mode (Guardrail | Strict | Freeze | Offline).
-func (d *HTTPDataSource) SetMode(ctx context.Context, mode RuleMode, arg string) (string, error) {
-	if d.cfg.SetMode == nil {
-		return "Mode set to " + string(mode), nil
-	}
-	return d.cfg.SetMode(ctx, mode, arg)
-}
-
-// OpenProofCard invokes the configured Proof Card opener callback.
-func (d *HTTPDataSource) OpenProofCard(ctx context.Context) (string, error) {
-	if d.cfg.OpenProofCard == nil {
-		return "", errors.New("proof card opener unavailable — run `nektar proof`")
-	}
-	return d.cfg.OpenProofCard(ctx)
-}
-
-// CopyHandoff builds and copies a secret-safe agent handoff packet to the clipboard.
-func (d *HTTPDataSource) CopyHandoff(ctx context.Context) (string, error) {
-	if d.cfg.CopyHandoff == nil {
-		return "", errors.New("handoff generator unavailable — run `nektar handoff -copy`")
-	}
-	return d.cfg.CopyHandoff(ctx)
-}
-
-// StartEngines boots local background daemons via the host callback.
-func (d *HTTPDataSource) StartEngines(ctx context.Context) (string, error) {
-	if d.cfg.StartEngines == nil {
-		return "", errors.New("run `nektar up` to start background engines")
-	}
-	return d.cfg.StartEngines(ctx)
-}
-
-// ConnectAgent wires or reconciles one detected AI agent via the host callback.
-func (d *HTTPDataSource) ConnectAgent(ctx context.Context, agentID string) (string, error) {
-	if d.cfg.ConnectAgent == nil {
-		return "", errors.New("run `nektar setup` to connect your AI agents")
-	}
-	return d.cfg.ConnectAgent(ctx, agentID)
-}
-
-// SubscribeEvents streams live Server-Sent Events from nektar-memory /events over loopback.
-func (d *HTTPDataSource) SubscribeEvents(ctx context.Context) (<-chan ActivityEvent, error) {
-	cleanBase := strings.TrimRight(strings.TrimSpace(d.cfg.MemoryURL), "/")
-	if cleanBase == "" || !isLoopbackEndpointURL(cleanBase) {
-		return nil, fmt.Errorf("refusing non-loopback SSE URL %q", d.cfg.MemoryURL)
-	}
-	ch := make(chan ActivityEvent, 32)
-	go d.runSSELoop(ctx, cleanBase+"/events", ch)
-	return ch, nil
-}
-
-// StreamEventsNDJSON pipes live Brain SSE events as newline-delimited JSON to w (`nektar-tui --stream-json`).
-func (d *HTTPDataSource) StreamEventsNDJSON(ctx context.Context, w io.Writer) error {
-	ch, err := d.SubscribeEvents(ctx)
-	if err != nil {
-		return err
-	}
-	enc := json.NewEncoder(w)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case ev, ok := <-ch:
-			if !ok {
-				return nil
-			}
-			if err := enc.Encode(map[string]any{
-				"at":      ev.At.UTC().Format(time.RFC3339),
-				"kind":    ev.Kind,
-				"topic":   ev.Topic,
-				"summary": ev.Summary,
-			}); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-// FormatStatusLine builds a compact 1-line summary suitable for Claude Code's /statusline
-// (`nektar-tui --line` / `nektar status --line`) and the persistent bottom status bar.
-func FormatStatusLine(snap Snapshot) string {
-	dot := "○"
-	if snap.RulesEngine.Online || snap.BrainEngine.Online {
-		dot = "●"
-	}
-	mode := snap.ActiveMode
-	if mode == "" {
-		mode = ModeGuardrail
-	}
-	parts := []string{dot + " nektar"}
-	if snap.RulesEngine.KillSwitch {
-		parts = append(parts, "KILL")
-	} else {
-		parts = append(parts, string(mode))
-	}
-	if snap.BrainEngine.Online {
-		totalNotes := snap.Hygiene.PublicNotes + snap.Hygiene.WorkingMemoryNotes + snap.Hygiene.LockedVaultNotes
-		if snap.Hygiene.Available {
-			notePart := fmt.Sprintf("Brain %d", totalNotes)
-			if snap.Hygiene.DriftedNotes > 0 {
-				notePart += fmt.Sprintf(" (%d drifted)", snap.Hygiene.DriftedNotes)
-			}
-			parts = append(parts, notePart)
-		} else {
-			parts = append(parts, fmt.Sprintf("Brain %d spaces", len(snap.Spaces)))
-		}
-	} else {
-		parts = append(parts, "Brain idle")
-	}
-	if len(snap.ArmedRules) > 0 {
-		parts = append(parts, "Rules ARMED")
-	} else if snap.RulesEngine.Online {
-		parts = append(parts, fmt.Sprintf("Rules %d", len(snap.Rules)))
-	} else {
-		parts = append(parts, "Rules idle")
-	}
-	if len(snap.UndoQueue) > 0 {
-		parts = append(parts, "Undo "+formatCountdown(snap.UndoQueue[0].RemainingSec))
-	}
-	if len(snap.Escalations) > 0 {
-		parts = append(parts, fmt.Sprintf("Escalations %d", len(snap.Escalations)))
-	}
-	return strings.Join(parts, " · ")
-}
-
-func (d *HTTPDataSource) runSSELoop(ctx context.Context, endpoint string, ch chan<- ActivityEvent) {
-	defer close(ch)
-	streamClient := &http.Client{}
-	backoff := time.Second
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		err := d.consumeSingleSSE(ctx, streamClient, endpoint, ch)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			backoff = time.Second
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-			if backoff < 10*time.Second {
-				backoff *= 2
-			}
-		}
-	}
-}
-
-func (d *HTTPDataSource) consumeSingleSSE(ctx context.Context, hc *http.Client, endpoint string, ch chan<- ActivityEvent) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "text/event-stream")
-	if tok := strings.TrimSpace(d.cfg.MemoryToken); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := hc.Do(req) //nolint:gosec // verified loopback in SubscribeEvents above
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("SSE HTTP %d", resp.StatusCode)
-	}
-
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 0, 16<<10), 128<<10)
-	curEvent := "message"
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "event:") {
-			curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+	var seenParts, unseen []string
+	now := time.Now()
+	for _, a := range snap.Agents {
+		if !a.Docked {
 			continue
 		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		rawData := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if curEvent == "connected" || rawData == "" {
-			continue
-		}
-		ev := ActivityEvent{
-			At:      time.Now(),
-			Kind:    "sse",
-			Topic:   SanitizeText(curEvent),
-			Summary: summarizeSSEPayload(curEvent, rawData),
-		}
-		select {
-		case ch <- ev:
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		lbl := firstNonEmpty(a.Label, a.ID)
+		if a.LastSeenAt > 0 {
+			seenParts = append(seenParts, fmt.Sprintf("%s: hook %s ago", lbl, formatAgeShort(now.Sub(time.UnixMilli(a.LastSeenAt)))))
+		} else if a.NeedsRestart() {
+			unseen = append(unseen, lbl)
 		}
 	}
-	return sc.Err()
+	if len(seenParts) > 0 || len(unseen) > 0 {
+		st := "green"
+		detail := strings.Join(seenParts, " · ")
+		if len(unseen) > 0 {
+			if detail != "" {
+				detail += " (restart needed: " + strings.Join(unseen, ", ") + ")"
+			} else {
+				detail = "configured, waiting for first hook: " + strings.Join(unseen, ", ")
+			}
+			st = "amber"
+			snap.Doctor.NextSteps = append(snap.Doctor.NextSteps, "Restart "+strings.Join(unseen, ", ")+" once so pre-tool hooks start firing.")
+		}
+		appendMergedDoctorCheck(&snap.Doctor, DoctorCheckItem{Name: "agents", Status: st, Detail: detail})
+	}
+	if snap.Hygiene.Available {
+		h := snap.Hygiene
+		st := "green"
+		detail := fmt.Sprintf("%d space(s) · Public=%d · Working Memory=%d · Locked Vault=%d · drifted=%d",
+			h.SpacesCount, h.PublicNotes, h.WorkingMemoryNotes, h.LockedVaultNotes, h.DriftedNotes)
+		if h.DriftedNotes > 0 {
+			st = "amber"
+			snap.Doctor.NextSteps = append(snap.Doctor.NextSteps, fmt.Sprintf("Review or forget %d code-drifted note(s) in 2 Brain.", h.DriftedNotes))
+		}
+		if len(h.ConflictBranches) > 0 {
+			st = "amber"
+			detail += " · conflicts=" + strings.Join(h.ConflictBranches, ", ")
+		}
+		appendMergedDoctorCheck(&snap.Doctor, DoctorCheckItem{Name: "memory_hygiene", Status: st, Detail: detail})
+	}
 }
 
-func summarizeSSEPayload(topic, rawData string) string {
-	var m map[string]any
-	if json.Unmarshal([]byte(rawData), &m) != nil {
-		return truncateEllipsis(rawData, 72)
-	}
-	parts := []string{}
-	for _, key := range []string{"space", "shard", "client", "title", "path", "action", "verdict"} {
-		if v, ok := m[key]; ok {
-			if s := SanitizeText(fmt.Sprint(v)); s != "" {
-				parts = append(parts, key+"="+s)
-			}
+func appendMergedDoctorCheck(doc *DoctorSnapshot, item DoctorCheckItem) {
+	for i := range doc.Checks {
+		if strings.EqualFold(doc.Checks[i].Name, item.Name) {
+			doc.Checks[i] = item
+			return
 		}
 	}
-	if len(parts) > 0 {
-		return truncateEllipsis(strings.Join(parts, " · "), 78)
+	doc.Checks = append(doc.Checks, item)
+	if item.Status == "amber" && (doc.Verdict == "" || doc.Verdict == "green") {
+		doc.Verdict = "amber"
 	}
-	return truncateEllipsis(topic+": "+rawData, 78)
+	if item.Status == "red" {
+		doc.Verdict = "red"
+	}
 }
 
 func mergeAccessReceipts(snap *Snapshot) {
@@ -754,8 +537,6 @@ func normalizeSpaceKey(name string) string {
 	return s
 }
 
-// mergeFactSpaces ensures spaces that hold structured Law Book facts (and are not internal
-// proof-* snapshots) appear in Brain -> Spaces even when they have no Markdown notes yet.
 func mergeFactSpaces(snap *Snapshot) {
 	if len(snap.SpaceFacts) == 0 {
 		return

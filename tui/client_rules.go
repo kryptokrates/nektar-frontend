@@ -20,7 +20,6 @@ func (d *HTTPDataSource) TestRule(ctx context.Context, space, input string) (Rul
 	targetSpace := strings.TrimSpace(space)
 	isQueryAtom := looksLikeQueryAtom(clean)
 
-	// Project-space predicate queries or direct Mangle atoms adjudicate straight against :18420.
 	if isQueryAtom || (targetSpace != "" && targetSpace != "safety" && targetSpace != "governance" && strings.Contains(clean, "(") && strings.HasSuffix(clean, ")")) {
 		shard := firstNonEmpty(targetSpace, "safety")
 		t0 := time.Now()
@@ -44,7 +43,7 @@ func (d *HTTPDataSource) TestRule(ctx context.Context, space, input string) (Rul
 			Input:     clean,
 			Space:     shard,
 			Verdict:   firstNonEmpty(verdict, "UNPROVABLE"),
-			Reason:    firstNonEmpty(out.TruthNote, "Adjudicated live against space "+shard),
+			Reason:    firstNonEmpty(out.TruthNote, "Adjudicated live against Space "+shard),
 			Receipt:   out.ReceiptToken,
 			ElapsedMs: time.Since(t0).Milliseconds(),
 		}, nil
@@ -116,7 +115,6 @@ func (d *HTTPDataSource) fetchSpaceRuleBooks(ctx context.Context, shards []strin
 			if len(book.Facts) > 0 {
 				factsBySpace[spaceName] = book.Facts
 			}
-			// Only spaces with actual Business Rules belong under Rules -> PROJECT SPACES.
 			if len(book.Rules) > 0 {
 				books = append(books, book)
 			}
@@ -295,7 +293,7 @@ func buildDisciplineOnlyRules(disc DisciplineInfo) []RuleItem {
 			Badge:         "[GATE]",
 			Category:      ruleCatDiscipline,
 			Title:         "Only edit inside [" + paths + "]",
-			Why:           "Freeze mode (--freeze)",
+			Why:           "Freeze mode (:freeze)",
 			Scope:         "Discipline",
 			PlainSentence: "Your AI is locked to editing files inside [" + paths + "] and cannot touch anything else.",
 		})
@@ -314,6 +312,16 @@ func ruleBadge(kind string) string {
 	}
 }
 
+// isOffHeadlinePack filters Pillar 4 BSV/spend-only packs out of the pure Brain & Rules cockpit.
+func isOffHeadlinePack(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "wallet_spend_guard", "community_md_pool":
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *HTTPDataSource) fetchPacks(ctx context.Context) []PackItem {
 	var wrap struct {
 		OK    bool           `json:"ok"`
@@ -325,12 +333,18 @@ func (d *HTTPDataSource) fetchPacks(ctx context.Context) []PackItem {
 	hints := packCommandHints()
 	out := make([]PackItem, 0, len(wrap.Packs))
 	for _, p := range wrap.Packs {
+		if isOffHeadlinePack(p.ID) {
+			continue
+		}
 		out = append(out, PackItem{
 			ID:      p.ID,
 			Label:   p.Label,
 			Summary: p.Summary,
 			Hint:    firstNonEmpty(hints[p.ID], "nektar protect --pack "+p.ID),
 		})
+	}
+	if len(out) == 0 {
+		return defaultBuiltinPacks()
 	}
 	return out
 }
@@ -340,8 +354,6 @@ func packCommandHints() map[string]string {
 		"soul_baseline":       "nektar protect",
 		"overnight_autopilot": "nektar protect --autopilot",
 		"web_chat_shield":     "nektar protect --web-shield",
-		"wallet_spend_guard":  "nektar protect --spend-limit 50eur",
-		"community_md_pool":   "nektar protect --pack community_md_pool",
 	}
 }
 
@@ -354,28 +366,16 @@ func defaultBuiltinPacks() []PackItem {
 			Hint:    "nektar protect",
 		},
 		{
-			ID:      "overnight_autopilot",
-			Label:   "Overnight Cron & Subagent Guard",
-			Summary: "Guards unattended jobs & subagents: blocks sudo, curl|sh, and config/plugin edits.",
-			Hint:    "nektar protect --autopilot",
-		},
-		{
 			ID:      "web_chat_shield",
 			Label:   "Browser & Messaging Shield",
-			Summary: "Stops prompt injections from webpages or chat gateways from reading secrets or rewriting memory.",
+			Summary: "Stops prompt injections from webpages or chat DMs from reading secrets or rewriting soul.md / MEMORY.md.",
 			Hint:    "nektar protect --web-shield",
 		},
 		{
-			ID:      "wallet_spend_guard",
-			Label:   "Micropayment Spend Guard",
-			Summary: "Enforces spending caps, co-sign quorum, and blocks direct reads of wallet or seed files.",
-			Hint:    "nektar protect --spend-limit 50eur",
-		},
-		{
-			ID:      "community_md_pool",
-			Label:   "Community Skills Anti-Poisoning",
-			Summary: "Anti-poisoning guardrails for shared skills & teaching pools with multi-payer quorum.",
-			Hint:    "nektar protect --pack community_md_pool",
+			ID:      "overnight_autopilot",
+			Label:   "Overnight Cron & Subagent Guard",
+			Summary: "Guards unattended 24/7 jobs & subagents: blocks sudo, curl | sh, and config/plugin tampering.",
+			Hint:    "nektar protect --autopilot",
 		},
 	}
 }

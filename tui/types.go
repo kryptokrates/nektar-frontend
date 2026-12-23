@@ -6,16 +6,16 @@ import (
 	"time"
 )
 
-// TabID identifies one of the five single-word cockpit views.
+// TabID identifies one of the three flat single-word cockpit views (1 Now · 2 Brain · 3 Rules).
 type TabID int
 
 const (
-	TabHome TabID = iota
+	TabNow TabID = iota
 	TabBrain
 	TabRules
-	TabReceipts
-	TabWallet
-	TabAgents
+
+	// TabHome is preserved as an alias for TabNow.
+	TabHome = TabNow
 )
 
 type tabMeta struct {
@@ -25,33 +25,25 @@ type tabMeta struct {
 }
 
 var dashboardTabs = []tabMeta{
-	{ID: TabHome, Key: "1", Label: "Home"},
+	{ID: TabNow, Key: "1", Label: "Now"},
 	{ID: TabBrain, Key: "2", Label: "Brain"},
 	{ID: TabRules, Key: "3", Label: "Rules"},
-	{ID: TabReceipts, Key: "4", Label: "Receipts"},
-	{ID: TabWallet, Key: "5", Label: "Wallet"},
-	{ID: TabAgents, Key: "6", Label: "Agents"},
 }
 
-// ParseTabName maps a CLI --tab or command name (including legacy names) to a TabID.
+// ParseTabName maps a CLI --tab or command name (including legacy names) to one of the 3 flat views.
 func ParseTabName(raw string) TabID {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "brain", "memory", "2":
+	case "brain", "memory", "notes", "spaces", "2":
 		return TabBrain
-	case "rules", "rule", "shield", "3":
+	case "rules", "rule", "shield", "packs", "3":
 		return TabRules
-	case "receipts", "receipt", "proofs", "proof", "history", "traces", "log", "commits", "activity", "4":
-		return TabReceipts
-	case "wallet", "earn", "earnings", "payments":
-		return TabWallet
-	case "agents", "clients", "settings", "health", "sync", "doctor", "config", "5", "6", "7":
-		return TabAgents
 	default:
-		return TabHome
+		return TabNow
 	}
 }
 
-// RuleMode represents the live operating mode cycled with Shift+Tab.
+// RuleMode represents the active rule enforcement posture.
+// Shift+Tab toggles strictly Guardrail <-> Strict; Freeze and Offline are explicit ':' commands.
 type RuleMode string
 
 const (
@@ -61,21 +53,13 @@ const (
 	ModeOffline   RuleMode = "Offline"
 )
 
-var modeCycleOrder = []RuleMode{
-	ModeGuardrail,
-	ModeStrict,
-	ModeFreeze,
-	ModeOffline,
-}
-
-// NextRuleMode advances Shift+Tab cyclically through the 4 modes.
+// NextRuleMode toggles strictly between Guardrail and Strict on Shift+Tab so users never
+// accidentally freeze edits or toggle network connectivity while cycling modes.
 func NextRuleMode(cur RuleMode) RuleMode {
-	for i, m := range modeCycleOrder {
-		if m == cur {
-			return modeCycleOrder[(i+1)%len(modeCycleOrder)]
-		}
+	if cur == ModeStrict {
+		return ModeGuardrail
 	}
-	return ModeGuardrail
+	return ModeStrict
 }
 
 // Config configures the interactive TUI with safe zero-value defaults.
@@ -83,6 +67,7 @@ type Config struct {
 	Version          string
 	Network          string
 	DataDir          string
+	CWD              string
 	JudgeURL         string
 	JudgeToken       string
 	MemoryURL        string
@@ -96,12 +81,17 @@ type Config struct {
 
 	// Optional local host callbacks injected by nektar so tui stays decoupled.
 	LoadTriggers       func() []TriggerStat
+	LoadGateDecisions  func() []GateDecision
 	DetectArmedClients func() []string
 	LoadDiscipline     func() DisciplineInfo
 	IsOffline          func() bool
 	SetMode            func(ctx context.Context, mode RuleMode, arg string) (string, error)
+	ApplyPack          func(ctx context.Context, packID string) (string, error)
 	OpenProofCard      func(ctx context.Context) (string, error)
+	CopyPRProof        func(ctx context.Context, space string) (string, error)
 	CopyHandoff        func(ctx context.Context) (string, error)
+	CopyHandoffSpace   func(ctx context.Context, space string) (string, error)
+	ExportMarkdown     func(ctx context.Context, space, outDir string) (string, error)
 	StartEngines       func(ctx context.Context) (string, error)
 	ConnectAgent       func(ctx context.Context, agentID string) (string, error)
 	TestRule           func(ctx context.Context, space, input string) (RuleTestResult, error)
@@ -119,13 +109,15 @@ type Snapshot struct {
 	UndoQueue      []UndoItem
 	Spaces         []SpaceItem
 	Sessions       []SessionItem
+	Doors          []DoorHandleItem
 	RulesSpace     string
-	Rules          []RuleItem            // System-wide rules applying to all AI agents (kept as Rules for compat)
-	SpaceRuleBooks []SpaceRuleBook       // Project/business Law Books that define at least 1 Space rule
-	SpaceFacts     map[string][]FactItem // Structured ground facts per Space (shown in Brain -> Spaces detail view)
+	Rules          []RuleItem
+	SpaceRuleBooks []SpaceRuleBook
+	SpaceFacts     map[string][]FactItem
 	PolicyRoot     string
 	RulesRoot      string
 	Triggers       []TriggerStat
+	GateDecisions  []GateDecision
 	Packs          []PackItem
 	Discipline     DisciplineInfo
 	Escalations    []EscalationItem
@@ -139,66 +131,7 @@ type Snapshot struct {
 	Doctor         DoctorSnapshot
 	Sync           SyncSnapshot
 	Backup         BackupSnapshot
-	Hubs           []HubItem
 	Metrics        MetricsSnapshot
-	Wallet         WalletSnapshot
-}
-
-// PaymentRecord mirrors one row from nektar-core's settled `payments` ledger (GET /v1/wallet/payments).
-type PaymentRecord struct {
-	ID        int64  `json:"id"`
-	Direction string `json:"direction"` // in | out
-	Sats      uint64 `json:"sats"`
-	Space     string `json:"space"`
-	OfferID   string `json:"offerId"`
-	TxID      string `json:"txid"`
-	Kind      string `json:"kind"` // answer | pool | anchor_fee
-	CreatedAt int64  `json:"createdAt"`
-}
-
-// SpaceEarnings summarizes real settled incoming satoshis per Space.
-type SpaceEarnings struct {
-	Space   string `json:"space"`
-	Answers int    `json:"answers"`
-	Sats    uint64 `json:"sats"`
-}
-
-// PaymentSummary aggregates lifetime, today, and 7-day average daily spend totals.
-type PaymentSummary struct {
-	TotalIn          uint64          `json:"totalIn"`
-	TotalOut         uint64          `json:"totalOut"`
-	TodayIn          uint64          `json:"todayIn"`
-	TodayOut         uint64          `json:"todayOut"`
-	RecentDailySpend uint64          `json:"recentDailySpend"`
-	CountIn          int             `json:"countIn"`
-	CountOut         int             `json:"countOut"`
-	BySpace          []SpaceEarnings `json:"bySpace"`
-}
-
-// SellingSpaceItem joins one active paid offer with settled earnings from `payments`.
-type SellingSpaceItem struct {
-	OfferID   string `json:"offerId"`
-	Space     string `json:"space"`
-	PriceSats uint64 `json:"priceSats"`
-	Answers   int    `json:"answers"`
-	Sats      uint64 `json:"sats"`
-	Active    bool   `json:"active"`
-	HubURL    string `json:"hubUrl"`
-}
-
-// WalletSnapshot holds real BSV wallet balance + settled payments ledger (sats only).
-type WalletSnapshot struct {
-	Available     bool
-	Active        bool
-	FundAddress   string
-	SpendableSats uint64
-	UnprovenSats  uint64
-	TotalSats     uint64
-	UTXOs         int
-	LowAlertSats  uint64
-	Summary       PaymentSummary
-	Payments      []PaymentRecord
-	Selling       []SellingSpaceItem
 }
 
 // RulesEngineInfo holds live status of the :18420 Rules daemon.
@@ -212,10 +145,7 @@ type RulesEngineInfo struct {
 	PolicyHash  string
 	OfflineMode bool
 	KillSwitch  bool
-	BalanceSats uint64
-	UTXOCount   int
 	LawBooks    []string
-	SPVHeight   uint64
 }
 
 // BrainEngineInfo holds live status of the :18422 Brain daemon.
@@ -266,6 +196,39 @@ type UndoItem struct {
 	RemainingSec int    `json:"remainingSec"`
 }
 
+// DoorHandleItem is one secret-free Secret Door placeholder ({{NAME}} -> bsecret://) from GET /v1/doors/{space}.
+type DoorHandleItem struct {
+	Name      string   `json:"name"`
+	Space     string   `json:"space,omitempty"`
+	URI       string   `json:"uri"`
+	Kind      string   `json:"kind,omitempty"`
+	Scope     []string `json:"scope,omitempty"`
+	GrantMode string   `json:"grantMode,omitempty"`
+	Stale     bool     `json:"stale"`
+	Why       string   `json:"why,omitempty"`
+}
+
+// SharePreviewRow describes one item in the Shared vs. Private redaction preview.
+type SharePreviewRow struct {
+	Kind   string `json:"kind"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// SharePreview mirrors nektar-memory POST /v1/share/preview (DryRun=true).
+type SharePreview struct {
+	SourceSpace       string            `json:"sourceSpace"`
+	Title             string            `json:"title"`
+	ReceiptToken      string            `json:"receiptToken,omitempty"`
+	TruthNote         string            `json:"truthNote,omitempty"`
+	SecretsScrubbed   int               `json:"secretsScrubbed"`
+	LockedBlocksKept  int               `json:"lockedBlocksKept"`
+	PrivateNotesKept  int               `json:"privateNotesKept"`
+	Shared            []SharePreviewRow `json:"shared"`
+	KeptPrivate       []SharePreviewRow `json:"keptPrivate"`
+	SanitizedMarkdown string            `json:"sanitizedMarkdown,omitempty"`
+}
+
 // SpaceItem represents a Brain Space from /v1/spaces.
 type SpaceItem struct {
 	Name           string `json:"repo"`
@@ -274,6 +237,7 @@ type SpaceItem struct {
 	CommitCount    int    `json:"commitCount"`
 	FileCount      int    `json:"fileCount"`
 	FragmentCount  int    `json:"fragmentCount"`
+	NoteCount      int    `json:"noteCount"`
 	SettledAnchors int    `json:"settledAnchors"`
 	UpdatedAt      int64  `json:"updatedAt"`
 	LatestMessage  string `json:"latestMessage"`
@@ -292,18 +256,51 @@ type SessionItem struct {
 	ToolCount         int      `json:"toolCount"`
 }
 
-// RecallNote represents a single search match from POST /v1/recall.
+// RecallNote represents a single note from POST /v1/recall or GET /v1/spaces/{space}/notes.
 type RecallNote struct {
-	Space  string `json:"shard"`
-	Seq    int64  `json:"seq"`
-	Path   string `json:"path"`
-	Text   string `json:"text"`
-	Level  int    `json:"level"`
-	Class  string `json:"class"`
-	Public bool   `json:"public"`
+	Space     string `json:"shard"`
+	Seq       int64  `json:"seq"`
+	Path      string `json:"path"`
+	Text      string `json:"text"`
+	Level     int    `json:"level"`
+	Class     string `json:"class"`
+	Public    bool   `json:"public"`
+	Freshness string `json:"freshness,omitempty"`
+	Basis     string `json:"basis,omitempty"`
+	UpdatedAt int64  `json:"updatedAt,omitempty"`
 }
 
-// SpaceFile is one file in a Space's GitHub-style tree (GET /v1/spaces/{space}/tree).
+// IsDrifted reports whether a note was flagged stale or code-drifted by the <2ms freshness check.
+func (n RecallNote) IsDrifted() bool {
+	f := strings.ToLower(strings.TrimSpace(n.Freshness))
+	if f == "drifted" || f == "stale" {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(n.Text), "[⚠ CODE-DRIFTED:")
+}
+
+// IsUnverified reports whether a note is an uncorroborated agent note subject to 14-day decay.
+func (n RecallNote) IsUnverified() bool {
+	f := strings.ToLower(strings.TrimSpace(n.Freshness))
+	b := strings.ToLower(strings.TrimSpace(n.Basis))
+	return strings.Contains(f, "unverified") || b == "agent_unverified"
+}
+
+// DriftReason extracts the inline [⚠ CODE-DRIFTED: ...] explanation if present.
+func (n RecallNote) DriftReason() string {
+	s := SanitizeText(n.Text)
+	if strings.HasPrefix(s, "[⚠ CODE-DRIFTED:") {
+		if end := strings.IndexByte(s, ']'); end > 0 {
+			return strings.TrimSpace(strings.TrimPrefix(s[:end], "[⚠ CODE-DRIFTED:"))
+		}
+	}
+	if n.IsDrifted() {
+		return "Cited source file changed since this note was saved."
+	}
+	return ""
+}
+
+// SpaceFile is one file in a Space's tree (GET /v1/spaces/{space}/tree).
 type SpaceFile struct {
 	Path        string `json:"path"`
 	Level       int    `json:"level"`
@@ -330,7 +327,7 @@ type SpaceEdit struct {
 	Timestamp  int64    `json:"timestamp"`
 	Author     string   `json:"author"`
 	Message    string   `json:"message"`
-	Action     string   `json:"action"` // added | edited | removed | verified | sealed
+	Action     string   `json:"action"`
 	Paths      []string `json:"paths"`
 	Commits    int      `json:"commits"`
 }
@@ -344,7 +341,7 @@ type SpaceTree struct {
 	Edits        []SpaceEdit `json:"edits"`
 	TotalCommits int         `json:"totalCommits"`
 	Truncated    bool        `json:"truncated"`
-	stamp        int64       // Space UpdatedAt when fetched (cache invalidation)
+	stamp        int64
 }
 
 // SpaceDiffEntry is one changed file between two Space commits.
@@ -354,17 +351,7 @@ type SpaceDiffEntry struct {
 	DiffText string `json:"diffText"`
 }
 
-// TodoItem is one open todo from a Space's todos.md (yours) or an agent ::PROGRESS `next:` item.
-type TodoItem struct {
-	ID     string `json:"id"`
-	Space  string `json:"space"`
-	Text   string `json:"text"`
-	Source string `json:"source"` // you | agent
-	Origin string `json:"origin"` // todos | handoff
-	Done   bool   `json:"done"`
-}
-
-// VaultAuditItem is one secret-free Locked Vault audit event (GET /v1/vault/audit).
+// VaultAuditItem is one secret-free Locked Vault / Secret Door audit event (GET /v1/vault/audit).
 type VaultAuditItem struct {
 	ID       int64  `json:"id"`
 	TimeUnix int64  `json:"ts"`
@@ -373,16 +360,15 @@ type VaultAuditItem struct {
 	Target   string `json:"target"`
 }
 
-// RuleItem represents one compiled rule translated into effortless everyday language
-// plus its raw Mangle clause for audit mode (/mangle).
+// RuleItem represents one compiled rule translated into plain English plus optional raw Mangle.
 type RuleItem struct {
-	Badge         string // [BLOCK], [ALLOW], [GATE], [RULE]
-	Category      string // Terminal & Git | Secrets & Files | Brain & Chat | Spend & Limits | Coding Discipline | Custom Rules
-	Title         string // short 4-8 word human label (e.g. "Delete files with rm -rf")
-	Why           string // short plain-English reason (e.g. "Stops wiping folders")
-	Scope         string // Base Safety (Public) | Space Rules | Discipline
-	PlainSentence string // full plain-English sentence shown in detail view
-	RawClause     string // raw Mangle clause shown in /mangle audit mode
+	Badge         string
+	Category      string
+	Title         string
+	Why           string
+	Scope         string
+	PlainSentence string
+	RawClause     string
 }
 
 // FactItem represents one structured ground fact stored in a project or business Space.
@@ -390,11 +376,11 @@ type FactItem struct {
 	Atom       string
 	PlainText  string
 	Domain     string
-	Zone       string // Public | Working Memory | Locked Vault
+	Zone       string
 	Annotation string
 }
 
-// SpaceRuleBook holds business/project-specific rules and ground facts for one Law Book Space.
+// SpaceRuleBook holds project-specific rules and ground facts for one Law Book Space.
 type SpaceRuleBook struct {
 	Space      string
 	PolicyRoot string
@@ -407,7 +393,7 @@ type SpaceRuleBook struct {
 type RuleTestResult struct {
 	Input     string
 	Space     string
-	Verdict   string // BLOCKED | ALLOWED | PROVEN | UNPROVABLE
+	Verdict   string
 	Reason    string
 	Receipt   string
 	ElapsedMs int64
@@ -421,7 +407,19 @@ type TriggerStat struct {
 	LastAtUnix int64
 }
 
-// PackItem describes a built-in zero-Datalog safety pack.
+// GateDecision records one secret-free pre-tool Rules decision: who, what, and why.
+type GateDecision struct {
+	AtUnix    int64  `json:"atUnix"`
+	Agent     string `json:"agent"`
+	Decision  string `json:"decision"`
+	Category  string `json:"category"`
+	RuleSpace string `json:"ruleSpace,omitempty"`
+	ToolClass string `json:"toolClass,omitempty"`
+	Why       string `json:"why"`
+	Receipt   string `json:"receipt,omitempty"`
+}
+
+// PackItem describes a built-in local Brain & Rules safety pack.
 type PackItem struct {
 	ID      string
 	Label   string
@@ -445,22 +443,24 @@ type EscalationItem struct {
 	Status  string `json:"status"`
 }
 
-// ReceiptItem unifies signed Rule verdicts and Brain receipt tokens for the Receipts view.
+// ReceiptItem unifies signed Rule verdicts and Brain receipt tokens with plain-English summaries.
 type ReceiptItem struct {
-	Kind          string // verdict | receipt
+	Kind          string
 	ID            string
 	Space         string
 	Seq           uint64
-	Verdict       string // PROVEN | DENIED | UNPROVABLE | RECORDED
+	Verdict       string
 	Summary       string
-	Token         string // literal nektarr1.* token if returned by daemon (never fabricated)
+	FixHint       string
+	RawQuery      string
+	Token         string
 	PostStateRoot string
 	PolicyRoot    string
 	AnchorTxID    string
 	TimestampMS   int64
 }
 
-// TraceItem represents a hash-chained agent transition record for the History view.
+// TraceItem represents a hash-chained agent transition record.
 type TraceItem struct {
 	ID            string
 	Space         string
@@ -477,7 +477,7 @@ type TraceItem struct {
 	TimestampMS   int64
 }
 
-// CommitItem represents a Git-DAG Space commit for the History view.
+// CommitItem represents a Git-DAG Space commit.
 type CommitItem struct {
 	Space      string `json:"repo"`
 	Branch     string `json:"branch"`
@@ -486,9 +486,10 @@ type CommitItem struct {
 	TreeHash   string `json:"treeHash"`
 	Message    string `json:"message"`
 	ModelID    string `json:"modelId"`
+	Timestamp  int64  `json:"timestamp,omitempty"`
 }
 
-// AccessLogItem represents one Brain read/write/unseal/export entry for the History view.
+// AccessLogItem represents one Brain read/write/unseal/export entry.
 type AccessLogItem struct {
 	ID       int64  `json:"id"`
 	TimeUnix int64  `json:"ts"`
@@ -513,10 +514,15 @@ type AgentItem struct {
 	RulesArmed   bool   `json:"-"`
 }
 
-// DoctorSnapshot holds the live doctor traffic-light diagnosis.
+// NeedsRestart reports whether a docked hook-enabled agent has never fired a hook signal yet.
+func (a AgentItem) NeedsRestart() bool {
+	return a.Docked && a.LastSeenAt == 0 && a.HooksEnabled != nil && *a.HooksEnabled
+}
+
+// DoctorSnapshot holds the merged :18420 + :18422 traffic-light diagnosis.
 type DoctorSnapshot struct {
 	Available bool
-	Verdict   string // green | amber | red
+	Verdict   string
 	Checks    []DoctorCheckItem
 	NextSteps []string
 }
@@ -524,7 +530,7 @@ type DoctorSnapshot struct {
 // DoctorCheckItem is a single health check row.
 type DoctorCheckItem struct {
 	Name   string `json:"name"`
-	Status string `json:"status"` // green | amber | red
+	Status string `json:"status"`
 	Detail string `json:"detail"`
 }
 
@@ -547,16 +553,6 @@ type BackupSnapshot struct {
 	Count      int
 }
 
-// HubItem describes a connected or discovered LightBSV Overlay Hub.
-type HubItem struct {
-	URL       string `json:"url"`
-	Name      string `json:"name"`
-	Connected bool   `json:"connected"`
-	Reachable bool   `json:"reachable"`
-	LatencyMs int64  `json:"latencyMs"`
-	FeePreset string `json:"feePreset"`
-}
-
 // MetricsSnapshot holds local runtime telemetry from /v1/metrics/summary.
 type MetricsSnapshot struct {
 	Available      bool
@@ -565,7 +561,6 @@ type MetricsSnapshot struct {
 	HeapAllocBytes float64
 	DiskFreeBytes  float64
 	DiskFreeRatio  float64
-	SPVTipHeight   float64
 	ReceiptsTotal  float64
 	FragmentsTotal float64
 }
@@ -573,7 +568,7 @@ type MetricsSnapshot struct {
 // ActivityEvent is a single live feed item streamed from /events or recorded by user actions.
 type ActivityEvent struct {
 	At      time.Time
-	Kind    string // sse | action | alert
+	Kind    string
 	Topic   string
 	Summary string
 }
@@ -590,15 +585,12 @@ type ActionResult struct {
 type DataSource interface {
 	FetchSnapshot(ctx context.Context) (Snapshot, error)
 	Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error)
+	ListSpaceNotes(ctx context.Context, space string, limit int) ([]RecallNote, error)
 	ListSpaceTree(ctx context.Context, space string) (SpaceTree, error)
 	ReadSpaceFile(ctx context.Context, space string, file SpaceFile, reveal bool) (string, error)
 	DiffSpace(ctx context.Context, space, fromCommit, toCommit string) ([]SpaceDiffEntry, error)
-	ListTodos(ctx context.Context) ([]TodoItem, error)
-	AddTodo(ctx context.Context, space, text string) (string, error)
-	CompleteTodo(ctx context.Context, space, id string) (string, error)
-	SellSpace(ctx context.Context, space string, priceSats uint64) (string, error)
-	StopSellingSpace(ctx context.Context, offer SellingSpaceItem) (string, error)
 	Remember(ctx context.Context, space, text string) (string, error)
+	ForgetNote(ctx context.Context, space string, seq int64) (string, error)
 	Undo(ctx context.Context, captureID string) (string, error)
 	SyncNow(ctx context.Context) (string, error)
 	RunDoctor(ctx context.Context) (DoctorSnapshot, error)
@@ -608,8 +600,11 @@ type DataSource interface {
 	BackupNow(ctx context.Context) (string, error)
 	SetKillSwitch(ctx context.Context, enabled bool) (string, error)
 	SetMode(ctx context.Context, mode RuleMode, arg string) (string, error)
+	PreviewShare(ctx context.Context, space string) (SharePreview, error)
 	OpenProofCard(ctx context.Context) (string, error)
-	CopyHandoff(ctx context.Context) (string, error)
+	CopyPRProof(ctx context.Context, space string) (string, error)
+	CopyHandoff(ctx context.Context, space string) (string, error)
+	ExportMarkdown(ctx context.Context, space, outDir string) (string, error)
 	StartEngines(ctx context.Context) (string, error)
 	ConnectAgent(ctx context.Context, agentID string) (string, error)
 	TestRule(ctx context.Context, space, input string) (RuleTestResult, error)

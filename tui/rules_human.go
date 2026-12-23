@@ -205,20 +205,7 @@ func humanizeRuleExplanation(ex wireRuleExplanation, scope string) (item RuleIte
 		return it, key, true
 	}
 
-	// 2. Check Wallet / Spend Guard jurisdiction rules (collapse 6 tier clauses into 1 clear rule).
-	if strings.Contains(lowRC, "wallet_spend_guard") {
-		return RuleItem{
-			Badge:         "[BLOCK]",
-			Category:      ruleCatSpend,
-			Title:         "Leak or sell private Vault secrets",
-			Why:           "Locked Vault never leaves your device",
-			Scope:         scope,
-			PlainSentence: "Wallet Spend Guard blocks disclosing or selling private notes and secrets.",
-			RawClause:     rc,
-		}, "block:wallet-spend-guard-disclosure", true
-	}
-
-	// 3. Check standard safety templates (rm -rf, git push --force, .ssh, .env, wallet.sqlite, etc.).
+	// 2. Check standard safety templates (rm -rf, git push --force, .ssh, .env, soul/, etc.).
 	toolHint := detectToolClass(lowRC, lowPS)
 	for _, tpl := range knownRuleTemplates {
 		if tpl.toolHint != "" && tpl.toolHint != toolHint {
@@ -523,34 +510,6 @@ func sortAndDedupeRules(rules []RuleItem, keys []string) []RuleItem {
 	return out
 }
 
-// humanTriggerLabel translates raw gate trigger category keys into plain everyday labels.
-func humanTriggerLabel(category string) string {
-	switch strings.ToLower(strings.TrimSpace(category)) {
-	case "lawbook_denied":
-		return "Blocked by your rules"
-	case "lawbook_proven":
-		return "Verified safe actions"
-	case "self_protection_fence":
-		return "Stopped agent editing hooks/secrets"
-	case "path_freeze":
-		return "Stopped edit outside frozen folder"
-	case "tdd_gate":
-		return "Blocked edit (write tests first)"
-	case "require_verify_gate":
-		return "Blocked finish (tests not green)"
-	case "unprovable_allowed_guardrail":
-		return "Normal work allowed (Guardrail)"
-	case "unprovable_blocked_strict":
-		return "Unverified action blocked (Strict)"
-	case "judge_unavailable":
-		return "Rules engine was offline"
-	case "malformed_input":
-		return "Malformed tool input rejected"
-	default:
-		return strings.ReplaceAll(SanitizeText(category), "_", " ")
-	}
-}
-
 // ruleModeSummary returns a 5-to-7-word plain-English explanation of what each Shift+Tab mode does.
 func ruleModeSummary(mode RuleMode, freezePaths []string) string {
 	switch mode {
@@ -677,4 +636,78 @@ func isLikelyUUID(raw string) bool {
 		}
 	}
 	return true
+}
+
+func isCompressedPubKeyHex(s string) bool {
+	t := strings.TrimSpace(s)
+	if len(t) != 66 || (t[:2] != "02" && t[:2] != "03") {
+		return false
+	}
+	for i := 2; i < len(t); i++ {
+		if !isHexChar(t[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexChar(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+// HumanizeVerdictSummary translates raw adjudication QueryAtoms (e.g. forbid_tool("02abc...", "shell", "git push --force"))
+// into plain-English summaries and a 10-second safe escape-hatch hint (Q6) with zero hex pubkey noise.
+func HumanizeVerdictSummary(queryAtom, verdict string) (summary, fixHint string) {
+	clean := strings.TrimSuffix(strings.TrimSpace(queryAtom), ".")
+	if clean == "" {
+		return "Rule check recorded", "Press t to dry-run a command against active Rules."
+	}
+	vUp := strings.ToUpper(strings.TrimSpace(verdict))
+	pred, args := parseSimpleAtom(clean)
+	var humanArgs []string
+	for _, a := range args {
+		if !isCompressedPubKeyHex(a) {
+			humanArgs = append(humanArgs, a)
+		}
+	}
+	target := strings.Join(humanArgs, " · ")
+	if len(humanArgs) >= 2 {
+		target = humanArgs[0] + ": " + strings.Join(humanArgs[1:], " ")
+	}
+	lowAll := strings.ToLower(clean)
+	matchedRule := ""
+	for _, tpl := range knownRuleTemplates {
+		if strings.Contains(lowAll, strings.ToLower(tpl.match)) {
+			matchedRule = tpl.title
+			break
+		}
+	}
+	switch vUp {
+	case "DENIED", "BLOCKED":
+		if matchedRule != "" && target != "" {
+			summary = fmt.Sprintf("Blocked %s (%s)", target, matchedRule)
+		} else if matchedRule != "" {
+			summary = "Blocked: " + matchedRule
+		} else if target != "" {
+			summary = "Blocked " + target
+		} else {
+			summary = "Blocked by base safety rule: " + humanPredicateLabel(pred)
+		}
+		fixHint = "10s escape hatch: run intentionally in your own terminal if safe, or press t to test a safer variant (never need `nektar down`)."
+	case "UNPROVABLE":
+		if target != "" {
+			summary = "Stopped (missing proof/fact): " + target
+		} else {
+			summary = "Stopped (missing proof/fact): " + humanPredicateLabel(pred)
+		}
+		fixHint = "10s fix: switch Strict -> Guardrail (Shift+Tab) for normal work, or add the missing Space fact (`nektar assert`)."
+	default:
+		if target != "" {
+			summary = "Verified: " + target
+		} else {
+			summary = "Verified: " + humanPredicateLabel(pred)
+		}
+		fixHint = "Derived from active Rules with a verifiable offline receipt."
+	}
+	return SanitizeText(summary), SanitizeText(fixHint)
 }

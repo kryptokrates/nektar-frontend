@@ -10,19 +10,25 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// Brain tab = one GitHub-style repo browser:
-//   Spaces (sidebar) │ Files (or History) of the selected Space │ File reader (or Edit diff).
-// Search lives in a bar at the bottom (`/`) and temporarily replaces the middle column.
+// Brain view = flat 2-pane browser auto-pinned to the active project Space (zero 3rd Spaces sidebar):
+//   Notes, Files & Secret Doors │ Full Scrollable Markdown Reader + inline recent edits.
 
 type treeRow struct {
-	Depth   int
-	Name    string
-	Path    string
-	IsDir   bool
-	Open    bool
-	IsFacts bool
-	Count   int
-	File    SpaceFile
+	Depth      int
+	Name       string
+	Path       string
+	IsDir      bool
+	Open       bool
+	IsDoors    bool
+	IsFacts    bool
+	IsNoteOnly bool
+	Count      int
+	NoteSeq    int64
+	Drifted    bool
+	Unverified bool
+	DriftNote  string
+	NoteText   string
+	File       SpaceFile
 }
 
 type dirNode struct {
@@ -36,14 +42,17 @@ const autoOpenFolderLimit = 30
 
 func (m *Model) resetBrainCaches() {
 	m.spaceTrees = make(map[string]SpaceTree)
+	m.spaceNotes = make(map[string][]RecallNote)
 	m.treeErr = make(map[string]string)
 	m.fileCache = make(map[string]string)
 	m.fileErr = make(map[string]string)
 	m.diffCache = make(map[string]string)
+	m.diffEntries = make(map[string][]SpaceDiffEntry)
 	if m.openDirs == nil {
 		m.openDirs = make(map[string]bool)
 	}
-	m.treeLoading, m.fileLoading, m.diffLoading = "", "", ""
+	m.treeLoading, m.notesLoading, m.fileLoading, m.diffLoading = "", "", "", ""
+	m.readerScroll = 0
 	m.sealVault()
 }
 
@@ -54,27 +63,24 @@ func (m *Model) sealVault() {
 
 func fileKey(space, path string) string { return space + "\x00" + path }
 
-func (m Model) selectedSpace() (SpaceItem, bool) {
-	if len(m.snap.Spaces) == 0 {
-		return SpaceItem{}, false
-	}
-	return m.snap.Spaces[clampInt(m.cursors[TabBrain], 0, len(m.snap.Spaces)-1)], true
-}
-
-func (m Model) selectedSpaceName() string {
-	if sp, ok := m.selectedSpace(); ok {
-		return sp.Name
-	}
-	return ""
-}
-
 func (m Model) currentTree() (SpaceTree, bool) {
-	t, ok := m.spaceTrees[m.selectedSpaceName()]
+	t, ok := m.spaceTrees[m.currentSpace()]
 	return t, ok
 }
 
 func (m Model) searchActive() bool {
 	return m.searchQuery != "" || m.searchLoading || m.searchErr != ""
+}
+
+func (m Model) doorsForSpace(space string) []DoorHandleItem {
+	want := normalizeSpaceKey(space)
+	var out []DoorHandleItem
+	for _, d := range m.snap.Doors {
+		if d.Space == "brain" || normalizeSpaceKey(d.Space) == want {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func (m Model) dirIsOpen(space, dir string, totalFiles int) bool {
@@ -84,53 +90,106 @@ func (m Model) dirIsOpen(space, dir string, totalFiles int) bool {
 	return totalFiles <= autoOpenFolderLimit
 }
 
-// treeRows flattens the selected Space's files into visible Finder rows (folders first).
-func (m Model) treeRows() []treeRow {
-	space := m.selectedSpaceName()
-	tree, ok := m.spaceTrees[space]
+// brainRows builds the active Space's unified left-pane list:
+// Secret Doors + Facts headers (when present), file/folder tree annotated with live drift & seqs,
+// plus any pathless notes so every saved note can be read, drift-checked, and forgotten in 1 key.
+func (m Model) brainRows() []treeRow {
+	space := m.currentSpace()
 	var rows []treeRow
+
+	if doors := m.doorsForSpace(space); len(doors) > 0 {
+		rows = append(rows, treeRow{Name: "Secret Doors", IsDoors: true, Count: len(doors)})
+	}
 	if facts := m.factsForSpace(space); len(facts) > 0 {
 		rows = append(rows, treeRow{Name: "Facts", IsFacts: true, Count: len(facts)})
 	}
-	if !ok {
-		return rows
+
+	notes := m.spaceNotes[space]
+	noteByPath := make(map[string]RecallNote, len(notes))
+	var orphanNotes []RecallNote
+	for _, n := range notes {
+		bp := strings.Trim(baseNotePath(strings.TrimSpace(n.Path)), "/")
+		if bp == "" {
+			orphanNotes = append(orphanNotes, n)
+			continue
+		}
+		if prev, exists := noteByPath[bp]; !exists || n.IsDrifted() || n.Seq > prev.Seq {
+			noteByPath[bp] = n
+		}
 	}
-	root := &dirNode{dirs: map[string]*dirNode{}}
-	for _, f := range tree.Files {
-		parts := strings.Split(strings.Trim(f.Path, "/"), "/")
-		cur := root
-		for i := 0; i < len(parts)-1; i++ {
-			next, exists := cur.dirs[parts[i]]
-			if !exists {
-				next = &dirNode{name: parts[i], path: strings.Join(parts[:i+1], "/"), dirs: map[string]*dirNode{}}
-				cur.dirs[parts[i]] = next
+
+	tree, ok := m.spaceTrees[space]
+	seenPaths := make(map[string]bool)
+	if ok && len(tree.Files) > 0 {
+		root := &dirNode{dirs: map[string]*dirNode{}}
+		for _, f := range tree.Files {
+			cleanPath := strings.Trim(f.Path, "/")
+			seenPaths[cleanPath] = true
+			parts := strings.Split(cleanPath, "/")
+			cur := root
+			for i := 0; i < len(parts)-1; i++ {
+				next, exists := cur.dirs[parts[i]]
+				if !exists {
+					next = &dirNode{name: parts[i], path: strings.Join(parts[:i+1], "/"), dirs: map[string]*dirNode{}}
+					cur.dirs[parts[i]] = next
+				}
+				cur = next
 			}
-			cur = next
+			cur.files = append(cur.files, f)
 		}
-		cur.files = append(cur.files, f)
-	}
-	total := len(tree.Files)
-	var walk func(n *dirNode, depth int)
-	walk = func(n *dirNode, depth int) {
-		names := make([]string, 0, len(n.dirs))
-		for k := range n.dirs {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		for _, k := range names {
-			d := n.dirs[k]
-			open := m.dirIsOpen(space, d.path, total)
-			rows = append(rows, treeRow{Depth: depth, Name: d.name, Path: d.path, IsDir: true, Open: open, Count: countDirFiles(d)})
-			if open {
-				walk(d, depth+1)
+		total := len(tree.Files)
+		var walk func(n *dirNode, depth int)
+		walk = func(n *dirNode, depth int) {
+			names := make([]string, 0, len(n.dirs))
+			for k := range n.dirs {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			for _, k := range names {
+				d := n.dirs[k]
+				open := m.dirIsOpen(space, d.path, total)
+				rows = append(rows, treeRow{Depth: depth, Name: d.name, Path: d.path, IsDir: true, Open: open, Count: countDirFiles(d)})
+				if open {
+					walk(d, depth+1)
+				}
+			}
+			sort.Slice(n.files, func(i, j int) bool { return n.files[i].Path < n.files[j].Path })
+			for _, f := range n.files {
+				cleanPath := strings.Trim(f.Path, "/")
+				tr := treeRow{Depth: depth, Name: shortFileName(f.Path), Path: f.Path, File: f}
+				if meta, hasMeta := noteByPath[cleanPath]; hasMeta {
+					tr.NoteSeq = meta.Seq
+					tr.Drifted = meta.IsDrifted()
+					tr.Unverified = meta.IsUnverified()
+					tr.DriftNote = meta.DriftReason()
+				}
+				rows = append(rows, tr)
 			}
 		}
-		sort.Slice(n.files, func(i, j int) bool { return n.files[i].Path < n.files[j].Path })
-		for _, f := range n.files {
-			rows = append(rows, treeRow{Depth: depth, Name: shortFileName(f.Path), Path: f.Path, File: f})
+		walk(root, 0)
+	}
+
+	// Include any pathless or unmaterialized notes (e.g. quick `n` notes) so nothing hides.
+	for bp, n := range noteByPath {
+		if !seenPaths[bp] {
+			orphanNotes = append(orphanNotes, n)
 		}
 	}
-	walk(root, 0)
+	sort.Slice(orphanNotes, func(i, j int) bool { return orphanNotes[i].Seq > orphanNotes[j].Seq })
+	for _, n := range orphanNotes {
+		lbl := firstNonEmpty(shortFileName(baseNotePath(n.Path)), fmt.Sprintf("note #%d", n.Seq))
+		rows = append(rows, treeRow{
+			Name:       lbl,
+			Path:       firstNonEmpty(baseNotePath(n.Path), fmt.Sprintf("note-%d.md", n.Seq)),
+			IsNoteOnly: true,
+			NoteSeq:    n.Seq,
+			Drifted:    n.IsDrifted(),
+			Unverified: n.IsUnverified(),
+			DriftNote:  n.DriftReason(),
+			NoteText:   n.Text,
+			File:       SpaceFile{Path: n.Path, Level: n.Level, UpdatedAt: n.UpdatedAt},
+		})
+	}
 	return rows
 }
 
@@ -143,19 +202,30 @@ func countDirFiles(d *dirNode) int {
 }
 
 func (m Model) selectedTreeRow() (treeRow, bool) {
-	rows := m.treeRows()
+	rows := m.brainRows()
 	if len(rows) == 0 {
 		return treeRow{}, false
 	}
 	return rows[clampInt(m.treeCursor, 0, len(rows)-1)], true
 }
 
-func (m Model) selectedEdit() (SpaceEdit, bool) {
+func (m Model) visibleHistoryEdits() []SpaceEdit {
 	tree, ok := m.currentTree()
-	if !ok || len(tree.Edits) == 0 {
+	if !ok {
+		return nil
+	}
+	if m.historyPath != "" {
+		return m.editsForPath(m.historyPath, m.historyPathIsDir)
+	}
+	return tree.Edits
+}
+
+func (m Model) selectedEdit() (SpaceEdit, bool) {
+	edits := m.visibleHistoryEdits()
+	if len(edits) == 0 {
 		return SpaceEdit{}, false
 	}
-	return tree.Edits[clampInt(m.historyCursor, 0, len(tree.Edits)-1)], true
+	return edits[clampInt(m.historyCursor, 0, len(edits)-1)], true
 }
 
 func (m Model) editsForPath(path string, isDir bool) []SpaceEdit {
@@ -175,39 +245,116 @@ func (m Model) editsForPath(path string, isDir bool) []SpaceEdit {
 	return out
 }
 
+func (m Model) selectedForgettableNote() (forgetTarget, bool) {
+	if m.activeTab == TabNow {
+		if row, ok := m.selectedNowRow(); ok && row.NoteSeq > 0 && row.Space != "" {
+			return forgetTarget{
+				Space: row.Space,
+				Seq:   row.NoteSeq,
+				Label: fmt.Sprintf("%s #%d", row.Space, row.NoteSeq),
+			}, true
+		}
+		return forgetTarget{}, false
+	}
+	if m.activeTab != TabBrain {
+		return forgetTarget{}, false
+	}
+	if m.searchActive() && len(m.searchResults) > 0 {
+		hit := m.searchResults[clampInt(m.searchCursor, 0, len(m.searchResults)-1)]
+		if hit.Seq > 0 {
+			sp := firstNonEmpty(hit.Space, m.currentSpace())
+			return forgetTarget{
+				Space: sp,
+				Seq:   hit.Seq,
+				Label: fmt.Sprintf("%s #%d (%s)", sp, hit.Seq, firstNonEmpty(shortFileName(baseNotePath(hit.Path)), "note")),
+			}, true
+		}
+	}
+	if row, ok := m.selectedTreeRow(); ok && row.NoteSeq > 0 {
+		sp := m.currentSpace()
+		return forgetTarget{
+			Space: sp,
+			Seq:   row.NoteSeq,
+			Label: fmt.Sprintf("%s #%d (%s)", sp, row.NoteSeq, row.Name),
+		}, true
+	}
+	return forgetTarget{}, false
+}
+
 // ---- async fetches ----
 
 func (m *Model) maybeFetchBrain() tea.Cmd {
-	if m.ds == nil || m.activeTab != TabBrain {
+	if m.ds == nil || m.activeTab != TabBrain || !m.snap.BrainEngine.Online {
 		return nil
 	}
-	sp, ok := m.selectedSpace()
-	if !ok || sp.Name == "" {
+	space := m.currentSpace()
+	if space == "" {
 		return nil
 	}
-	if _, cached := m.spaceTrees[sp.Name]; !cached {
-		if _, failed := m.treeErr[sp.Name]; failed || m.treeLoading == sp.Name {
-			return nil
+	var cmds []tea.Cmd
+
+	if _, loadedNotes := m.spaceNotes[space]; !loadedNotes && m.notesLoading != space {
+		m.notesLoading = space
+		cmds = append(cmds, m.fetchSpaceNotesCmd(space))
+	}
+
+	var stamp int64
+	for _, sp := range m.snap.Spaces {
+		if normalizeSpaceKey(sp.Name) == normalizeSpaceKey(space) {
+			stamp = sp.UpdatedAt
+			break
 		}
-		m.treeLoading = sp.Name
-		return m.fetchSpaceTreeCmd(sp.Name, sp.UpdatedAt)
 	}
+
+	if _, cached := m.spaceTrees[space]; !cached {
+		if _, failed := m.treeErr[space]; !failed && m.treeLoading != space {
+			m.treeLoading = space
+			cmds = append(cmds, m.fetchSpaceTreeCmd(space, stamp))
+		}
+		return tea.Batch(cmds...)
+	}
+
 	if m.brainHistory {
-		return m.maybeFetchDiff()
+		if diffCmd := m.maybeFetchDiff(); diffCmd != nil {
+			cmds = append(cmds, diffCmd)
+		}
+		return tea.Batch(cmds...)
 	}
+
 	row, ok := m.selectedTreeRow()
-	if !ok || row.IsDir || row.IsFacts || row.File.Level >= 80 {
-		return nil
+	if !ok || row.IsDir || row.IsDoors || row.IsFacts || row.IsNoteOnly || row.File.Level >= 80 {
+		return tea.Batch(cmds...)
 	}
-	key := fileKey(sp.Name, row.Path)
-	if _, done := m.fileCache[key]; done || m.fileLoading == key {
-		return nil
+	key := fileKey(space, row.Path)
+	if _, done := m.fileCache[key]; !done && m.fileLoading != key {
+		if _, failed := m.fileErr[key]; !failed {
+			m.fileLoading = key
+			cmds = append(cmds, m.fetchSpaceFileCmd(space, row.File, false))
+		}
 	}
-	if _, failed := m.fileErr[key]; failed {
-		return nil
+	return tea.Batch(cmds...)
+}
+
+func (m Model) fetchSpaceNotesCmd(space string) tea.Cmd {
+	ds, ctx := m.ds, m.ctx
+	return func() tea.Msg {
+		nCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		notes, err := ds.ListSpaceNotes(nCtx, space, 60)
+		return spaceNotesMsg{space: space, notes: notes, err: err}
 	}
-	m.fileLoading = key
-	return m.fetchSpaceFileCmd(sp.Name, row.File, false)
+}
+
+func (m Model) handleSpaceNotes(msg spaceNotesMsg) (tea.Model, tea.Cmd) {
+	if m.notesLoading == msg.space {
+		m.notesLoading = ""
+	}
+	if msg.err == nil {
+		m.spaceNotes[msg.space] = msg.notes
+	} else if _, exists := m.spaceNotes[msg.space]; !exists {
+		m.spaceNotes[msg.space] = nil
+	}
+	return m, nil
 }
 
 func (m *Model) maybeFetchDiff() tea.Cmd {
@@ -215,17 +362,18 @@ func (m *Model) maybeFetchDiff() tea.Cmd {
 	if !ok || e.CommitHash == "" {
 		return nil
 	}
-	key := fileKey(m.selectedSpaceName(), e.CommitHash)
+	space := m.currentSpace()
+	key := fileKey(space, e.CommitHash)
 	if _, done := m.diffCache[key]; done || m.diffLoading == key {
 		return nil
 	}
 	m.diffLoading = key
-	ds, ctx, space := m.ds, m.ctx, m.selectedSpaceName()
+	ds, ctx := m.ds, m.ctx
 	return func() tea.Msg {
 		dCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
 		entries, err := ds.DiffSpace(dCtx, space, e.FromCommit, e.CommitHash)
-		return spaceDiffMsg{key: key, text: formatEditDiff(entries), err: err}
+		return spaceDiffMsg{key: key, text: formatEditDiff(entries), entries: visibleDiffEntries(entries), err: err}
 	}
 }
 
@@ -262,8 +410,8 @@ func (m Model) handleSpaceTree(msg spaceTreeMsg) (tea.Model, tea.Cmd) {
 	tree.stamp = msg.stamp
 	m.spaceTrees[msg.space] = tree
 	delete(m.treeErr, msg.space)
-	if m.pendingFocusPath != "" && msg.space == m.selectedSpaceName() {
-		for i, r := range m.treeRows() {
+	if m.pendingFocusPath != "" && normalizeSpaceKey(msg.space) == normalizeSpaceKey(m.currentSpace()) {
+		for i, r := range m.brainRows() {
 			if !r.IsDir && r.Path == m.pendingFocusPath {
 				m.treeCursor = i
 				break
@@ -306,31 +454,35 @@ func (m Model) handleSpaceDiff(msg spaceDiffMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.diffCache[msg.key] = msg.text
+	m.diffEntries[msg.key] = msg.entries
 	return m, nil
 }
 
 func friendlyVaultError(err error) string {
 	low := strings.ToLower(err.Error())
 	if strings.Contains(low, "decrypt") {
-		return "it was sealed with a different wallet key than the one this Brain runs on"
+		return "sealed with a different master key than this Brain runs on"
 	}
 	return FriendlyEngineError(err, "Brain")
 }
 
-// invalidateStaleSpaceTree drops the cached tree of the selected Space when it changed on disk.
 func (m *Model) invalidateStaleSpaceTree() {
-	sp, ok := m.selectedSpace()
-	if !ok {
-		return
-	}
-	if t, cached := m.spaceTrees[sp.Name]; cached && t.stamp != sp.UpdatedAt {
-		delete(m.spaceTrees, sp.Name)
-		prefix := sp.Name + "\x00"
-		for k := range m.fileCache {
-			if strings.HasPrefix(k, prefix) {
-				delete(m.fileCache, k)
+	cur := m.currentSpace()
+	for _, sp := range m.snap.Spaces {
+		if normalizeSpaceKey(sp.Name) != normalizeSpaceKey(cur) {
+			continue
+		}
+		if t, cached := m.spaceTrees[sp.Name]; cached && t.stamp != sp.UpdatedAt {
+			delete(m.spaceTrees, sp.Name)
+			delete(m.spaceNotes, sp.Name)
+			prefix := sp.Name + "\x00"
+			for k := range m.fileCache {
+				if strings.HasPrefix(k, prefix) {
+					delete(m.fileCache, k)
+				}
 			}
 		}
+		return
 	}
 }
 
@@ -338,7 +490,7 @@ func formatEditDiff(entries []SpaceDiffEntry) string {
 	var b strings.Builder
 	for _, e := range entries {
 		if strings.Contains(e.Path, "#") {
-			continue // derived section index entries duplicate the parent file
+			continue
 		}
 		fmt.Fprintf(&b, "%s %s\n", diffStatusGlyph(e.Status), e.Path)
 		for _, ln := range strings.Split(strings.TrimRight(e.DiffText, "\n"), "\n") {
@@ -368,7 +520,6 @@ func diffStatusGlyph(status string) string {
 
 // ---- keys ----
 
-// handleBrainKey owns navigation inside the Brain tab; unhandled keys fall through to global keys.
 func (m Model) handleBrainKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 	switch keyStr {
 	case "up", "k":
@@ -377,20 +528,64 @@ func (m Model) handleBrainKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 	case "down", "j":
 		m.moveBrainCursor(1)
 		return m, m.maybeFetchBrain(), true
+	case "J", "pgdown", "ctrl+d":
+		m.readerScroll += 8
+		return m, nil, true
+	case "K", "pgup", "ctrl+u":
+		m.readerScroll = max(m.readerScroll-8, 0)
+		return m, nil, true
 	case "left":
-		m.brainLeft()
-		return m, m.maybeFetchBrain(), true
+		m.brainCollapseFolder()
+		return m, nil, true
 	case "right", "l":
-		m.brainRight()
-		return m, m.maybeFetchBrain(), true
+		m.brainExpandFolder()
+		return m, nil, true
+	case "tab":
+		if m.searchActive() {
+			m.searchAllSpaces = !m.searchAllSpaces
+			scope := m.currentSpace()
+			if m.searchAllSpaces {
+				scope = ""
+			}
+			m.searchLoading = true
+			return m, m.recallCmd(m.searchQuery, scope), true
+		}
+		return m, nil, false
 	case "h":
 		if m.searchActive() {
 			return m, nil, true
 		}
-		m.brainHistory = !m.brainHistory
+		if !m.brainHistory {
+			m.brainHistory = true
+			m.historyCursor = 0
+			m.historyPath, m.historyPathIsDir = "", false
+			if row, ok := m.selectedTreeRow(); ok && !row.IsDoors && !row.IsFacts && row.Path != "" {
+				m.historyPath, m.historyPathIsDir = row.Path, row.IsDir
+			}
+		} else {
+			m.brainHistory = false
+		}
+		m.readerScroll = 0
 		m.sealVault()
-		m.paneFocus = focusMain
 		return m, m.maybeFetchBrain(), true
+	case "f":
+		if m.brainHistory {
+			if m.historyPath != "" {
+				m.historyPath, m.historyPathIsDir = "", false
+			} else if row, ok := m.selectedTreeRow(); ok && !row.IsDoors && !row.IsFacts && row.Path != "" {
+				m.historyPath, m.historyPathIsDir = row.Path, row.IsDir
+			}
+			m.historyCursor = 0
+			m.readerScroll = 0
+			return m, m.maybeFetchBrain(), true
+		}
+		return m, nil, false
+	case "backspace", "x":
+		if len(m.snap.Escalations) > 0 && keyStr == "x" {
+			return m, nil, false
+		}
+		next, cmd := m.promptForgetSelected()
+		return next, cmd, true
 	case "enter", "space", " ":
 		return m.brainEnter()
 	case "esc":
@@ -401,6 +596,7 @@ func (m Model) handleBrainKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 			m.clearSearch()
 		case m.brainHistory:
 			m.brainHistory = false
+			m.readerScroll = 0
 		default:
 			return m, nil, false
 		}
@@ -415,74 +611,60 @@ func (m *Model) clearSearch() {
 	m.searchResults = nil
 	m.searchLoading = false
 	m.searchCursor = 0
+	m.readerScroll = 0
 }
 
 func (m *Model) moveBrainCursor(delta int) {
 	m.sealVault()
-	if m.paneFocus == focusSidebar {
-		if n := len(m.snap.Spaces); n > 0 {
-			m.cursors[TabBrain] = clampInt(m.cursors[TabBrain]+delta, 0, n-1)
-		}
-		m.treeCursor, m.historyCursor = 0, 0
-		m.invalidateStaleSpaceTree()
-		return
-	}
+	m.readerScroll = 0
 	switch {
 	case m.searchActive():
 		if n := len(m.searchResults); n > 0 {
 			m.searchCursor = clampInt(m.searchCursor+delta, 0, n-1)
 		}
 	case m.brainHistory:
-		if t, ok := m.currentTree(); ok && len(t.Edits) > 0 {
-			m.historyCursor = clampInt(m.historyCursor+delta, 0, len(t.Edits)-1)
+		if edits := m.visibleHistoryEdits(); len(edits) > 0 {
+			m.historyCursor = clampInt(m.historyCursor+delta, 0, len(edits)-1)
 		}
 	default:
-		if n := len(m.treeRows()); n > 0 {
+		if n := len(m.brainRows()); n > 0 {
 			m.treeCursor = clampInt(m.treeCursor+delta, 0, n-1)
 		}
 	}
 }
 
-func (m *Model) brainLeft() {
+func (m *Model) brainCollapseFolder() {
 	m.sealVault()
-	if m.paneFocus == focusSidebar {
+	if m.brainHistory || m.searchActive() {
 		return
 	}
-	if !m.brainHistory && !m.searchActive() {
-		if row, ok := m.selectedTreeRow(); ok {
-			if row.IsDir && row.Open {
-				m.openDirs[fileKey(m.selectedSpaceName(), row.Path)] = false
+	row, ok := m.selectedTreeRow()
+	if !ok {
+		return
+	}
+	space := m.currentSpace()
+	if row.IsDir && row.Open {
+		m.openDirs[fileKey(space, row.Path)] = false
+		return
+	}
+	if row.Depth > 0 {
+		parent := row.Path[:max(strings.LastIndex(row.Path, "/"), 0)]
+		for i, r := range m.brainRows() {
+			if r.IsDir && r.Path == parent {
+				m.treeCursor = i
 				return
-			}
-			if row.Depth > 0 {
-				parent := row.Path[:max(strings.LastIndex(row.Path, "/"), 0)]
-				for i, r := range m.treeRows() {
-					if r.IsDir && r.Path == parent {
-						m.treeCursor = i
-						return
-					}
-				}
 			}
 		}
 	}
-	m.paneFocus = focusSidebar
 }
 
-func (m *Model) brainRight() {
-	if m.paneFocus == focusSidebar {
-		m.paneFocus = focusMain
-		return
-	}
+func (m *Model) brainExpandFolder() {
 	if row, ok := m.selectedTreeRow(); ok && !m.brainHistory && !m.searchActive() && row.IsDir && !row.Open {
-		m.openDirs[fileKey(m.selectedSpaceName(), row.Path)] = true
+		m.openDirs[fileKey(m.currentSpace(), row.Path)] = true
 	}
 }
 
 func (m Model) brainEnter() (tea.Model, tea.Cmd, bool) {
-	if m.paneFocus == focusSidebar {
-		m.paneFocus = focusMain
-		return m, m.maybeFetchBrain(), true
-	}
 	if m.searchActive() {
 		m.openSearchResult()
 		return m, m.maybeFetchBrain(), true
@@ -494,52 +676,44 @@ func (m Model) brainEnter() (tea.Model, tea.Cmd, bool) {
 	if !ok {
 		return m, nil, true
 	}
+	space := m.currentSpace()
 	switch {
 	case row.IsDir:
-		m.openDirs[fileKey(m.selectedSpaceName(), row.Path)] = !row.Open
+		m.openDirs[fileKey(space, row.Path)] = !row.Open
 		return m, nil, true
-	case row.File.Level >= 80:
-		key := fileKey(m.selectedSpaceName(), row.Path)
+	case row.File.Level >= 80 && !row.IsNoteOnly:
+		key := fileKey(space, row.Path)
 		if m.revealKey == key {
 			m.sealVault()
 			return m, nil, true
 		}
 		m.revealKey, m.revealText = key, ""
-		return m, m.fetchSpaceFileCmd(m.selectedSpaceName(), row.File, true), true
+		return m, m.fetchSpaceFileCmd(space, row.File, true), true
 	default:
-		m.expanded = !m.expanded
 		return m, nil, true
 	}
 }
 
-// openSearchResult jumps from a bottom-bar search hit to its Space and file in the tree.
 func (m *Model) openSearchResult() {
 	if len(m.searchResults) == 0 {
 		return
 	}
 	hit := m.searchResults[clampInt(m.searchCursor, 0, len(m.searchResults)-1)]
-	for i, sp := range m.snap.Spaces {
-		if sp.Name == hit.Space {
-			m.cursors[TabBrain] = i
-			break
-		}
+	if hit.Space != "" {
+		m.selectSpace(hit.Space)
 	}
 	m.clearSearch()
 	m.brainHistory = false
-	m.paneFocus = focusMain
 	m.treeCursor = 0
-	target := hit.Path
-	if i := strings.IndexByte(target, '#'); i > 0 {
-		target = target[:i]
-	}
+	target := baseNotePath(hit.Path)
 	if target == "" {
 		return
 	}
 	parts := strings.Split(target, "/")
 	for i := 1; i < len(parts); i++ {
-		m.openDirs[fileKey(hit.Space, strings.Join(parts[:i], "/"))] = true
+		m.openDirs[fileKey(m.currentSpace(), strings.Join(parts[:i], "/"))] = true
 	}
-	for i, r := range m.treeRows() {
+	for i, r := range m.brainRows() {
 		if !r.IsDir && r.Path == target {
 			m.treeCursor = i
 			return

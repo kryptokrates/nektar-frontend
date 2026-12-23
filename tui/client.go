@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -198,6 +199,7 @@ func (d *HTTPDataSource) doLoopbackJSON(ctx context.Context, target loopbackTarg
 }
 
 // FetchSnapshot queries both local daemons in parallel and merges local guardrail/pack metadata.
+// Zero wallet/payment/overlay-hub polling occurs in the pure Brain & Rules cockpit.
 func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	snap := Snapshot{
 		FetchedAt:   time.Now(),
@@ -210,6 +212,9 @@ func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	if d.cfg.LoadTriggers != nil {
 		snap.Triggers = d.cfg.LoadTriggers()
 	}
+	if d.cfg.LoadGateDecisions != nil {
+		snap.GateDecisions = d.cfg.LoadGateDecisions()
+	}
 	if d.cfg.DetectArmedClients != nil {
 		snap.ArmedRules = d.cfg.DetectArmedClients()
 	}
@@ -219,7 +224,7 @@ func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	if d.cfg.IsOffline != nil {
 		snap.RulesEngine.OfflineMode = d.cfg.IsOffline()
 	}
-	snap.ActiveMode = deriveRuleMode(snap.Discipline, snap.RulesEngine.OfflineMode)
+	snap.ActiveMode = deriveRuleMode(snap.Discipline)
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -242,16 +247,51 @@ func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	}
 
 	wg.Wait()
+	if snap.BrainEngine.Online {
+		snap.Doors = d.fetchBrainDoors(ctx, d.doorCandidateSpaces(snap.Spaces))
+	}
+	mergeCompanionDoctorChecks(&snap)
 	mergeAccessReceipts(&snap)
 	mergeArmedBadges(&snap)
 	mergeFactSpaces(&snap)
 	return snap, nil
 }
 
-func deriveRuleMode(disc DisciplineInfo, offline bool) RuleMode {
+func (d *HTTPDataSource) doorCandidateSpaces(spaces []SpaceItem) []string {
+	seen := map[string]bool{"brain": true}
+	out := []string{"brain"}
+	if cwdBase := cwdRepoSlug(d.cfg.CWD); cwdBase != "" && !seen[cwdBase] {
+		seen[cwdBase] = true
+		out = append(out, cwdBase)
+	}
+	for _, sp := range spaces {
+		name := strings.TrimSpace(sp.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
+}
+
+func cwdRepoSlug(cwd string) string {
+	clean := strings.TrimSpace(cwd)
+	if clean == "" {
+		return ""
+	}
+	base := strings.TrimSpace(filepath.Base(filepath.Clean(clean)))
+	if base == "" || base == "." || base == "/" || base == `\` {
+		return ""
+	}
+	return base
+}
+
+func deriveRuleMode(disc DisciplineInfo) RuleMode {
 	switch {
-	case offline:
-		return ModeOffline
 	case len(disc.FreezePaths) > 0:
 		return ModeFreeze
 	case disc.RequireVerify || disc.TDD:
@@ -281,9 +321,6 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 		IdentityPub string   `json:"identityPub"`
 		PolicyHash  string   `json:"policyHash"`
 		KillSwitch  bool     `json:"killSwitch"`
-		BalanceSats uint64   `json:"balanceSats"`
-		UTXOs       int      `json:"utxos"`
-		Height      uint64   `json:"height"`
 		Shards      []string `json:"shards"`
 	}
 	_ = d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/status", nil, &st)
@@ -293,7 +330,7 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	var spaceBooks []SpaceRuleBook
 	var spaceFacts map[string][]FactItem
 
-	subWG.Add(4)
+	subWG.Add(3)
 	go func() {
 		defer subWG.Done()
 		receipts = d.fetchVerdictTransitions(ctx, st.Shards)
@@ -306,16 +343,10 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 		defer subWG.Done()
 		spaceBooks, spaceFacts = d.fetchSpaceRuleBooks(ctx, st.Shards)
 	}()
-	var walletSnap WalletSnapshot
-	go func() {
-		defer subWG.Done()
-		walletSnap = d.fetchWalletSnapshot(ctx)
-	}()
 	subWG.Wait()
 
 	mu.Lock()
 	defer mu.Unlock()
-	snap.Wallet = walletSnap
 	snap.RulesEngine.Online = true
 	snap.RulesEngine.PID = health.PID
 	snap.RulesEngine.Version = health.Version
@@ -326,56 +357,33 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	snap.RulesEngine.IdentityPub = firstNonEmpty(st.IdentityPub, health.IdentityPub)
 	snap.RulesEngine.PolicyHash = st.PolicyHash
 	snap.RulesEngine.KillSwitch = st.KillSwitch
-	snap.RulesEngine.BalanceSats = st.BalanceSats
-	snap.RulesEngine.UTXOCount = st.UTXOs
-	snap.RulesEngine.SPVHeight = st.Height
 	snap.RulesEngine.LawBooks = st.Shards
 	snap.Receipts = append(snap.Receipts, receipts...)
 	snap.SpaceRuleBooks = spaceBooks
 	snap.SpaceFacts = spaceFacts
 }
 
-func (d *HTTPDataSource) fetchWalletSnapshot(ctx context.Context) WalletSnapshot {
-	var st struct {
-		FundAddress  string `json:"fundAddress"`
-		BalanceSats  uint64 `json:"balanceSats"`
-		UnprovenSats uint64 `json:"unprovenSats"`
-		TotalSats    uint64 `json:"totalSats"`
-		UTXOs        int    `json:"utxos"`
-	}
-	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/wallet", nil, &st); err != nil {
-		return WalletSnapshot{}
-	}
-	var pay struct {
-		ActiveWallet bool               `json:"activeWallet"`
-		LowAlertSats uint64             `json:"lowAlertSats"`
-		Summary      PaymentSummary     `json:"summary"`
-		Payments     []PaymentRecord    `json:"payments"`
-		Selling      []SellingSpaceItem `json:"selling"`
-	}
-	_ = d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/wallet/payments?limit=50", nil, &pay)
-	return WalletSnapshot{
-		Available:     true,
-		Active:        pay.ActiveWallet,
-		FundAddress:   st.FundAddress,
-		SpendableSats: st.BalanceSats,
-		UnprovenSats:  st.UnprovenSats,
-		TotalSats:     st.TotalSats,
-		UTXOs:         st.UTXOs,
-		LowAlertSats:  pay.LowAlertSats,
-		Summary:       pay.Summary,
-		Payments:      pay.Payments,
-		Selling:       pay.Selling,
-	}
-}
-
 func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []string) []ReceiptItem {
-	targets := spaces
-	if len(targets) == 0 {
-		targets = []string{defaultRulesSpace}
+	seen := make(map[string]bool)
+	var targets []string
+	addTarget := func(sp string) {
+		s := strings.TrimSpace(sp)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		targets = append(targets, s)
 	}
-	if len(targets) > 4 {
-		targets = targets[:4]
+	addTarget("safety")
+	addTarget(defaultRulesSpace)
+	if cwdSp := cwdRepoSlug(d.cfg.CWD); cwdSp != "" {
+		addTarget(cwdSp)
+	}
+	for _, sp := range spaces {
+		addTarget(sp)
+		if len(targets) >= 12 {
+			break
+		}
 	}
 	var out []ReceiptItem
 	for _, sp := range targets {
@@ -387,13 +395,16 @@ func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []s
 			continue
 		}
 		for _, tr := range wrap.Transitions {
+			plainSum, fixHint := HumanizeVerdictSummary(tr.QueryAtom, tr.Verdict)
 			out = append(out, ReceiptItem{
 				Kind:          "verdict",
 				ID:            tr.ID,
 				Space:         firstNonEmpty(tr.Shard, sp),
 				Seq:           tr.Seq,
 				Verdict:       tr.Verdict,
-				Summary:       tr.QueryAtom,
+				Summary:       plainSum,
+				FixHint:       fixHint,
+				RawQuery:      tr.QueryAtom,
 				PostStateRoot: tr.PostStateRoot,
 				PolicyRoot:    tr.PolicyRoot,
 				AnchorTxID:    tr.AnchorTxID,
@@ -405,8 +416,6 @@ func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []s
 }
 
 func (d *HTTPDataSource) fetchRulesAndEscalations(ctx context.Context, mu *sync.Mutex, snap *Snapshot) {
-	// Fetch both `safety` (`nektar protect`) and `governance` (Brain guardrails) so the user
-	// sees every active protection in one unified list.
 	var safetyContents, govContents wireLawBookContents
 	safetyErr := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/lawbook/safety/contents", nil, &safetyContents)
 	govErr := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/lawbook/"+url.PathEscape(defaultRulesSpace)+"/contents", nil, &govContents)
@@ -460,10 +469,9 @@ func (d *HTTPDataSource) fetchRulesAndEscalations(ctx context.Context, mu *sync.
 }
 
 func (d *HTTPDataSource) fetchSettingsAndHealth(ctx context.Context, mu *sync.Mutex, snap *Snapshot) {
-	doc, _ := d.RunDoctor(ctx)
+	doc, _ := d.fetchRulesDoctorOnly(ctx)
 	sy := d.fetchSyncSnapshot(ctx)
 	bk := d.fetchBackupSnapshot(ctx)
-	hubs := d.fetchHubsSnapshot(ctx)
 	met := d.fetchMetricsSnapshot(ctx)
 
 	mu.Lock()
@@ -471,7 +479,6 @@ func (d *HTTPDataSource) fetchSettingsAndHealth(ctx context.Context, mu *sync.Mu
 	snap.Doctor = doc
 	snap.Sync = sy
 	snap.Backup = bk
-	snap.Hubs = hubs
 	snap.Metrics = met
 }
 
@@ -535,14 +542,6 @@ func (d *HTTPDataSource) fetchBackupSnapshot(ctx context.Context) BackupSnapshot
 	}
 }
 
-func (d *HTTPDataSource) fetchHubsSnapshot(ctx context.Context) []HubItem {
-	var wrap struct {
-		Hubs []HubItem `json:"hubs"`
-	}
-	_ = d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodGet, "/v1/hubs", nil, &wrap)
-	return wrap.Hubs
-}
-
 func (d *HTTPDataSource) fetchMetricsSnapshot(ctx context.Context) MetricsSnapshot {
 	var wrap struct {
 		OK    bool `json:"ok"`
@@ -552,7 +551,6 @@ func (d *HTTPDataSource) fetchMetricsSnapshot(ctx context.Context) MetricsSnapsh
 			HeapAllocBytes float64 `json:"heapAllocBytes"`
 			DiskFreeBytes  float64 `json:"diskFreeBytes"`
 			DiskFreeRatio  float64 `json:"diskFreeRatio"`
-			SPVTipHeight   float64 `json:"spvTipHeight"`
 			ReceiptsTotal  float64 `json:"receiptsTotal"`
 			FragmentsTotal float64 `json:"fragmentsTotal"`
 		} `json:"local"`
@@ -567,7 +565,6 @@ func (d *HTTPDataSource) fetchMetricsSnapshot(ctx context.Context) MetricsSnapsh
 		HeapAllocBytes: wrap.Local.HeapAllocBytes,
 		DiskFreeBytes:  wrap.Local.DiskFreeBytes,
 		DiskFreeRatio:  wrap.Local.DiskFreeRatio,
-		SPVTipHeight:   wrap.Local.SPVTipHeight,
 		ReceiptsTotal:  wrap.Local.ReceiptsTotal,
 		FragmentsTotal: wrap.Local.FragmentsTotal,
 	}

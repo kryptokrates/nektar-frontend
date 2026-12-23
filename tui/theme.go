@@ -388,34 +388,6 @@ func formatAgeShort(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-func formatBytesHuman(b float64) string {
-	if b <= 0 {
-		return "—"
-	}
-	const (
-		kb = 1024.0
-		mb = kb * 1024.0
-		gb = mb * 1024.0
-	)
-	switch {
-	case b >= gb:
-		return fmt.Sprintf("%.1f GiB", b/gb)
-	case b >= mb:
-		return fmt.Sprintf("%.1f MiB", b/mb)
-	case b >= kb:
-		return fmt.Sprintf("%.0f KiB", b/kb)
-	default:
-		return fmt.Sprintf("%.0f B", b)
-	}
-}
-
-func formatUptime(sec float64) string {
-	if sec <= 0 {
-		return "—"
-	}
-	return formatAgeShort(time.Duration(sec) * time.Second)
-}
-
 func clampInt(v, lo, hi int) int {
 	if v < lo {
 		return lo

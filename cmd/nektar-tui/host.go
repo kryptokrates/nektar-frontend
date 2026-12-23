@@ -3,15 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -41,6 +37,7 @@ type localTriggerFile struct {
 		Blocked    int64  `json:"blocked"`
 		LastAtUnix int64  `json:"lastAtUnix"`
 	} `json:"counters"`
+	Recent []tui.GateDecision `json:"recent,omitempty"`
 }
 
 func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bool, refresh time.Duration) tui.Config {
@@ -63,11 +60,13 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 
 	memURL := resolveMemoryURL(effNet)
 	memTok := readCompanionBearerToken(effNet)
+	cwd, _ := os.Getwd()
 
 	return tui.Config{
 		Version:            strings.TrimPrefix(Version, "v"),
 		Network:            effNet,
 		DataDir:            resolvedDir,
+		CWD:                cwd,
 		JudgeURL:           judgeURL,
 		JudgeToken:         judgeTok,
 		MemoryURL:          memURL,
@@ -79,22 +78,64 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 		RefreshInterval:    refresh,
 		DetectArmedClients: func() []string { return detectLocalArmedClients("") },
 		LoadTriggers:       loadLocalTriggers,
+		LoadGateDecisions:  loadLocalGateDecisions,
 		LoadDiscipline:     func() tui.DisciplineInfo { return loadLocalDiscipline("") },
 		IsOffline:          func() bool { return isLocalOfflineMode(resolvedDir) },
 		SetMode: func(_ context.Context, mode tui.RuleMode, arg string) (string, error) {
 			return applyLocalRuleMode(resolvedDir, mode, arg)
 		},
+		ApplyPack: func(ctx context.Context, packID string) (string, error) {
+			cliArgs := protectArgsForPack(packID, effNet, dataDirFlag)
+			if err := runNektarCLI(ctx, cliArgs...); err != nil {
+				return "", err
+			}
+			return "Armed " + packID + " & synced IDE hooks", nil
+		},
 		OpenProofCard: func(ctx context.Context) (string, error) {
 			if err := runNektarCLI(ctx, "proof"); err != nil {
 				return "", err
 			}
-			return "Exported & opened latest shareable HTML receipt", nil
+			return "Exported & opened latest offline .proof.html Proof Card", nil
+		},
+		CopyPRProof: func(ctx context.Context, space string) (string, error) {
+			cliArgs := []string{"pr", "--md"}
+			if strings.TrimSpace(space) != "" {
+				cliArgs = append(cliArgs, "--space", strings.TrimSpace(space))
+			}
+			out, err := runNektarCLIOutput(ctx, cliArgs...)
+			if err != nil {
+				return "", err
+			}
+			if err := tui.CopyToClipboard(ctx, string(out)); err != nil {
+				return "", err
+			}
+			return "Copied secret-safe PR Proof Markdown to clipboard", nil
 		},
 		CopyHandoff: func(ctx context.Context) (string, error) {
 			if err := runNektarCLI(ctx, "handoff", "-copy"); err != nil {
 				return "", err
 			}
 			return "Copied secret-safe handoff packet to clipboard", nil
+		},
+		CopyHandoffSpace: func(ctx context.Context, space string) (string, error) {
+			cliArgs := []string{"handoff", "-copy"}
+			if strings.TrimSpace(space) != "" {
+				cliArgs = append(cliArgs, "-space", strings.TrimSpace(space))
+			}
+			if err := runNektarCLI(ctx, cliArgs...); err != nil {
+				return "", err
+			}
+			return "Copied secret-safe handoff packet for " + strings.TrimSpace(space), nil
+		},
+		ExportMarkdown: func(ctx context.Context, space, outDir string) (string, error) {
+			cliArgs := []string{"materialize", outDir, "-format", "md"}
+			if strings.TrimSpace(space) != "" {
+				cliArgs = append(cliArgs, "-space", strings.TrimSpace(space))
+			}
+			if err := runNektarCLI(ctx, cliArgs...); err != nil {
+				return "", err
+			}
+			return "Exported plain Markdown to " + outDir, nil
 		},
 		StartEngines: func(ctx context.Context) (string, error) {
 			cliArgs := []string{"up", "--quiet"}
@@ -335,6 +376,22 @@ func loadLocalTriggers() []tui.TriggerStat {
 	return out
 }
 
+func loadLocalGateDecisions() []tui.GateDecision {
+	p := strings.TrimSpace(os.Getenv("NEKTAR_GATE_TRIGGERS_FILE"))
+	if p == "" {
+		p = filepath.Join(nektarBaseDir(), "gate-triggers.json")
+	}
+	raw, err := os.ReadFile(filepath.Clean(p)) //nolint:gosec // standard local gate-triggers.json path
+	if err != nil {
+		return nil
+	}
+	var tf localTriggerFile
+	if json.Unmarshal(raw, &tf) != nil || len(tf.Recent) == 0 {
+		return nil
+	}
+	return tf.Recent
+}
+
 func disciplineFilePath(homeOverride string) string {
 	h := strings.TrimSpace(homeOverride)
 	if h == "" {
@@ -460,6 +517,10 @@ func applyLocalRuleMode(dataDir string, mode tui.RuleMode, freezeArg string) (st
 		}
 		return fmt.Sprintf("Mode: Freeze [%s]", strings.Join(paths, ", ")), nil
 	case tui.ModeOffline:
+		if strings.EqualFold(strings.TrimSpace(freezeArg), "off") || strings.EqualFold(strings.TrimSpace(freezeArg), "online") {
+			_ = os.Remove(offlineSentinel)
+			return "Online mode: free 32-byte Hub timestamping resumed", nil
+		}
 		if err := os.MkdirAll(filepath.Dir(offlineSentinel), 0o700); err != nil {
 			return "", err
 		}
@@ -472,234 +533,22 @@ func applyLocalRuleMode(dataDir string, mode tui.RuleMode, freezeArg string) (st
 	}
 }
 
-func detectLocalArmedClients(homeOverride string) []string {
-	home := strings.TrimSpace(homeOverride)
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	if home == "" {
-		return nil
-	}
-	agyPath := filepath.Join(home, ".gemini", "config", "hooks.json")
-	if _, err := os.Stat(agyPath); err != nil {
-		agyPath = filepath.Join(home, ".gemini", "antigravity", "hooks.json")
-	}
-	hermesPath := filepath.Join(home, ".hermes", "nektar.json")
-	if runtime.GOOS == "windows" {
-		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
-			cand := filepath.Join(la, "hermes", "nektar.json")
-			if _, err := os.Stat(cand); err == nil {
-				hermesPath = cand
-			}
-		}
-	}
-
-	type target struct {
-		label      string
-		configPath string
-		isHermes   bool
-	}
-	targets := []target{
-		{label: "Claude Code", configPath: filepath.Join(home, ".claude", "settings.json")},
-		{label: "Cursor", configPath: filepath.Join(home, ".cursor", "hooks.json")},
-		{label: "Codex CLI", configPath: filepath.Join(home, ".codex", "hooks.json")},
-		{label: "Gemini CLI", configPath: filepath.Join(home, ".gemini", "settings.json")},
-		{label: "Antigravity", configPath: agyPath},
-		{label: "Hermes Agent", configPath: hermesPath, isHermes: true},
-	}
-
-	var armed []string
-	for _, tgt := range targets {
-		raw, err := os.ReadFile(filepath.Clean(tgt.configPath)) //nolint:gosec // standard user IDE hook config path
-		if err != nil {
-			continue
-		}
-		if tgt.isHermes {
-			if isHermesArmed(raw) {
-				armed = append(armed, tgt.label)
-			}
-			continue
-		}
-		if containsGateHookCommand(string(raw)) {
-			armed = append(armed, tgt.label)
-		}
-	}
-
-	openBotCount := 0
-	if entries, err := os.ReadDir(filepath.Join(home, "OpenBot", "Agents")); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(home, "OpenBot", "Agents", e.Name(), ".claude", "settings.json")) //nolint:gosec // standard user agent config
-			if err == nil && containsGateHookCommand(string(raw)) {
-				openBotCount++
-			}
-		}
-	}
-	if openBotCount == 1 {
-		armed = append(armed, "OpenBot")
-	} else if openBotCount > 1 {
-		armed = append(armed, fmt.Sprintf("OpenBot (%d agents)", openBotCount))
-	}
-	return armed
-}
-
-func isHermesArmed(raw []byte) bool {
-	var doc map[string]any
-	if json.Unmarshal(raw, &doc) != nil {
-		return false
-	}
-	if disarmed, ok := doc["gate_disarmed"].(bool); ok && disarmed {
-		return false
-	}
-	switch v := doc["gate_armed"].(type) {
-	case bool:
-		return v
-	case string:
-		s := strings.ToLower(strings.TrimSpace(v))
-		return s == "true" || s == "1" || s == "yes"
+func protectArgsForPack(packID, effNet, dataDir string) []string {
+	args := []string{"protect"}
+	switch strings.ToLower(strings.TrimSpace(packID)) {
+	case "", "soul_baseline":
+	case "overnight_autopilot":
+		args = append(args, "--autopilot")
+	case "web_chat_shield":
+		args = append(args, "--web-shield")
 	default:
-		return false
-	}
-}
-
-func containsGateHookCommand(raw string) bool {
-	low := strings.ToLower(raw)
-	return strings.Contains(low, "nektar gate ") ||
-		strings.Contains(low, "nektar.exe gate ") ||
-		strings.Contains(low, `nektar\" gate `) ||
-		strings.Contains(low, `nektar.exe\" gate `)
-}
-
-func findNektarCLI() string {
-	if explicit := strings.TrimSpace(os.Getenv("NEKTAR_BIN")); explicit != "" {
-		if st, err := os.Stat(explicit); err == nil && !st.IsDir() {
-			return explicit
-		}
-	}
-	name := "nektar"
-	if runtime.GOOS == "windows" {
-		name = "nektar.exe"
-	}
-	var candidates []string
-	if self, err := os.Executable(); err == nil && self != "" {
-		candidates = append(candidates, filepath.Join(filepath.Dir(self), name))
-	}
-	if runtime.GOOS == "windows" {
-		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
-			candidates = append(candidates, filepath.Join(la, "nektar", name))
-		}
-	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, filepath.Join(home, ".local", "bin", name))
-	}
-	for _, p := range candidates {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
-		}
-	}
-	if lp, err := exec.LookPath(name); err == nil && lp != "" {
-		return lp
-	}
-	return ""
-}
-
-func runNektarCLI(ctx context.Context, args ...string) error {
-	_, err := runNektarCLIOutput(ctx, args...)
-	return err
-}
-
-func runNektarCLIOutput(ctx context.Context, args ...string) ([]byte, error) {
-	bin := findNektarCLI()
-	if bin == "" {
-		return nil, errors.New("`nektar` CLI not found on PATH — install Nektar from https://github.com/kryptokrates/nektar")
-	}
-	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // local co-installed nektar CLI binary
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg != "" {
-			return out, errors.New(msg)
-		}
-		return out, err
-	}
-	return out, nil
-}
-
-func runNektarRuleTestCLI(ctx context.Context, effNet, dataDirFlag, space, input string) (tui.RuleTestResult, error) {
-	args := []string{"protect", "--test", input, "--json"}
-	if strings.TrimSpace(space) != "" {
-		args = append(args, "--shard", strings.TrimSpace(space))
+		args = append(args, "--pack", strings.TrimSpace(packID))
 	}
 	if strings.TrimSpace(effNet) != "" {
 		args = append(args, "--network", strings.TrimSpace(effNet))
 	}
-	if strings.TrimSpace(dataDirFlag) != "" {
-		args = append(args, "--data-dir", strings.TrimSpace(dataDirFlag))
+	if strings.TrimSpace(dataDir) != "" {
+		args = append(args, "--data-dir", strings.TrimSpace(dataDir))
 	}
-	out, err := runNektarCLIOutput(ctx, args...)
-	if err != nil && len(out) == 0 {
-		return tui.RuleTestResult{}, err
-	}
-	var raw struct {
-		Allowed   bool   `json:"allowed"`
-		Verdict   string `json:"verdict"`
-		ElapsedMs int64  `json:"elapsedMs"`
-		Receipt   string `json:"receipt"`
-		Message   string `json:"message"`
-	}
-	if json.Unmarshal(out, &raw) != nil {
-		if err != nil {
-			return tui.RuleTestResult{}, err
-		}
-		return tui.RuleTestResult{Input: input, Space: space, Verdict: "ALLOWED", Reason: tui.SanitizeText(string(out))}, nil
-	}
-	verdict := strings.ToUpper(strings.TrimSpace(raw.Verdict))
-	if !raw.Allowed && (verdict == "" || verdict == "DENIED") {
-		verdict = "BLOCKED"
-	} else if raw.Allowed && verdict == "" {
-		verdict = "ALLOWED"
-	}
-	reason := strings.TrimSpace(raw.Message)
-	if reason == "" {
-		if raw.Allowed {
-			reason = "Allowed by active Rules"
-		} else {
-			reason = "Blocked outside the AI before execution"
-		}
-	}
-	return tui.RuleTestResult{
-		Input:     input,
-		Space:     space,
-		Verdict:   verdict,
-		Reason:    reason,
-		Receipt:   raw.Receipt,
-		ElapsedMs: raw.ElapsedMs,
-	}, nil
-}
-
-func verifyViaCLIOrDaemon(ctx context.Context, ds *tui.HTTPDataSource, tok string, jsonOut bool, out io.Writer) error {
-	if bin := findNektarCLI(); bin != "" {
-		args := []string{"verify", tok}
-		if jsonOut {
-			args = append(args, "--json")
-		}
-		cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // local co-installed nektar CLI binary
-		cmd.Stdout = out
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err == nil {
-			return nil
-		}
-	}
-	msg, err := ds.VerifyToken(ctx, tok)
-	if err != nil {
-		return err
-	}
-	if jsonOut {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"ok": true, "message": msg})
-	}
-	_, err = fmt.Fprintln(out, tui.SanitizeText(msg))
-	return err
+	return args
 }

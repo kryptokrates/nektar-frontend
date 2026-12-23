@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -15,15 +17,24 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+var testANSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
+
+func stripTestANSI(s string) string {
+	return testANSIRe.ReplaceAllString(s, "")
+}
+
 type mockDataSource struct {
 	snap              Snapshot
 	recallNotes       []RecallNote
+	lastRecallSpace   string
+	spaceNotes        map[string][]RecallNote
 	spaceTrees        map[string]SpaceTree
 	spaceFiles        map[string]string
 	vaultReveals      int
-	todos             []TodoItem
 	rememberedText    string
 	rememberedSpace   string
+	forgottenSpace    string
+	forgottenSeq      int64
 	undoCalled        string
 	syncCalled        bool
 	doctorCalled      bool
@@ -35,24 +46,33 @@ type mockDataSource struct {
 	setModeArg        string
 	escalationID      string
 	escalationApprove *bool
+	sharePreview      SharePreview
 	proofOpened       bool
-	handoffCopied     bool
+	prProofCopied     string
+	handoffSpace      string
+	exportedSpace     string
+	exportedDir       string
 	startedEngines    bool
 	connectedAgent    string
 	testedSpace       string
 	testedInput       string
 	testResult        RuleTestResult
-	soldSpace         string
-	soldPrice         uint64
-	stoppedOffer      string
 }
 
 func (m *mockDataSource) FetchSnapshot(_ context.Context) (Snapshot, error) {
 	return m.snap, nil
 }
 
-func (m *mockDataSource) Recall(_ context.Context, _, _ string, _ int) ([]RecallNote, error) {
+func (m *mockDataSource) Recall(_ context.Context, _, space string, _ int) ([]RecallNote, error) {
+	m.lastRecallSpace = space
 	return m.recallNotes, nil
+}
+
+func (m *mockDataSource) ListSpaceNotes(_ context.Context, space string, _ int) ([]RecallNote, error) {
+	if m.spaceNotes == nil {
+		return nil, nil
+	}
+	return m.spaceNotes[space], nil
 }
 
 func (m *mockDataSource) ListSpaceTree(_ context.Context, space string) (SpaceTree, error) {
@@ -76,34 +96,16 @@ func (m *mockDataSource) DiffSpace(_ context.Context, _, _, to string) ([]SpaceD
 	}, nil
 }
 
-func (m *mockDataSource) ListTodos(_ context.Context) ([]TodoItem, error) {
-	out := []TodoItem{}
-	for _, t := range m.todos {
-		if !t.Done {
-			out = append(out, t)
-		}
-	}
-	return out, nil
-}
-
-func (m *mockDataSource) AddTodo(_ context.Context, space, text string) (string, error) {
-	m.todos = append(m.todos, TodoItem{ID: fmt.Sprintf("t%d", len(m.todos)+1), Space: space, Text: text, Source: "you", Origin: "todos"})
-	return "Added todo to " + space, nil
-}
-
-func (m *mockDataSource) CompleteTodo(_ context.Context, space, id string) (string, error) {
-	for i := range m.todos {
-		if m.todos[i].ID == id && m.todos[i].Space == space {
-			m.todos[i].Done = true
-		}
-	}
-	return "Done", nil
-}
-
 func (m *mockDataSource) Remember(_ context.Context, space, text string) (string, error) {
 	m.rememberedText = text
 	m.rememberedSpace = space
 	return "Saved to " + firstNonEmpty(space, "personal") + " (#1): " + text, nil
+}
+
+func (m *mockDataSource) ForgetNote(_ context.Context, space string, seq int64) (string, error) {
+	m.forgottenSpace = space
+	m.forgottenSeq = seq
+	return fmt.Sprintf("Forgot %s #%d", space, seq), nil
 }
 
 func (m *mockDataSource) Undo(_ context.Context, captureID string) (string, error) {
@@ -153,14 +155,29 @@ func (m *mockDataSource) SetMode(_ context.Context, mode RuleMode, arg string) (
 	return "Mode: " + string(mode), nil
 }
 
+func (m *mockDataSource) PreviewShare(_ context.Context, _ string) (SharePreview, error) {
+	return m.sharePreview, nil
+}
+
 func (m *mockDataSource) OpenProofCard(_ context.Context) (string, error) {
 	m.proofOpened = true
 	return "Opened Proof Card", nil
 }
 
-func (m *mockDataSource) CopyHandoff(_ context.Context) (string, error) {
-	m.handoffCopied = true
-	return "Copied handoff packet", nil
+func (m *mockDataSource) CopyPRProof(_ context.Context, space string) (string, error) {
+	m.prProofCopied = space
+	return "Copied PR Proof for " + space, nil
+}
+
+func (m *mockDataSource) CopyHandoff(_ context.Context, space string) (string, error) {
+	m.handoffSpace = space
+	return "Copied handoff packet for " + space, nil
+}
+
+func (m *mockDataSource) ExportMarkdown(_ context.Context, space, outDir string) (string, error) {
+	m.exportedSpace = space
+	m.exportedDir = outDir
+	return "Exported " + space + " to " + outDir, nil
 }
 
 func (m *mockDataSource) StartEngines(_ context.Context) (string, error) {
@@ -201,17 +218,6 @@ func (m *mockDataSource) SubscribeEvents(_ context.Context) (<-chan ActivityEven
 	return ch, nil
 }
 
-func (m *mockDataSource) SellSpace(_ context.Context, space string, priceSats uint64) (string, error) {
-	m.soldSpace = space
-	m.soldPrice = priceSats
-	return fmt.Sprintf("Selling %s for %d sats/answer", space, priceSats), nil
-}
-
-func (m *mockDataSource) StopSellingSpace(_ context.Context, offer SellingSpaceItem) (string, error) {
-	m.stoppedOffer = firstNonEmpty(offer.OfferID, offer.Space)
-	return "Stopped selling " + firstNonEmpty(offer.Space, offer.OfferID), nil
-}
-
 func sampleSnapshot() Snapshot {
 	hooksOn := true
 	now := time.Now()
@@ -220,56 +226,43 @@ func sampleSnapshot() Snapshot {
 		Network:    "main",
 		ActiveMode: ModeGuardrail,
 		RulesEngine: RulesEngineInfo{
-			Online:   true,
-			URL:      "http://127.0.0.1:18420",
-			PID:      4242,
-			Version:  "1.3.0-rc.2",
-			Network:  "main",
-			LawBooks: []string{"governance", "finance"},
+			Online:  true,
+			URL:     "http://127.0.0.1:18420",
+			Version: "1.3.0",
+			Network: "main",
 		},
 		BrainEngine: BrainEngineInfo{
 			Online:       true,
 			URL:          "http://127.0.0.1:18422",
-			Version:      "0.2.0",
-			Network:      "main",
-			SessionCount: 3,
+			Version:      "1.3.0",
+			SessionCount: 4,
 		},
 		Impact: ImpactStats{
-			TotalSessions:       3,
-			VerifiedTotal:       12,
-			VerifiedToday:       2,
-			DiscardedToday:      1,
-			TotalReuses:         5,
-			EstimatedSavedSteps: 40,
-			LatestTitle:         "Fixed flaky OAuth token refresh",
+			TotalSessions: 4,
+			VerifiedTotal: 6,
+			VerifiedToday: 2,
+			TotalReuses:   3,
+			LatestTitle:   "Fixed OAuth token refresh mutex",
 		},
 		Hygiene: HygieneStats{
 			Available:          true,
 			SpacesCount:        2,
-			PublicNotes:        4,
-			WorkingMemoryNotes: 9,
+			PublicNotes:        1,
+			WorkingMemoryNotes: 5,
 			LockedVaultNotes:   2,
-			SettledAnchors:     6,
+			DriftedNotes:       1,
 		},
 		UndoQueue: []UndoItem{
-			{ID: "cap-1", Space: "dev", Preview: "Auth refresh note", RemainingSec: 120},
+			{ID: "cap-1", Space: "nektar", Seq: 7, Preview: "Draft auth note", RemainingSec: 240},
 		},
 		Spaces: []SpaceItem{
-			{Name: "dev", Branch: "main", State: "active", CommitCount: 4, FileCount: 3, FragmentCount: 11, SettledAnchors: 4, UpdatedAt: now.Unix(), LatestMessage: "Anchor auth fix"},
+			{Name: "client-a", FileCount: 2, NoteCount: 2, UpdatedAt: now.Unix() - 300},
+			{Name: "nektar", FileCount: 3, NoteCount: 4, UpdatedAt: now.Unix() - 30},
 		},
-		Sessions: []SessionItem{
-			{
-				SessionID:        "ses-1",
-				Client:           "claude",
-				Space:            "dev",
-				PromptGoal:       "Fix flaky OAuth refresh",
-				OutcomeSummary:   "Added mutex around token rotation",
-				FilesModified:    []string{"auth/refresh.go"},
-				VerificationRuns: []string{"go test ./auth/..."},
-				ToolCount:        6,
-			},
+		Doors: []DoorHandleItem{
+			{Name: "STRIPE_KEY", Space: "nektar", URI: "bsecret://nektar/STRIPE_KEY", Kind: "api_key"},
 		},
-		RulesSpace: "governance",
+		Packs: defaultBuiltinPacks(),
 		Rules: []RuleItem{
 			{
 				Badge:         "[BLOCK]",
@@ -278,1248 +271,719 @@ func sampleSnapshot() Snapshot {
 				Why:           "Protects your Git history",
 				Scope:         "Base Safety (Public)",
 				PlainSentence: "Your AI cannot force-push and overwrite shared Git history.",
-				RawClause:     `forbid_tool(Actor, "shell", Target) :- :string:contains(Target, "git push --force").`,
+				RawClause:     `forbid_tool(P, "shell", "git push --force").`,
 			},
 		},
 		SpaceRuleBooks: []SpaceRuleBook{
 			{
-				Space: "finance",
+				Space: "nektar",
 				Rules: []RuleItem{
 					{
-						Badge:         "[ALLOW]",
-						Category:      ruleCatSpend,
-						Title:         "Spend within your budget limit",
-						Why:           "Only when authorized & under your cap",
-						Scope:         "Project · finance",
-						PlainSentence: "Authorized agents may spend up to your configured limit when not revoked.",
-						RawClause:     `can_spend(A, C, Amt) :- spend_request(A, C, Amt), tx_limit(C, Max), :le(Amt, Max).`,
-					},
-				},
-				Facts: []FactItem{
-					{
-						Atom:      `tx_limit("eur", 5000)`,
-						PlainText: "Spending limit: 5000 EUR",
-						Domain:    "treasury",
-						Zone:      "Working Memory",
+						Badge:         "[BLOCK]",
+						Category:      ruleCatCustom,
+						Title:         "Never weaken base-zone prohibitions",
+						Why:           "Lattice monotonicity",
+						Scope:         "Project · nektar",
+						PlainSentence: "Higher zones cannot override base Public bans.",
+						RawClause:     `forbid_override("nektar").`,
 					},
 				},
 			},
-		},
-		Triggers: []TriggerStat{
-			{Category: "lawbook_denied", Allowed: 14, Blocked: 3},
-		},
-		Packs: []PackItem{
-			{ID: "soul_baseline", Label: "Soul & Safety Baseline", Hint: "nektar protect"},
-		},
-		Escalations: []EscalationItem{
-			{ID: "esc-1", Space: "finance", Action: "unlock_door", Summary: "Unlock stripe key"},
-		},
-		Receipts: []ReceiptItem{
-			{
-				Kind:          "verdict",
-				ID:            "rcpt-1",
-				Space:         "governance",
-				Seq:           1,
-				Verdict:       "DENIED",
-				Summary:       `forbid_tool("agent", "shell", "git push --force")`,
-				Token:         "nektarr1.SAMPLE_LITERAL_TEST_TOKEN",
-				PostStateRoot: "abcdef0123456789abcdef0123456789",
-				TimestampMS:   now.UnixMilli(),
-			},
-		},
-		Traces: []TraceItem{
-			{
-				ID:            "tr-1",
-				Space:         "dev",
-				SessionSeq:    1,
-				Client:        "claude",
-				EventKind:     "post_tool",
-				ToolName:      "Edit",
-				Summary:       "Updated auth/refresh.go",
-				PrevTraceHash: "0000000000000000",
-				InputDigest:   "1111222233334444",
-				OutputDigest:  "5555666677778888",
-				TimestampMS:   now.UnixMilli(),
-			},
-		},
-		Commits: []CommitItem{
-			{Space: "dev", Branch: "main", Seq: 1, CommitHash: "a1b2c3d4e5", TreeHash: "f1e2d3c4", Message: "Verified auth fix", ModelID: "claude"},
-		},
-		AccessLog: []AccessLogItem{
-			{ID: 1, TimeUnix: now.Unix(), Client: "claude", Op: "read", Space: "dev", Seq: 1, Tool: "recall"},
 		},
 		Agents: []AgentItem{
-			{ID: "claude", Label: "Claude Code", Docked: true, Health: "ok", HooksEnabled: &hooksOn, LastSeenAt: now.Add(-2 * time.Minute).UnixMilli(), Calls: 8, RulesArmed: true},
+			{ID: "claude", Label: "Claude Code", Docked: true, RulesArmed: true, HooksEnabled: &hooksOn, LastSeenAt: now.Add(-2 * time.Minute).UnixMilli()},
+			{ID: "cursor", Label: "Cursor", Docked: true, RulesArmed: true, HooksEnabled: &hooksOn, LastSeenAt: 0},
 		},
-		ArmedRules: []string{"Claude Code"},
-		Doctor: DoctorSnapshot{
-			Available: true,
-			Verdict:   "green",
-			Checks: []DoctorCheckItem{
-				{Name: "daemon", Status: "green", Detail: "Rules engine healthy on 127.0.0.1:18420"},
+		ArmedRules: []string{"Claude Code", "Cursor"},
+		Receipts: []ReceiptItem{
+			{
+				Kind:        "verdict",
+				ID:          "v-1",
+				Space:       "safety",
+				Verdict:     "DENIED",
+				Summary:     "Blocked shell: git push --force (Force-push Git)",
+				FixHint:     "10s escape hatch: run intentionally in your own terminal if safe.",
+				RawQuery:    `forbid_tool("02abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", "shell", "git push --force")`,
+				Token:       "nektarr1.sampletoken123",
+				TimestampMS: now.Add(-5 * time.Minute).UnixMilli(),
 			},
 		},
-		Sync:    SyncSnapshot{Available: true, Paired: true, Running: true, Transport: "auto", Devices: 2, LastSync: "1m ago"},
-		Backup:  BackupSnapshot{Available: true, Configured: true, Count: 3, LastAt: "2h ago"},
-		Hubs:    []HubItem{{URL: "https://overlay.nektar.run", Name: "nektar-hub-1", Connected: true, Reachable: true, LatencyMs: 18}},
-		Metrics: MetricsSnapshot{Available: true, UptimeSeconds: 3600, Goroutines: 28, HeapAllocBytes: 18 * 1024 * 1024, DiskFreeBytes: 40 * 1024 * 1024 * 1024, DiskFreeRatio: 0.42, SPVTipHeight: 900123},
+		Doctor: DoctorSnapshot{
+			Available: true,
+			Verdict:   "amber",
+			Checks: []DoctorCheckItem{
+				{Name: "rules_engine", Status: "green", Detail: "listening on 127.0.0.1:18420"},
+				{Name: "agents", Status: "amber", Detail: "Claude Code: hook 2m ago (restart needed: Cursor)"},
+			},
+		},
 	}
 }
 
-func typeString(m Model, s string) Model {
-	for _, r := range s {
-		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = next.(Model)
+func sendKey(m Model, key string) (Model, tea.Cmd) {
+	var msg tea.KeyPressMsg
+	switch key {
+	case "enter":
+		msg = tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		msg = tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "tab":
+		msg = tea.KeyPressMsg{Code: tea.KeyTab}
+	case "shift+tab":
+		msg = tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	case "backspace":
+		msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "up":
+		msg = tea.KeyPressMsg{Code: tea.KeyUp}
+	case "down":
+		msg = tea.KeyPressMsg{Code: tea.KeyDown}
+	case "pgdown":
+		msg = tea.KeyPressMsg{Code: tea.KeyPgDown}
+	case "pgup":
+		msg = tea.KeyPressMsg{Code: tea.KeyPgUp}
+	default:
+		r := []rune(key)
+		msg = tea.KeyPressMsg{Code: r[0], Text: key}
 	}
-	return m
+	next, cmd := m.Update(msg)
+	return next.(Model), cmd
 }
 
-func TestFiveSingleWordBorderlessViewsAndNativeCopyMode(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	wantLabels := []string{"Home", "Brain", "Rules", "Receipts", "Agents"}
-	allLabels := []string{"Home", "Brain", "Rules", "Receipts", "Wallet", "Agents"}
-	if len(dashboardTabs) != len(allLabels) {
-		t.Fatalf("expected %d one-word views, got %d", len(allLabels), len(dashboardTabs))
+func TestThreeFlatViewsZeroCryptoWarmStartAndCwdSpacePinning(t *testing.T) {
+	ds := &mockDataSource{
+		snap: sampleSnapshot(),
+		spaceTrees: map[string]SpaceTree{
+			"nektar": {
+				Space: "nektar",
+				Files: []SpaceFile{
+					{Path: "auth/oauth.md", Level: 25, UpdatedAt: time.Now().Unix()},
+				},
+			},
+		},
+		spaceNotes: map[string][]RecallNote{
+			"nektar": {
+				{Space: "nektar", Seq: 42, Path: "auth/oauth.md", Level: 25, Freshness: "drifted", Text: "[⚠ CODE-DRIFTED: auth.go changed] Use mutex around refresh."},
+			},
+		},
+		spaceFiles: map[string]string{
+			"nektar/auth/oauth.md": strings.Repeat("Line of detailed OAuth mutex architecture notes.\n", 45),
+		},
 	}
-	for i, tab := range dashboardTabs {
-		if strings.Contains(tab.Label, " ") || tab.Label != allLabels[i] {
-			t.Errorf("tab[%d] = %q, want single-word %q", i, tab.Label, allLabels[i])
-		}
+	fakeRepo := filepath.Join(t.TempDir(), "nektar")
+	if err := os.MkdirAll(filepath.Join(fakeRepo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	// Legacy tab names still map gracefully via ParseTabName.
-	if ParseTabName("pulse") != TabHome || ParseTabName("proofs") != TabReceipts || ParseTabName("history") != TabReceipts || ParseTabName("settings") != TabAgents {
-		t.Fatal("ParseTabName broke legacy tab aliases")
+	m := NewModel(context.Background(), Config{
+		Version: "1.3.0",
+		CWD:     fakeRepo,
+	}, ds)
+
+	// AC2: 0ms warm start — NewModel must NOT start inside the 840ms intro animation.
+	if m.inIntro {
+		t.Fatal("expected 0ms warm start (inIntro=false) before cold-boot detection")
+	}
+	if m.View().MouseMode != tea.MouseModeNone {
+		t.Fatal("expected MouseModeNone so native terminal copy/paste never breaks")
 	}
 
-	ds := &mockDataSource{snap: sampleSnapshot()}
-	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", Network: "main", SkipIntro: true}, ds)
 	next, _ := m.Update(snapshotMsg{snap: ds.snap})
 	m = next.(Model)
-
-	v := m.View()
-	if !v.AltScreen {
-		t.Fatal("expected AltScreen enabled by default")
-	}
-	if v.MouseMode != tea.MouseModeNone {
-		t.Fatalf("expected MouseModeNone to preserve native terminal text selection/copy, got %v", v.MouseMode)
-	}
-	if strings.Contains(v.Content, "❯") {
-		t.Fatal("normal cockpit view must not render a permanent ❯ prompt box")
+	if m.inIntro {
+		t.Fatal("expected inIntro=false when local daemons are already online")
 	}
 
-	// Walk all 5 free-mode visible views using direct 1..5 keys and verify borderless hairline design & clean terminology.
-	vis := m.visibleTabs()
-	if len(vis) != len(wantLabels) {
-		t.Fatalf("expected %d free-mode visible tabs, got %d", len(wantLabels), len(vis))
-	}
-	for i := 1; i <= 5; i++ {
-		updated, _ := m.Update(tea.KeyPressMsg{Code: rune('0' + i), Text: string(rune('0' + i))})
-		m = updated.(Model)
-		if m.activeTab != vis[i-1].ID {
-			t.Fatalf("key %d selected tab %d, want %d", i, m.activeTab, vis[i-1].ID)
-		}
-		view := m.View().Content
-		plain := SanitizeText(view)
-		if !strings.Contains(plain, wantLabels[i-1]) {
-			t.Errorf("view %q missing label in plain output", wantLabels[i-1])
-		}
-		if strings.Contains(view, "❯") {
-			t.Errorf("view %q must not render a permanent ❯ prompt", wantLabels[i-1])
-		}
-		for _, boxChar := range []string{"╭", "╮", "╰", "╯"} {
-			if strings.Contains(view, boxChar) {
-				t.Errorf("view %q must be borderless (found rounded box glyph %q)", wantLabels[i-1], boxChar)
-			}
-		}
-		for _, retired := range []string{"Shared Brain", "Immune System", "Only Me", "Shareable"} {
-			if strings.Contains(plain, retired) {
-				t.Errorf("view %q rendered retired term %q", wantLabels[i-1], retired)
-			}
-		}
+	// AC2 / Q3: Auto-pinned to cwd repo Space ("nektar"), NOT Spaces[0] ("client-a")!
+	if m.currentSpace() != "nektar" {
+		t.Fatalf("expected active Space auto-pinned to cwd repo 'nektar', got %q", m.currentSpace())
 	}
 
-	// Unified Finder ← / ↓ / → navigation walks the 2 clean Receipts sections (Verdicts -> Activity Log) — zero Proof Cards clutter.
-	updated, _ := m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
-	m = updated.(Model)
-	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	m = updated.(Model)
-	if m.paneFocus != focusSidebar {
-		t.Fatal("expected Left arrow to focus Finder sidebar")
-	}
-	if m.receiptsSec != 0 {
-		t.Fatalf("expected receiptsSec=0 (Verdicts), got %d", m.receiptsSec)
-	}
-	verdictsView := SanitizeText(m.View().Content)
-	if strings.Contains(verdictsView, "Proof Cards") {
-		t.Fatalf("Receipts tab must not show a separate Proof Cards sidebar section:\n%s", verdictsView)
-	}
-	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	m = updated.(Model)
-	if m.receiptsSec != 1 {
-		t.Fatalf("expected receiptsSec=1 (Activity Log), got %d", m.receiptsSec)
-	}
-	activityView := SanitizeText(m.View().Content)
-	for _, want := range []string{"Activity Log", "[TOOL]", "[BRAIN]", "[SAVE]"} {
-		if !strings.Contains(activityView, want) {
-			t.Errorf("Unified Activity Log missing %q:\n%s", want, activityView)
+	// AC1 & AC3: View 1 (Now) answers Q1-Q7 on one screen and contains ZERO crypto/sell/MAIN chrome.
+	nowOut := stripTestANSI(m.View().Content)
+	for _, want := range []string{
+		"1 Now", "2 Brain", "3 Rules",
+		"nektar", "(this repo)",
+		"NEEDS YOU", "DRIFTED", "READY", "armed & ready",
+		"AGENTS", "Claude Code",
+		"SECRETS & VAULT", "[!LOCK]", "STRIPE_KEY",
+		"SHIELD & FOOTPRINT", "<140 ms hooks", "9 MCP tools",
+		"Blocked shell: git push --force",
+	} {
+		if !strings.Contains(nowOut, want) {
+			t.Errorf("expected 1 Now view to contain %q, got:\n%s", want, nowOut)
 		}
 	}
-	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
-	m = updated.(Model)
-	if m.paneFocus != focusMain {
-		t.Fatal("expected Right arrow to return focus to Main list")
+	assertZeroCryptoOrSellLeaks(t, "1 Now", nowOut)
+
+	// Switch to 2 Brain (`2`), load Space tree, notes, and full scrollable file.
+	m, _ = sendKey(m, "2")
+	next, _ = m.Update(spaceNotesMsg{space: "nektar", notes: ds.spaceNotes["nektar"]})
+	m = next.(Model)
+	next, _ = m.Update(spaceTreeMsg{space: "nektar", tree: ds.spaceTrees["nektar"]})
+	m = next.(Model)
+	next, _ = m.Update(spaceFileMsg{key: fileKey("nektar", "auth/oauth.md"), text: ds.spaceFiles["nektar/auth/oauth.md"]})
+	m = next.(Model)
+
+	// Move cursor from Secret Doors (row 0) -> auth/ (row 1) -> auth/oauth.md (row 2).
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	brainOut := stripTestANSI(m.View().Content)
+	for _, want := range []string{"[DRIFTED]", "CODE DRIFTED", "Secret Doors", "lines 1–"} {
+		if !strings.Contains(brainOut, want) {
+			t.Errorf("expected 2 Brain view to contain %q, got:\n%s", want, brainOut)
+		}
+	}
+	assertZeroCryptoOrSellLeaks(t, "2 Brain", brainOut)
+
+	// AC4: Full scrollable reader advances with J / PgDown (no 300-rune hard truncation).
+	m, _ = sendKey(m, "J")
+	if m.readerScroll == 0 {
+		t.Fatal("expected J key to scroll full Markdown reader")
+	}
+	scrolledOut := stripTestANSI(m.View().Content)
+	if !strings.Contains(scrolledOut, "lines 9–") {
+		t.Fatalf("expected reader scroll indicator at line 9, got:\n%s", scrolledOut)
 	}
 
-	// Pressing Tab inside Brain (or any Finder tab) ALWAYS advances to the next top-level tab (never traps user).
-	updated, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
-	m = updated.(Model)
-	if m.activeTab != TabBrain {
-		t.Fatalf("expected TabBrain, got %v", m.activeTab)
+	// AC4: 1-key Backspace forgets bad/drifted note after confirmation (`y`).
+	m, _ = sendKey(m, "backspace")
+	if m.confirmForget == nil || m.confirmForget.Seq != 42 {
+		t.Fatalf("expected confirmForget armed for seq=42, got %+v", m.confirmForget)
 	}
-	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	m = updated.(Model)
-	if m.activeTab != TabRules {
-		t.Fatalf("expected Tab inside Brain to advance to TabRules, got %v", m.activeTab)
+	m, cmd := sendKey(m, "y")
+	if cmd != nil {
+		msg := cmd()
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	if ds.forgottenSpace != "nektar" || ds.forgottenSeq != 42 {
+		t.Fatalf("expected ForgetNote('nektar', 42), got (%q, %d)", ds.forgottenSpace, ds.forgottenSeq)
+	}
+
+	// AC5: View 3 (Rules) unifies 1-Click Safety Packs + System Rules + active-Space Project Rules with zero BSV packs.
+	m, _ = sendKey(m, "3")
+	rulesOut := stripTestANSI(m.View().Content)
+	for _, want := range []string{
+		"1-CLICK SAFETY PACKS", "Core Safety Baseline", "Browser & Messaging Shield",
+		"ACTIVE RULES — ALL AGENTS", "PROJECT RULES — nektar",
+	} {
+		if !strings.Contains(rulesOut, want) {
+			t.Errorf("expected 3 Rules view to contain %q, got:\n%s", want, rulesOut)
+		}
+	}
+	assertZeroCryptoOrSellLeaks(t, "3 Rules", rulesOut)
+
+	// Step down from the 3 packs onto the first individual rule to inspect its 10s escape hatch.
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	ruleDetailOut := stripTestANSI(m.View().Content)
+	if !strings.Contains(ruleDetailOut, "10s escape hatch") {
+		t.Errorf("expected selected rule detail to contain '10s escape hatch', got:\n%s", ruleDetailOut)
 	}
 }
 
-func TestOnDemandSearchRememberAutoVerifyAndCommandPalette(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
+func assertZeroCryptoOrSellLeaks(t *testing.T, viewName, rendered string) {
+	t.Helper()
+	banned := []string{
+		"$ sell", "Wallet", "SPV Tip", "Overlay Hubs", "wallet_spend_guard",
+		"community_md_pool", "sats/answer", "forbid_tool(\"02",
+	}
+	for _, bad := range banned {
+		if strings.Contains(rendered, bad) {
+			t.Errorf("%s leaked banned off-headline/raw string %q:\n%s", viewName, bad, rendered)
+		}
+	}
+	// Ensure no standalone uppercase MAIN BSV network badge sits in the top header.
+	firstLine, _, _ := strings.Cut(rendered, "\n")
+	if strings.Contains(firstLine, " MAIN ") {
+		t.Errorf("%s header still rendered BSV 'MAIN' network badge: %q", viewName, firstLine)
+	}
+}
+
+func TestShiftTabStrictlyTogglesGuardrailAndStrictOnly(t *testing.T) {
+	if got := NextRuleMode(ModeGuardrail); got != ModeStrict {
+		t.Fatalf("NextRuleMode(Guardrail) = %q, want Strict", got)
+	}
+	if got := NextRuleMode(ModeStrict); got != ModeGuardrail {
+		t.Fatalf("NextRuleMode(Strict) = %q, want Guardrail", got)
+	}
+	// Even if currently Frozen, Shift+Tab returns to Strict/Guardrail cycle and never enters ModeOffline.
+	mode := ModeGuardrail
+	for range 6 {
+		mode = NextRuleMode(mode)
+		if mode == ModeOffline || mode == ModeFreeze {
+			t.Fatalf("Shift+Tab cycle entered %q — Freeze and Offline must be ':' commands only", mode)
+		}
+	}
+}
+
+func TestNarrowSplitTerminalAutoExpandsDetailWithoutToggle(t *testing.T) {
+	ds := &mockDataSource{snap: sampleSnapshot()}
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: "/repo/nektar"}, ds)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 76, Height: 28}) // < 88 cols (narrow Cursor split terminal)
+	m = next.(Model)
+	next, _ = m.Update(snapshotMsg{snap: ds.snap})
+	m = next.(Model)
+
+	m, _ = sendKey(m, "3")
+	out := m.View().Content
+	// Even at 76 cols with zero 'o' keypress, both the pack/rule list AND its detail card render inline!
+	if !strings.Contains(out, "Core Safety Baseline") || !strings.Contains(strings.ToLower(out), "press enter") {
+		t.Fatalf("expected <88-col split terminal to auto-expand detail inline without 'o' toggle, got:\n%s", out)
+	}
+}
+
+func TestColdStartShowsIntroOnlyWhenBothDaemonsStopped(t *testing.T) {
+	stoppedSnap := Snapshot{}
+	ds := &mockDataSource{snap: stoppedSnap}
+	m := NewModel(context.Background(), Config{
+		Version:          "1.3.0",
+		AutoStartEngines: true,
+		SkipIntro:        false,
+	}, ds)
+	t.Setenv("NEKTAR_NO_ANIM", "")
+	m.skipIntro = false
+
+	next, _ := m.Update(snapshotMsg{snap: stoppedSnap})
+	m = next.(Model)
+	if !m.inIntro || !m.autoBooting {
+		t.Fatalf("expected cold-start with stopped daemons to show intro while auto-booting (inIntro=%v, autoBooting=%v)", m.inIntro, m.autoBooting)
+	}
+	// Any keypress immediately skips the cold-start animation.
+	m, _ = sendKey(m, " ")
+	if m.inIntro {
+		t.Fatal("expected keypress to skip cold-start intro immediately")
+	}
+	offlineOut := stripTestANSI(m.View().Content)
+	if strings.Contains(offlineOut, "0 inline keys exposed") || !strings.Contains(offlineOut, "unknown — Brain stopped") {
+		t.Fatalf("expected stopped Brain to show unknown Secret Doors/Vault state, never '0 inline keys exposed', got:\n%s", offlineOut)
+	}
+}
+
+func TestScopedSearchProofPreviewHandoffAndPlainMarkdownExport(t *testing.T) {
 	ds := &mockDataSource{
 		snap: sampleSnapshot(),
 		recallNotes: []RecallNote{
-			{Space: "dev", Seq: 1, Level: 25, Text: "Token refresh mutex fix"},
+			{Space: "nektar", Seq: 9, Path: "auth.md", Level: 25, Text: "Scoped search result"},
+		},
+		sharePreview: SharePreview{
+			SourceSpace:      "nektar",
+			Title:            "Verified OAuth Fix",
+			PrivateNotesKept: 4,
+			LockedBlocksKept: 2,
+			SecretsScrubbed:  1,
+			Shared:           []SharePreviewRow{{Kind: "step", Label: "go test ./... passed"}},
+			KeptPrivate:      []SharePreviewRow{{Kind: "vault", Label: "2 Locked Vault blocks"}},
 		},
 	}
-	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: true}, ds)
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: "/work/nektar"}, ds)
 	next, _ := m.Update(snapshotMsg{snap: ds.snap})
 	m = next.(Model)
 
-	// 1. Pressing `/` opens the on-demand search bar; Enter searches Brain and closes bar.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
-	m = next.(Model)
-	if m.inputMode != inputSearch {
-		t.Fatalf("expected inputSearch on /, got %v", m.inputMode)
+	// 1. `/` search scopes to active Space ('nektar') by default (Q3 — prevents cross-client bleed).
+	m, _ = sendKey(m, "/")
+	for _, ch := range "oauth" {
+		m, _ = sendKey(m, string(ch))
 	}
-	m = typeString(m, "oauth mutex")
-	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	if m.inputMode != inputNone || cmd == nil {
-		t.Fatalf("expected Recall command & closed input bar, mode=%v cmd=%v", m.inputMode, cmd)
-	}
-	next, _ = m.Update(cmd())
-	m = next.(Model)
-	if m.activeTab != TabBrain || len(m.searchResults) != 1 {
-		t.Fatalf("expected Brain search results, tab=%d results=%d", m.activeTab, len(m.searchResults))
-	}
-
-	// 2. Pressing `n` opens quick-remember bar; Enter saves note with preserved spaces and closes bar.
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	m = next.(Model)
-	if m.inputMode != inputRemember {
-		t.Fatalf("expected inputRemember on n, got %v", m.inputMode)
-	}
-	m = typeString(m, "rotate signing key quarterly")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	if m.inputMode != inputNone || cmd == nil {
-		t.Fatal("expected Remember command & closed input bar")
-	}
-	_ = cmd()
-	if ds.rememberedText != "rotate signing key quarterly" {
-		t.Fatalf("unexpected remembered text: %q", ds.rememberedText)
-	}
-
-	// 3. Pasting a literal nektarr1.* token into `/` auto-verifies offline.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
-	m = next.(Model)
-	m = typeString(m, "nektarr1.SAMPLE_LITERAL_TEST_TOKEN")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected auto-verify command")
-	}
-	_ = cmd()
-	if ds.verifiedToken != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" || m.activeTab != TabReceipts {
-		t.Fatalf("expected Receipts auto-verify, tok=%q tab=%d", ds.verifiedToken, m.activeTab)
-	}
-
-	// 4. Pressing `:` opens fuzzy command palette (`syn` -> `sync`), Tab completes, Enter executes.
-	next, _ = m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
-	m = next.(Model)
-	m = typeString(m, "syn")
-	if !m.paletteOpen() {
-		t.Fatal("expected `:` palette open")
-	}
-	if matches := m.activeSlashMatches(); len(matches) == 0 || matches[0].Name != "sync" {
-		t.Fatalf("expected :syn to rank sync first, got %+v", matches)
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	m = next.(Model)
-	if m.prompt != "sync" {
-		t.Fatalf("expected Tab autocomplete to sync, got %q", m.prompt)
-	}
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	if cmd == nil || m.inputMode != inputNone {
-		t.Fatal("expected :sync command and closed palette")
-	}
-	_ = cmd()
-	if !ds.syncCalled {
-		t.Fatal("expected SyncNow called")
-	}
-
-	// 5. Direct `i` toggles AltScreen <-> Inline scrollback.
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
-	m = next.(Model)
-	if m.View().AltScreen {
-		t.Fatal("expected `i` to switch to Inline mode (AltScreen=false)")
-	}
-
-	// 6. Esc cancels an open input overlay cleanly without quitting; `q` quits in cockpit mode.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
-	m = next.(Model)
-	m = typeString(m, "draft")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(Model)
-	if m.inputMode != inputNone || m.prompt != "" || cmd != nil {
-		t.Fatalf("expected Esc to close input overlay cleanly, mode=%v prompt=%q cmd=%v", m.inputMode, m.prompt, cmd)
-	}
-	_, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
-	if quitCmd == nil {
-		t.Fatal("expected `q` in cockpit mode to quit immediately")
-	}
-}
-
-func TestCockpitSuperpowersShiftTabUndoEscalationSafeKillAndCopy(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	ds := &mockDataSource{snap: sampleSnapshot()}
-	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: true}, ds)
-	next, _ := m.Update(snapshotMsg{snap: ds.snap})
-	m = next.(Model)
-
-	// 1. Shift+Tab cycles Guardrail -> Strict -> Freeze -> Offline -> Guardrail.
-	wantModes := []RuleMode{ModeStrict, ModeFreeze, ModeOffline, ModeGuardrail}
-	for _, want := range wantModes {
-		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
-		m = next.(Model)
-		if m.activeMode() != want || cmd == nil {
-			t.Fatalf("expected Shift+Tab mode %s, got %s (cmd=%v)", want, m.activeMode(), cmd)
-		}
-		_ = cmd()
-		if ds.setModeCalled != want {
-			t.Fatalf("expected SetMode(%s), got %s", want, ds.setModeCalled)
-		}
-	}
-
-	// 2. Direct `u` and double-Esc both trigger instant Undo.
-	next, cmd := m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
-	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected `u` to trigger Undo")
-	}
-	_ = cmd()
-	if ds.undoCalled != "cap-1" {
-		t.Fatalf("expected Undo called for cap-1, got %q", ds.undoCalled)
-	}
-	ds.undoCalled = ""
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(Model)
-	if cmd != nil || !m.escArmed {
-		t.Fatal("expected first Esc to arm double-Esc undo without firing immediately")
-	}
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected second Esc to trigger Undo")
-	}
-	_ = cmd()
-	if ds.undoCalled != "cap-1" {
-		t.Fatalf("expected double-Esc Undo called for cap-1, got %q", ds.undoCalled)
-	}
-
-	// 3. Inline `a` approves pending escalation (while `1`..`7` remain free for tabs!).
-	next, cmd = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected inline `a` to approve escalation")
-	}
-	_ = cmd()
-	if ds.escalationID != "esc-1" || ds.escalationApprove == nil || !*ds.escalationApprove {
-		t.Fatalf("expected esc-1 approved, got id=%q approve=%v", ds.escalationID, ds.escalationApprove)
-	}
-
-	// 4. `:kill` requires explicit confirmation (never toggles on single keypress).
-	next, _ = m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
-	m = next.(Model)
-	m = typeString(m, "kill")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	if !m.confirmKill || cmd != nil || ds.killCalled != nil {
-		t.Fatal("expected :kill to open inline confirmation instead of toggling immediately")
-	}
-	next, cmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected confirming `y` to invoke SetKillSwitch")
-	}
-	_ = cmd()
-	if ds.killCalled == nil || !*ds.killCalled {
-		t.Fatal("expected kill switch engaged after confirmation")
-	}
-
-	// 5. Direct `s` starts local engines; direct `4` + `y` returns untruncated literal token.
-	next, cmd = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("expected `s` to invoke StartEngines")
-	}
-	_ = cmd()
-	if !ds.startedEngines {
-		t.Fatal("expected StartEngines called")
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
-	m = next.(Model)
-	lbl, payload := m.selectedCopyPayload()
-	if lbl != "receipt" || payload != "nektarr1.SAMPLE_LITERAL_TEST_TOKEN" {
-		t.Fatalf("unexpected selectedCopyPayload: label=%q payload=%q", lbl, payload)
-	}
-
-	// 6. FormatStatusLine outputs compact single line for Claude Code /statusline.
-	line := FormatStatusLine(ds.snap)
-	for _, want := range []string{"nektar", "Guardrail", "Brain 15", "Rules ARMED", "Undo 2m 00s"} {
-		if !strings.Contains(line, want) {
-			t.Errorf("FormatStatusLine missing %q: %s", want, line)
-		}
-	}
-}
-
-func TestIntroAnimationProgressionAndInstantSkip(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: false}, nil)
-	if !m.inIntro {
-		t.Fatal("expected intro active when SkipIntro=false")
-	}
-	for f := 0; f < 8; f++ {
-		next, _ := m.Update(introTickMsg(time.Now()))
+	m, cmd := sendKey(m, "enter")
+	if cmd != nil {
+		next, _ = m.Update(cmd())
 		m = next.(Model)
 	}
-	if !strings.Contains(m.View().Content, "One Brain for all your AI agents") {
-		t.Fatalf("intro view missing tagline")
+	if ds.lastRecallSpace != "nektar" {
+		t.Fatalf("expected '/' search scoped to active Space 'nektar' by default, got %q", ds.lastRecallSpace)
 	}
-	next, _ := m.Update(tea.KeyPressMsg{Code: ' ', Text: " "})
-	m = next.(Model)
-	if m.inIntro {
-		t.Fatal("expected keypress to skip intro immediately")
+	// Pressing Tab inside search toggles to All Spaces ("").
+	m, cmd = sendKey(m, "tab")
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
+	}
+	if ds.lastRecallSpace != "" {
+		t.Fatalf("expected Tab in search to widen scope to All Spaces (''), got %q", ds.lastRecallSpace)
+	}
+	m, _ = sendKey(m, "esc")
+
+	// 2. `c` copies secret-safe Handoff scoped to active Space (Q7).
+	m, cmd = sendKey(m, "c")
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
+	}
+	if ds.handoffSpace != "nektar" {
+		t.Fatalf("expected 'c' to copy handoff for 'nektar', got %q", ds.handoffSpace)
+	}
+
+	// 3. `p` opens Shared vs. Private preview FIRST before exporting .proof.html (Q7).
+	m, cmd = sendKey(m, "p")
+	if m.overlay != overlayProofPreview {
+		t.Fatalf("expected 'p' to open overlayProofPreview, got %v", m.overlay)
+	}
+	if ds.proofOpened {
+		t.Fatal("'p' must show Shared vs. Private preview BEFORE opening .proof.html")
+	}
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
+	}
+	prevOut := m.View().Content
+	if !strings.Contains(prevOut, "WILL SHARE") || !strings.Contains(prevOut, "KEPT PRIVATE") {
+		t.Fatalf("expected Shared vs. Private preview columns, got:\n%s", prevOut)
+	}
+	m, cmd = sendKey(m, "enter")
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
+	}
+	if !ds.proofOpened {
+		t.Fatal("expected Enter inside Proof Preview to export & open .proof.html")
+	}
+
+	// 4. `:export ./plain-notes` triggers plain-Markdown materialize exit (A2).
+	m, _ = sendKey(m, ":")
+	for _, ch := range "export ./plain-notes" {
+		m, _ = sendKey(m, string(ch))
+	}
+	m, cmd = sendKey(m, "enter")
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
+	}
+	if ds.exportedSpace != "nektar" || ds.exportedDir != "./plain-notes" {
+		t.Fatalf("expected :export to materialize 'nektar' -> './plain-notes', got (%q, %q)", ds.exportedSpace, ds.exportedDir)
 	}
 }
 
 func TestAdversarialTerminalEscapeSanitization(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	poisonCSI := "\x1b[31mFAKE_RED\x1b[0m"
-	poisonOSC := "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07"
-	poisonBidi := "safe\u202eevil"
-
-	got := SanitizeText(poisonCSI + " " + poisonOSC + " " + poisonBidi)
-	if strings.ContainsRune(got, 0x1b) || strings.ContainsRune(got, 0x202e) || strings.Contains(got, "https://evil.example") {
-		t.Fatalf("SanitizeText leaked poisoned sequence: %q", got)
+	poison := "normal\x1b[31mRED\x1b]52;c;ZXZpbA==\x07\u202eevil\x00text"
+	got := SanitizeText(poison)
+	if strings.Contains(got, "\x1b") || strings.Contains(got, "\u202e") || strings.Contains(got, "\x00") {
+		t.Fatalf("SanitizeText failed to strip terminal escapes/bidi overrides: %q", got)
 	}
-	if !strings.Contains(got, "FAKE_RED") || !strings.Contains(got, "click") {
-		t.Fatalf("SanitizeText dropped benign text: %q", got)
-	}
-
-	ds := &mockDataSource{snap: sampleSnapshot()}
-	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: true}, ds)
-	next, _ := m.Update(recallResultMsg{
-		query: "auth",
-		notes: []RecallNote{
-			{Space: "dev", Seq: 1, Level: 80, Class: "locked_vault", Text: poisonCSI + " secret ref " + poisonOSC},
-			{Space: "dev", Seq: 2, Level: 25, Class: "working_memory", Text: "working note"},
-			{Space: "dev", Seq: 3, Level: 0, Public: true, Text: "public note"},
-		},
-	})
-	m = next.(Model)
-	view := m.View().Content
-	if strings.Contains(view, "\x1b[31m") || strings.Contains(view, "https://evil.example") || strings.ContainsRune(view, 0x202e) {
-		t.Fatalf("rendered Brain view leaked poisoned escape sequence: %q", view)
-	}
-	for _, zone := range []string{"[Locked Vault]", "[Working Memory]", "[Public]"} {
-		if !strings.Contains(view, zone) {
-			t.Errorf("rendered Brain view missing plain-English zone %s", zone)
-		}
-	}
-	if strings.Contains(SanitizeText(view), "secret ref") {
-		t.Fatalf("Locked Vault search hit must stay sealed in the result list: %q", SanitizeText(view))
+	lines := wrapSanitizedMultiline("line1\x1b[2J\nline2\u202e", 40)
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "\x1b") || strings.Contains(joined, "\u202e") || len(lines) != 2 {
+		t.Fatalf("wrapSanitizedMultiline failed security or newline preservation: %q", joined)
 	}
 }
 
 func TestHTTPDataSourceRefusesNonLoopbackEndpoints(t *testing.T) {
 	ds := NewHTTPDataSource(Config{
-		JudgeURL:  "https://evil.example.com",
-		MemoryURL: "http://10.20.30.40:18422",
+		JudgeURL:  "https://evil.example.com:18420",
+		MemoryURL: "http://192.168.1.50:18422",
 	})
-	ctx := context.Background()
-	if _, err := ds.Recall(ctx, "test", "", 5); err == nil || !strings.Contains(err.Error(), "non-loopback") {
-		t.Fatalf("expected non-loopback rejection on Recall, got %v", err)
+	if _, err := ds.Recall(context.Background(), "auth", "nektar", 5); err == nil || !strings.Contains(err.Error(), "non-loopback") {
+		t.Fatalf("expected non-loopback rejection, got: %v", err)
 	}
-	if _, err := ds.Remember(ctx, "dev", "note"); err == nil || !strings.Contains(err.Error(), "non-loopback") {
-		t.Fatalf("expected non-loopback rejection on Remember, got %v", err)
-	}
-	if _, err := ds.SubscribeEvents(ctx); err == nil || !strings.Contains(err.Error(), "non-loopback") {
-		t.Fatalf("expected non-loopback rejection on SubscribeEvents, got %v", err)
+	if _, err := ds.SubscribeEvents(context.Background()); err == nil || !strings.Contains(err.Error(), "non-loopback") {
+		t.Fatalf("expected non-loopback SSE rejection, got: %v", err)
 	}
 }
 
-func TestHTTPDataSourceLoopbackRoundTripRememberAndNDJSONStream(t *testing.T) {
-	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 99, "version": "1.3.0-rc.2", "network": "main"})
-		case "/v1/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"network": "main", "shards": []string{"governance"}, "policyHash": "abc123"})
-		case "/v1/ledger/governance/transitions":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"transitions": []map[string]any{
-					{"id": "tr-1", "shard": "governance", "seq": 1, "queryAtom": `allow("a")`, "verdict": "PROVEN", "postStateRoot": "deadbeef", "timestampMs": time.Now().UnixMilli()},
-				},
-			})
-		case "/v1/verify/nektarr1.TOK":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "verdict": "PROVEN"})
-		case "/v1/ilang/packs/soul_baseline/apply":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		}
-	}))
-	defer judgeSrv.Close()
-
-	memSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": "0.2.0", "network": "main", "sessionCount": 1})
-		case "/v1/remember":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "seq": 7})
-		case "/events":
-			w.Header().Set("Content-Type", "text/event-stream")
-			fl, _ := w.(http.Flusher)
-			_, _ = fmt.Fprintf(w, "event: remember\ndata: {\"space\":\"dev\",\"title\":\"saved\"}\n\n")
-			if fl != nil {
-				fl.Flush()
-			}
-			<-r.Context().Done()
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{})
-		}
-	}))
-	defer memSrv.Close()
-
-	ds := NewHTTPDataSource(Config{Network: "main", JudgeURL: judgeSrv.URL, MemoryURL: memSrv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	if msg, err := ds.Remember(ctx, "dev", "pinned auth fix"); err != nil || !strings.Contains(msg, "#7") {
-		t.Fatalf("Remember failed: msg=%q err=%v", msg, err)
-	}
-	if msg, err := ds.ApplyPack(ctx, "soul_baseline"); err != nil || !strings.Contains(msg, "soul_baseline") {
-		t.Fatalf("ApplyPack failed: msg=%q err=%v", msg, err)
-	}
-	if msg, err := ds.VerifyToken(ctx, "nektarr1.TOK"); err != nil || !strings.Contains(msg, "PROVEN") {
-		t.Fatalf("VerifyToken failed: msg=%q err=%v", msg, err)
-	}
-
-	// Verify StreamEventsNDJSON pipes clean NDJSON lines until context cancels.
-	sCtx, sCancel := context.WithTimeout(ctx, 250*time.Millisecond)
-	defer sCancel()
-	var buf bytes.Buffer
-	_ = ds.StreamEventsNDJSON(sCtx, &buf)
-	if !strings.Contains(buf.String(), `"topic":"remember"`) {
-		t.Fatalf("expected NDJSON stream event, got: %q", buf.String())
-	}
-}
-
-func TestOfflineDashboardRendersGracefully(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	m := NewModel(context.Background(), Config{Version: "1.3.0-rc.2", SkipIntro: true}, nil)
-	view := m.View().Content
-	if !strings.Contains(view, "Press s") && !strings.Contains(SanitizeText(view), "Press s") {
-		t.Fatalf("expected actionable offline guidance (Press s), got:\n%s", view)
-	}
-	if !strings.Contains(view, "nektar setup") {
-		t.Fatalf("expected nektar setup guidance, got:\n%s", view)
-	}
-	banner := RenderPulseBanner("1.3.0-rc.2", "idle")
-	if !strings.Contains(banner, "nektar v1.3.0-rc.2") || !strings.Contains(banner, "Brain · Rules · Receipts") {
-		t.Fatalf("unexpected pulse banner:\n%s", banner)
-	}
-
-	// FriendlyEngineError hides raw Go dial tcp / Windows connectex noise.
-	rawDialErr := fmt.Errorf(`Post "http://127.0.0.1:18422/v1/recall": dial tcp 127.0.0.1:18422: connectex: Es konnte keine Verbindung hergestellt werden, da der Zielcomputer die Verbindung verweigerte.`)
-	friendly := FriendlyEngineError(rawDialErr, "Brain")
-	if strings.Contains(friendly, "connectex") || !strings.Contains(friendly, "press s to start") {
-		t.Fatalf("expected calm offline error, got %q", friendly)
-	}
-
-	// ReadOptionalPipeStdin reads piped input and never hangs on an idle open pipe.
-	r1, w1, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	_, _ = w1.WriteString("oauth refresh\n")
-	_ = w1.Close()
-	if got := ReadOptionalPipeStdin(r1, false); got != "oauth refresh" {
-		t.Fatalf("expected piped input, got %q", got)
-	}
-	_ = r1.Close()
-
-	r2, w2, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	defer func() {
-		_ = w2.Close()
-		_ = r2.Close()
-	}()
-	start := time.Now()
-	if got := ReadOptionalPipeStdin(r2, false); got != "" {
-		t.Fatalf("expected empty string on idle pipe, got %q", got)
-	}
-	if time.Since(start) > time.Second {
-		t.Fatalf("ReadOptionalPipeStdin blocked too long on idle pipe: %v", time.Since(start))
-	}
-}
-
-func TestHTTPDataSourceDecoupledRulesExplainAndPacksFallback(t *testing.T) {
-	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 12, "version": "1.3.0", "network": "main"})
-		case "/v1/lawbook/governance/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"summary":     map[string]any{"policyRoot": "deadbeef1234", "rulesRoot": "cafebabe5678"},
-				"policyRules": []string{`forbid_tool(A, "shell", T) :- :string:contains(T, "rm -rf").`},
-			})
-		case "/v1/rules/explain":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": true,
-				"explanations": []map[string]any{
-					{"kind": "prohibition", "plainSentence": "Blocks rm -rf shell commands", "rawClause": `forbid_tool(A, "shell", T) :- :string:contains(T, "rm -rf").`},
-				},
-			})
-		case "/v1/ilang/packs":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": true,
-				"packs": []map[string]any{
-					{"id": "soul_baseline", "label": "Core Safety Baseline", "summary": "Blocks rm -rf & force-push"},
-				},
-			})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		}
-	}))
-	defer judgeSrv.Close()
-
-	ds := NewHTTPDataSource(Config{Network: "main", JudgeURL: judgeSrv.URL})
-	snap, err := ds.FetchSnapshot(context.Background())
-	if err != nil {
-		t.Fatalf("FetchSnapshot failed: %v", err)
-	}
-	if len(snap.Rules) != 1 || snap.Rules[0].Badge != "[BLOCK]" || !strings.Contains(snap.Rules[0].PlainSentence, "rm -rf") {
-		t.Fatalf("expected explained rule via /v1/rules/explain, got %+v", snap.Rules)
-	}
-	if len(snap.Packs) != 1 || snap.Packs[0].ID != "soul_baseline" {
-		t.Fatalf("expected live packs via /v1/ilang/packs, got %+v", snap.Packs)
-	}
-}
-
-func TestLogoGridsMatchSiteLogoGeometry(t *testing.T) {
-	if len(mascotGridOpen) != 24 || len(mascotGridBlink) != 24 {
-		t.Fatalf("expected 24-row square mascot grids, got open=%d blink=%d", len(mascotGridOpen), len(mascotGridBlink))
-	}
-	for i, row := range mascotGridOpen {
-		if len(row) != 24 {
-			t.Fatalf("mascotGridOpen row %d width=%d, want 24", i, len(row))
-		}
-	}
-	for i, row := range mascotGridBlink {
-		if len(row) != 24 {
-			t.Fatalf("mascotGridBlink row %d width=%d, want 24", i, len(row))
-		}
-	}
-	if len(miniMascotGrid) != 12 {
-		t.Fatalf("expected 12-row mini mascot grid, got %d", len(miniMascotGrid))
-	}
-	for i, row := range miniMascotGrid {
-		if len(row) != 14 {
-			t.Fatalf("miniMascotGrid row %d width=%d, want 14", i, len(row))
-		}
-	}
-	// Top-right floating orb ('O') must sit in the upper-right quadrant (rows 0..5, cols 15..23).
-	orbCount := 0
-	for r := 0; r <= 5; r++ {
-		for c := 15; c < 24; c++ {
-			if mascotGridOpen[r][c] == 'O' {
-				orbCount++
-			}
-		}
-	}
-	if orbCount < 15 {
-		t.Fatalf("expected prominent top-right orb matching site/logo.svg, got only %d orb pixels", orbCount)
-	}
-}
-
-func TestHumanRulesDedupePlainClarityAndOneClickPackApply(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 42, "version": "1.3.0", "network": "main"})
-		case "/v1/lawbook/safety/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"summary": map[string]any{"policyRoot": "a341e8e0d77a", "rulesRoot": "d1c005bb8b83"},
-				"explainedPolicyRules": []map[string]any{
-					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("gate_tool_class", "shell"), context_attr("gate_target", Target), :string:contains(Target, "rm -rf").`, "plainSentence": `STRICTLY FORBID: principal P performing A on R — ONLY WHEN requested action(P, A, R) AND context attr("gate_tool_class", "shell") AND Target contains "rm -rf".`},
-					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("ilang_verb", "DEL"), context_attr("gate_target", Target), :string:contains(Target, "rm -rf").`, "plainSentence": `STRICTLY FORBID: principal P performing A on R — ONLY WHEN requested action(P, A, R) AND Target contains "rm -rf".`},
-					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("gate_tool_class", "file_read"), context_attr("gate_target", Target), :string:contains(Target, "/.ssh/").`, "plainSentence": `STRICTLY FORBID: principal P performing A on R — ONLY WHEN Target contains "/.ssh/".`},
-					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- requested_action(P, A, R), context_attr("ilang_restrictive", "true").`, "plainSentence": `STRICTLY FORBID: restrictive mode.`},
-					{"kind": "permission", "rawClause": `permit(P, "write", R) :- requested_action(P, "write", R), level_ok(P, R), !forbid(P, "write", R).`, "plainSentence": `ALLOW: principal P performing "write" on R — ONLY WHEN requested action(P, "write", R) AND level ok(P, R) AND NOT (principal P performing "write" on R).`},
-				},
-			})
-		case "/v1/lawbook/governance/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"rules": []map[string]any{
-					{
-						"explained": []map[string]any{
-							{"kind": "prohibition", "rawClause": `forbid_memory_op("write", Actor, Space, Target) :- req_memory_op("write", Actor, Space, Target), untrusted_channel(Actor), protected_brain_path(Target).`, "plainSentence": `STRICTLY FORBID: memory op("write", Actor, Space, Target)`},
-							{"kind": "permission", "rawClause": `allow_write(Actor, Space, Target) :- req_memory_op("write", Actor, Space, Target), !forbid_memory_op("write", Actor, Space, Target).`, "plainSentence": `ALLOW: write`},
-						},
-					},
-				},
-			})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		}
-	}))
-	defer judgeSrv.Close()
-
-	ds := NewHTTPDataSource(Config{Network: "main", JudgeURL: judgeSrv.URL})
-	snap, err := ds.FetchSnapshot(context.Background())
-	if err != nil {
-		t.Fatalf("FetchSnapshot failed: %v", err)
-	}
-	if len(snap.Rules) != 3 {
-		t.Fatalf("expected 3 deduplicated human rules (rm -rf, ssh, untrusted brain write), got %d: %+v", len(snap.Rules), snap.Rules)
-	}
-
-	mock := &mockDataSource{snap: snap}
-	m := NewModel(context.Background(), Config{Version: "0.1.0", SkipIntro: true, InitialTab: TabRules}, mock)
-	next, _ := m.Update(snapshotMsg{snap: snap})
-	m = next.(Model)
-	view := SanitizeText(m.View().Content)
-
-	for _, want := range []string{"TERMINAL & GIT", "SECRETS & FILES", "BRAIN & CHAT", "Delete files with `rm -rf`", "Read SSH keys", "Untrusted chats editing Brain rules"} {
-		if !strings.Contains(view, want) {
-			t.Errorf("Rules tab missing plain-English text %q:\n%s", want, view)
-		}
-	}
-	for _, jargon := range []string{"STRICTLY FORBID", "ONLY WHEN", "principal P", "context attr", "requested action", "level ok"} {
-		if strings.Contains(view, jargon) {
-			t.Errorf("Rules tab leaked Datalog jargon %q:\n%s", jargon, view)
-		}
-	}
-
-	// Pressing Enter on expanded Rules tab shows the "What it stops / Why it matters / Can AI bypass?" card.
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	detailView := SanitizeText(m.View().Content)
-	if !strings.Contains(detailView, "What it stops") || !strings.Contains(detailView, "Can AI bypass?") {
-		t.Errorf("expected plain-English detail card on Enter, got:\n%s", detailView)
-	}
-
-	// Switching to Packs & Stats (`v`) and pressing Enter activates the selected pack directly.
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
-	m = next.(Model)
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd == nil {
-		t.Fatal("expected Enter on Packs & Stats to trigger ApplyPack")
-	}
-	_ = cmd()
-	if mock.appliedPack == "" {
-		t.Fatal("expected ApplyPack to be invoked for selected pack")
-	}
-}
-
-func TestSplitMasterDetailSilentAutoBootAndAgentConnect(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	ds := &mockDataSource{snap: sampleSnapshot()}
-
-	// 1. Wide terminal (120x32) renders live right-hand Master-Detail Inspector immediately without Enter.
-	m := NewModel(context.Background(), Config{Version: "1.3.0", SkipIntro: true, InitialTab: TabRules}, ds)
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
-	m = next.(Model)
-	next, _ = m.Update(snapshotMsg{snap: ds.snap})
-	m = next.(Model)
-	wideRules := SanitizeText(m.View().Content)
-	if !strings.Contains(wideRules, "What it stops") || !strings.Contains(wideRules, "Can AI bypass?") {
-		t.Fatalf("expected live right-pane Rules inspector on 120-col terminal without pressing Enter:\n%s", wideRules)
-	}
-
-	// 2. Pressing 5 (Agents) -> Enter triggers ConnectAgent right inside the cockpit.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
-	m = next.(Model)
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd == nil {
-		t.Fatal("expected Enter on Agents tab to invoke ConnectAgent")
-	}
-	_ = cmd()
-	if ds.connectedAgent != "claude" {
-		t.Fatalf("expected ConnectAgent(\"claude\"), got %q", ds.connectedAgent)
-	}
-
-	// 3. Silent Auto-Boot fires StartEngines once when Brain/Rules report offline, and never spin-loops.
-	offlineDS := &mockDataSource{snap: Snapshot{}}
-	am := NewModel(context.Background(), Config{Version: "1.3.0", SkipIntro: true, AutoStartEngines: true}, offlineDS)
-	next, bootCmd := am.Update(snapshotMsg{snap: Snapshot{}})
-	am = next.(Model)
-	if !am.autoBooting || !am.autoBootAttempted || bootCmd == nil {
-		t.Fatalf("expected silent auto-boot to trigger once on offline snapshot, autoBooting=%v cmd=%v", am.autoBooting, bootCmd)
-	}
-	doneMsg := bootCmd()
-	if !offlineDS.startedEngines {
-		t.Fatal("expected silent auto-boot to call StartEngines")
-	}
-	next, _ = am.Update(doneMsg)
-	am = next.(Model)
-	if am.autoBooting {
-		t.Fatal("expected autoBooting cleared when StartEngines completes")
-	}
-	// Second offline snapshot must NOT re-trigger auto-boot.
-	_, secondCmd := am.Update(snapshotMsg{snap: Snapshot{}})
-	if secondCmd != nil {
-		t.Fatal("expected silent auto-boot to trigger at most once per launch")
-	}
-}
-
-func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	judgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 7, "version": "1.3.0", "network": "main"})
-		case "/v1/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"network": "main", "shards": []string{"safety", "governance", "finance", "proof-1864307ed1", "default", "empty-shard"}})
-		case "/v1/lawbook/safety/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"explainedPolicyRules": []map[string]any{
-					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- context_attr("gate_target", T), :string:contains(T, "rm -rf").`, "plainSentence": `Blocks rm -rf`},
-				},
-			})
-		case "/v1/lawbook/proof-1864307ed1/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"facts": []map[string]any{
-					{"seq": 1, "tier": 0, "domain": "general", "atoms": []string{`brain_note("proof-card.md","abc123",1)`, `brain_note_summary("proof-card.md","summary")`}},
-				},
-			})
-		case "/v1/lawbook/default/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"facts": []map[string]any{
-					{"seq": 1, "tier": 25, "domain": "general", "atoms": []string{`max_budget("travel", 200)`}},
-				},
-			})
-		case "/v1/lawbook/finance/contents":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"summary": map[string]any{"policyRoot": "p1", "rulesRoot": "r1"},
-				// Node-global PolicyRules MUST NOT be duplicated inside Project Space view.
-				"explainedPolicyRules": []map[string]any{
-					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- context_attr("gate_target", T), :string:contains(T, "rm -rf").`, "plainSentence": `Blocks rm -rf`},
-				},
-				"rules": []map[string]any{
-					{
-						"seq": 1, "tier": 25, "domain": "treasury",
-						"explained": []map[string]any{
-							{"kind": "permission", "rawClause": `can_spend(A, C, Amt) :- spend_request(A, C, Amt), tx_limit(C, Max), :le(Amt, Max).`, "plainSentence": `ALLOW: can_spend(A, C, Amt)`},
-						},
-					},
-				},
-				"facts": []map[string]any{
-					{
-						"seq": 1, "tier": 25, "domain": "treasury",
-						"atoms":      []string{`tx_limit("eur", 5000)`, `agent_role("agent-1", "trader")`},
-						"annotation": "Treasury spending limits",
-					},
-				},
-			})
-		case "/v1/tools/adjudicate":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"verdict":      "PROVEN",
-				"receiptToken": "nektarr1.LIVE_QUERY_PROOF",
-				"truthNote":    "Derived cleanly from finance Law Book",
-			})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		}
-	}))
-	defer judgeSrv.Close()
-
-	ds := NewHTTPDataSource(Config{Network: "main", JudgeURL: judgeSrv.URL})
-	snap, err := ds.FetchSnapshot(context.Background())
-	if err != nil {
-		t.Fatalf("FetchSnapshot failed: %v", err)
-	}
-	if len(snap.Rules) != 1 {
-		t.Fatalf("expected 1 global system rule, got %d", len(snap.Rules))
-	}
-	if len(snap.SpaceRuleBooks) != 1 || snap.SpaceRuleBooks[0].Space != "finance" {
-		t.Fatalf("expected ONLY rule-bearing Project Space (finance) under Rules — never fact-only or proof-* shards, got %+v", snap.SpaceRuleBooks)
-	}
-	if _, leakedProof := snap.SpaceFacts["proof-1864307ed1"]; leakedProof {
-		t.Fatalf("internal brain_note* mirror atoms must not populate SpaceFacts: %+v", snap.SpaceFacts)
-	}
-	if len(snap.SpaceFacts["finance"]) != 2 || snap.SpaceFacts["finance"][0].PlainText != "Spending limit: 5000 EUR" {
-		t.Fatalf("expected structured facts for finance in SpaceFacts, got %+v", snap.SpaceFacts["finance"])
-	}
-	if len(snap.SpaceFacts["default"]) != 1 || snap.SpaceFacts["default"][0].PlainText != "Max budget for travel: 200" {
-		t.Fatalf("expected humanized max_budget fact for default in SpaceFacts, got %+v", snap.SpaceFacts["default"])
-	}
-
-	// Test direct Mangle query via HTTPDataSource.TestRule against /v1/tools/adjudicate.
-	res, err := ds.TestRule(context.Background(), "finance", `can_spend("agent-1", "eur", 4500)`)
-	if err != nil || res.Verdict != "PROVEN" || res.Receipt != "nektarr1.LIVE_QUERY_PROOF" {
-		t.Fatalf("expected live PROVEN adjudication on finance, got res=%+v err=%v", res, err)
-	}
-
-	// Verify 3-column Rules Finder UI shows SYSTEM vs PROJECT SPACES (rules only — facts belong in Brain -> Spaces).
-	mock := &mockDataSource{snap: sampleSnapshot()}
-	mock.snap.SpaceFacts = map[string][]FactItem{
-		"dev": {{Atom: `tx_limit("eur", 5000)`, PlainText: "Spending limit: 5000 EUR", Domain: "treasury", Zone: "Working Memory"}},
-	}
-	mock.snap.Impact.LatestTitle = "adff7ae7-1c6d-4d0f-a68a-6ed431a59e2e"
-	mock.snap.Doctor = DoctorSnapshot{
-		Available: true,
-		Verdict:   "red",
-		Checks:    []DoctorCheckItem{{Name: "memory_hooks", Status: "red", Detail: "Cursor hook missing"}},
-	}
-
-	m := NewModel(context.Background(), Config{Version: "1.3.0", SkipIntro: true, InitialTab: TabHome}, mock)
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 124, Height: 34})
-	m = next.(Model)
-	next, _ = m.Update(snapshotMsg{snap: mock.snap})
-	m = next.(Model)
-
-	homeView := SanitizeText(m.View().Content)
-	if strings.Contains(homeView, "adff7ae7-1c6d") {
-		t.Fatalf("Home view must never render raw UUID in Latest:\n%s", homeView)
-	}
-	if !strings.Contains(homeView, "Fix flaky OAuth refresh") {
-		t.Fatalf("Home view should fall back to latest session PromptGoal:\n%s", homeView)
-	}
-	if !strings.Contains(homeView, "memory_hooks") || strings.Contains(homeView, "Settings!") {
-		t.Fatalf("Home view should display plain-English Doctor attention banner instead of cryptic Settings!:\n%s", homeView)
-	}
-
-	// Jump to Rules (3), focus sidebar (←), move down 3 times to select `finance` project space.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
-	m = next.(Model)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	m = next.(Model)
-	for range 3 {
-		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		m = next.(Model)
-	}
-	rulesFinView := SanitizeText(m.View().Content)
-	for _, want := range []string{"SYSTEM · ALL AGENTS", "PROJECT SPACES", "BUSINESS RULES"} {
-		if !strings.Contains(rulesFinView, want) {
-			t.Errorf("Project Space Rules view missing %q:\n%s", want, rulesFinView)
-		}
-	}
-	if strings.Contains(rulesFinView, "STORED FACTS") {
-		t.Fatalf("Rules tab must not list STORED FACTS under Rules (they belong in Brain -> Spaces):\n%s", rulesFinView)
-	}
-
-	// 2 Brain = GitHub-style repo browser: Spaces │ Files │ File reader, history on `h`, search at the bottom.
-	now := time.Now().Unix()
-	mock.spaceTrees = map[string]SpaceTree{
-		"dev": {
-			Space: "dev", Branch: "main", TotalCommits: 3,
-			Files: []SpaceFile{
-				{Path: "auth/oauth.md", Level: 25, Edits: 2, UpdatedAt: now - 7200, LastAuthor: "claude", LastMessage: "Edited auth/oauth.md"},
-				{Path: "docs/public-guide.md", Level: 0, Edits: 1, UpdatedAt: now - 86400, LastAuthor: "you"},
-				{Path: "secrets/bank.md", Level: 80, LockedSeq: 9, Edits: 1, UpdatedAt: now - 3600, LastAuthor: "hermes"},
-			},
-			Edits: []SpaceEdit{
-				{CommitHash: "c3", FromCommit: "c2", Timestamp: now - 3600, Author: "hermes", Message: "Sealed secrets/bank.md", Action: "sealed", Paths: []string{"secrets/bank.md"}},
-				{CommitHash: "c2", FromCommit: "c1", Timestamp: now - 7200, Author: "claude", Message: "Edited auth/oauth.md", Action: "edited", Paths: []string{"auth/oauth.md"}},
-				{CommitHash: "c1", Timestamp: now - 86400, Author: "you", Message: "Added docs/public-guide.md", Action: "added", Paths: []string{"docs/public-guide.md", "auth/oauth.md"}},
-			},
-		},
-	}
-	mock.spaceFiles = map[string]string{
-		"dev/auth/oauth.md":        "Mutex around token refresh",
-		"dev/docs/public-guide.md": "# Public Architecture Guide",
-		"dev/secrets/bank.md":      "IBAN: CH93-TOP-SECRET-NEVER-SHOW",
-	}
-	var drain func(tea.Cmd)
-	drain = func(cmd tea.Cmd) {
-		for i := 0; cmd != nil && i < 8; i++ {
-			msg := cmd()
-			if batch, ok := msg.(tea.BatchMsg); ok {
-				for _, c := range batch {
-					drain(c)
-				}
-				return
-			}
-			var nm tea.Model
-			nm, cmd = m.Update(msg)
-			m = nm.(Model)
-		}
-	}
-	next, cmd := m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
-	m = next.(Model)
-	drain(cmd)
-	brainView := SanitizeText(m.View().Content)
-	for _, want := range []string{"SPACES", "dev", "3 files", "auth/", "docs/", "secrets/", "oauth.md", "bank.md (sealed)", "Facts", "Search Brain"} {
-		if !strings.Contains(brainView, want) {
-			t.Errorf("Brain repo view missing %q:\n%s", want, brainView)
-		}
-	}
-	for _, gone := range []string{"Sessions", "Access Zones", "CH93-TOP-SECRET-NEVER-SHOW"} {
-		if strings.Contains(brainView, gone) {
-			t.Fatalf("Brain repo view must not show %q:\n%s", gone, brainView)
-		}
-	}
-
-	// Move to oauth.md: right column shows its content + who edited it.
-	rows := m.treeRows()
-	for i, r := range rows {
-		if r.Path == "auth/oauth.md" {
-			for range i - m.treeCursor {
-				next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-				m = next.(Model)
-				drain(cmd)
-			}
-		}
-	}
-	fileView := SanitizeText(m.View().Content)
-	for _, want := range []string{"Mutex around token refresh", "edited 2h ago", "claude", "History (2)"} {
-		if !strings.Contains(fileView, want) {
-			t.Errorf("file reader missing %q:\n%s", want, fileView)
-		}
-	}
-
-	// Locked Vault file is sealed until an explicit Enter, and re-seals on move.
-	for i, r := range m.treeRows() {
-		if r.Path == "secrets/bank.md" {
-			for range i - m.treeCursor {
-				next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-				m = next.(Model)
-				drain(cmd)
-			}
-		}
-	}
-	if v := SanitizeText(m.View().Content); !strings.Contains(v, "Sealed") || strings.Contains(v, "CH93-TOP-SECRET") || mock.vaultReveals != 0 {
-		t.Fatalf("expected sealed Locked Vault file without any reveal call (reveals=%d):\n%s", mock.vaultReveals, v)
-	}
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	drain(cmd)
-	if v := SanitizeText(m.View().Content); !strings.Contains(v, "CH93-TOP-SECRET-NEVER-SHOW") || mock.vaultReveals != 1 {
-		t.Fatalf("expected explicit Enter to reveal Locked Vault file:\n%s", v)
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(Model)
-	if m.revealText != "" || strings.Contains(SanitizeText(m.View().Content), "CH93-TOP-SECRET") {
-		t.Fatal("expected Esc to re-seal the Locked Vault file and wipe it from RAM")
-	}
-
-	// `h` switches to "who changed what" history with a readable diff (section duplicates hidden).
-	next, cmd = m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
-	m = next.(Model)
-	drain(cmd)
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	m = next.(Model)
-	drain(cmd)
-	histView := SanitizeText(m.View().Content)
-	for _, want := range []string{"History (3)", "hermes", "claude", "Edited auth/oauth.md", "+Mutex around token refresh (c2)", "-old retry loop"} {
-		if !strings.Contains(histView, want) {
-			t.Errorf("history view missing %q:\n%s", want, histView)
-		}
-	}
-	if strings.Contains(histView, "section duplicate") {
-		t.Fatalf("history diff must hide derived #section entries:\n%s", histView)
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(Model)
-	if m.brainHistory {
-		t.Fatal("expected Esc to leave history and return to files")
-	}
-
-	// `n` inside Brain saves into the selected Space (and says so in the prompt).
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	m = next.(Model)
-	if !strings.Contains(SanitizeText(m.View().Content), "+ [dev]") {
-		t.Fatalf("expected remember prompt to name target Space:\n%s", SanitizeText(m.View().Content))
-	}
-	m = typeString(m, "rotate keys")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	msg := cmd()
-	if mock.rememberedSpace != "dev" || mock.rememberedText != "rotate keys" {
-		t.Fatalf("expected note saved into dev, got space=%q text=%q", mock.rememberedSpace, mock.rememberedText)
-	}
-	next, _ = m.Update(msg)
-	m = next.(Model)
-	if _, cached := m.spaceTrees["dev"]; cached {
-		t.Fatal("expected saving a note to invalidate the cached Space tree so it reloads")
-	}
-
-	// Verify HTTPDataSource tree/file endpoints handle spaces with '/' via ServeMux path parameter.
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/spaces/{space}/tree", func(w http.ResponseWriter, r *http.Request) {
+func TestHTTPDataSourceLoopbackRoundTripForgetDoorsPreviewAndDoctorMerge(t *testing.T) {
+	var forgotCalled bool
+	memMux := http.NewServeMux()
+	memMux.HandleFunc("/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": "1.3.0"})
+	})
+	memMux.HandleFunc("/v1/hygiene/summary", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"space": r.PathValue("space"),
-			"files": []map[string]any{{"path": "README.md", "level": 0, "lastAuthor": "claude"}},
+			"ok":      true,
+			"summary": map[string]any{"spacesCount": 1, "workingMemoryNotes": 4, "lockedVaultNotes": 1, "driftedNotes": 2},
 		})
 	})
-	mux.HandleFunc("GET /v1/spaces/{space}/file", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.Query().Get("path"), "text": "hello " + r.PathValue("space")})
+	memMux.HandleFunc("/v1/dock/clients", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"clients": []map[string]any{
+				{"id": "cursor", "label": "Cursor", "docked": true, "hooksEnabled": true, "lastSeenAt": 0},
+			},
+		})
 	})
-	memTS := httptest.NewServer(mux)
-	defer memTS.Close()
-	httpDS := NewHTTPDataSource(Config{MemoryURL: memTS.URL})
-	gotTree, err := httpDS.ListSpaceTree(context.Background(), "project/nektar")
-	if err != nil || gotTree.Space != "project/nektar" || len(gotTree.Files) != 1 || gotTree.Files[0].LastAuthor != "claude" {
-		t.Fatalf("HTTPDataSource.ListSpaceTree failed for slash space: tree=%+v err=%v", gotTree, err)
+	memMux.HandleFunc("/v1/doors/brain", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":   true,
+			"hall": map[string]any{"doors": []map[string]any{{"name": "OPENAI_KEY", "uri": "bsecret://brain/OPENAI_KEY"}}},
+		})
+	})
+	memMux.HandleFunc("/v1/share/preview", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sourceSpace": "nektar", "title": "Preview Title", "lockedBlocksKept": 3, "secretsScrubbed": 1,
+		})
+	})
+	memMux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		forgotCalled = true
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": 1,
+			"result": map[string]any{"isError": false, "content": []map[string]any{{"text": `{"ok":true}`}}},
+		})
+	})
+	memSrv := httptest.NewServer(memMux)
+	defer memSrv.Close()
+
+	judgeMux := http.NewServeMux()
+	judgeMux.HandleFunc("/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": "1.3.0"})
+	})
+	judgeMux.HandleFunc("/v1/doctor", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"verdict": "green",
+			"checks":  []map[string]any{{"name": "sqlite", "status": "green", "detail": "ok"}},
+		})
+	})
+	judgeMux.HandleFunc("/v1/ilang/packs", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"packs": []map[string]any{
+				{"id": "soul_baseline", "label": "Core Safety Baseline"},
+				{"id": "wallet_spend_guard", "label": "Should Be Filtered Out"},
+				{"id": "community_md_pool", "label": "Should Be Filtered Out"},
+			},
+		})
+	})
+	judgeSrv := httptest.NewServer(judgeMux)
+	defer judgeSrv.Close()
+
+	ds := NewHTTPDataSource(Config{
+		JudgeURL:  judgeSrv.URL,
+		MemoryURL: memSrv.URL,
+		CWD:       "/projects/nektar",
+	})
+	ctx := context.Background()
+
+	// Merged Doctor checks (:18420 + :18422) elevate green -> amber when Cursor needs restart or notes drifted!
+	doc, err := ds.RunDoctor(ctx)
+	if err != nil {
+		t.Fatalf("RunDoctor failed: %v", err)
 	}
-	gotText, err := httpDS.ReadSpaceFile(context.Background(), "project/nektar", SpaceFile{Path: "README.md"}, false)
-	if err != nil || gotText != "hello project/nektar" {
-		t.Fatalf("HTTPDataSource.ReadSpaceFile failed: text=%q err=%v", gotText, err)
-	}
-	if _, err := httpDS.ReadSpaceFile(context.Background(), "project/nektar", SpaceFile{Path: "s.md", Level: 80}, false); err == nil {
-		t.Fatal("HTTPDataSource.ReadSpaceFile must refuse Locked Vault files without explicit reveal")
+	if doc.Verdict != "amber" {
+		t.Fatalf("expected merged Doctor verdict 'amber' due to unseen Cursor hook & drifted notes, got %q", doc.Verdict)
 	}
 
-	// Switch back to Rules -> finance for Live Rule Tester check.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	snap, err := ds.FetchSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("FetchSnapshot failed: %v", err)
+	}
+	if len(snap.Doors) != 1 || snap.Doors[0].Name != "OPENAI_KEY" {
+		t.Fatalf("expected secret-free OPENAI_KEY Door handle loaded, got %+v", snap.Doors)
+	}
+	for _, p := range snap.Packs {
+		if p.ID == "wallet_spend_guard" || p.ID == "community_md_pool" {
+			t.Fatalf("off-headline BSV pack %q leaked into FetchSnapshot", p.ID)
+		}
+	}
+
+	prev, err := ds.PreviewShare(ctx, "nektar")
+	if err != nil || prev.LockedBlocksKept != 3 {
+		t.Fatalf("PreviewShare failed: %+v, err=%v", prev, err)
+	}
+	if _, err := ds.ForgetNote(ctx, "nektar", 11); err != nil || !forgotCalled {
+		t.Fatalf("ForgetNote failed: forgotCalled=%v, err=%v", forgotCalled, err)
+	}
+}
+
+func TestLogoGridsAndPrintModeHeadlessOutput(t *testing.T) {
+	if len(mascotGridOpen) != 24 || len(mascotGridBlink) != 24 {
+		t.Fatal("expected 24x24 mascot grids")
+	}
+	ds := &mockDataSource{
+		snap: sampleSnapshot(),
+		recallNotes: []RecallNote{
+			{Space: "nektar", Seq: 3, Level: 25, Freshness: "drifted", Text: "Use mutex around OAuth refresh"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := RunPrint(context.Background(), ds, PrintOptions{Version: "1.3.0", Out: &buf}); err != nil {
+		t.Fatalf("RunPrint summary failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "1 Now · 2 Brain · 3 Rules") || !strings.Contains(buf.String(), "1 drifted") {
+		t.Fatalf("unexpected RunPrint summary:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	if err := RunPrint(context.Background(), ds, PrintOptions{Version: "1.3.0", Input: "oauth", Out: &buf}); err != nil {
+		t.Fatalf("RunPrint recall failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "[Working Memory] [DRIFTED] nektar#3") {
+		t.Fatalf("expected [DRIFTED] badge in headless print recall, got:\n%s", buf.String())
+	}
+}
+
+func TestGateDecisionsShowWhoDecidedAndWhyOnNow(t *testing.T) {
+	snap := sampleSnapshot()
+	snap.GateDecisions = []GateDecision{
+		{
+			AtUnix:    time.Now().Add(-2 * time.Minute).Unix(),
+			Agent:     "Cursor",
+			Decision:  "BLOCKED",
+			Category:  "lawbook_denied",
+			RuleSpace: "safety",
+			ToolClass: "shell",
+			Why:       "Blocked by base safety rule in safety (shell)",
+		},
+	}
+	ds := &mockDataSource{snap: snap}
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: "/work/nektar"}, ds)
+	next, _ := m.Update(snapshotMsg{snap: snap})
 	m = next.(Model)
 
-	// Press `t` to open Live Rule Tester, run command, verify verdict renders in Inspector, Esc dismisses.
-	next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
-	m = next.(Model)
-	if m.inputMode != inputTestRule {
-		t.Fatalf("expected inputTestRule on t, got %v", m.inputMode)
+	out := stripTestANSI(m.View().Content)
+	for _, want := range []string{"[BLOCKED]", "Cursor — Blocked by base safety rule in safety", "in 24h)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected 1 Now to show who/decided/why %q, got:\n%s", want, out)
+		}
 	}
-	m = typeString(m, "git push --force")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+
+func TestSpacePickerScrollsBeyond12SkipsProofDefaultsAndDedupesStream(t *testing.T) {
+	spaces := []SpaceItem{{Name: "proof-1864307ed1", NoteCount: 10}}
+	for i := 1; i <= 20; i++ {
+		spaces = append(spaces, SpaceItem{Name: fmt.Sprintf("space-%02d", i), NoteCount: i})
+	}
+	nowUnix := time.Now().Unix()
+	snap := sampleSnapshot()
+	snap.Spaces = spaces
+	snap.AccessLog = []AccessLogItem{
+		{ID: 1, Op: "recall", Client: "antigravity", Space: "*", Seq: 1, TimeUnix: nowUnix - 10},
+		{ID: 2, Op: "recall", Client: "antigravity", Space: "*", Seq: 2, TimeUnix: nowUnix - 11},
+		{ID: 3, Op: "recall", Client: "antigravity", Space: "*", Seq: 3, TimeUnix: nowUnix - 12},
+	}
+
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: "/home/nedzo"}, &mockDataSource{snap: snap})
+	next, _ := m.Update(snapshotMsg{snap: snap})
 	m = next.(Model)
+
+	if m.currentSpace() != "space-01" {
+		t.Fatalf("expected default Space to skip internal proof-* and pick 'space-01', got %q", m.currentSpace())
+	}
+	nowOut := stripTestANSI(m.View().Content)
+	if !strings.Contains(nowOut, "[RECALL ×3]") || strings.Contains(nowOut, "from *") {
+		t.Fatalf("expected duplicate '*' recalls to collapse into '[RECALL ×3]' with no literal '*', got:\n%s", nowOut)
+	}
+
+	// Open Space picker (`S`), jump to end (`G`), confirm row 20/20 IS visibly rendered with '▸' and '↑ ... above'.
+	m, _ = sendKey(m, "S")
+	m, _ = sendKey(m, "G")
+	pickerOut := stripTestANSI(m.View().Content)
+	for _, want := range []string{"20/20", "↑ ", "above", "▸ space-20", "show 1 proof Spaces"} {
+		if !strings.Contains(pickerOut, want) {
+			t.Errorf("expected scrollable Space picker to show %q, got:\n%s", want, pickerOut)
+		}
+	}
+	if strings.Contains(pickerOut, "proof-1864307ed1") {
+		t.Fatalf("expected internal proof-* Space hidden by default in picker:\n%s", pickerOut)
+	}
+
+	// Pressing `a` reveals internal proof-* Spaces.
+	m, _ = sendKey(m, "a")
+	allOut := stripTestANSI(m.View().Content)
+	if !strings.Contains(allOut, "proof-1864307ed1") || !strings.Contains(allOut, "1/21") {
+		t.Fatalf("expected 'a' toggle to show proof-* Spaces (1/21), got:\n%s", allOut)
+	}
+}
+
+func TestGitHubCommitGraphAndPerFileDiffView(t *testing.T) {
+	now := time.Now().Unix()
+	tree := SpaceTree{
+		Space: "nektar",
+		Files: []SpaceFile{
+			{Path: "auth/oauth.md", Level: 25, Edits: 2, UpdatedAt: now - 60},
+			{Path: "docs/plan.md", Level: 25, Edits: 1, UpdatedAt: now - 120},
+		},
+		Edits: []SpaceEdit{
+			{CommitHash: "e050e28b9999", FromCommit: "aaaa111", Timestamp: now - 60, Author: "antigravity", Message: "Saved verified agent work", Action: "verified", Paths: []string{"auth/oauth.md", "docs/plan.md"}},
+			{CommitHash: "aaaa11100000", Timestamp: now - 120, Author: "cursor", Message: "Initial plan note", Action: "added", Paths: []string{"docs/plan.md"}},
+		},
+	}
+	entries := []SpaceDiffEntry{
+		{Status: "modified", Path: "docs/plan.md", DiffText: "@@ -1,1 +1,2 @@\n old line\n+- **Quality Tier:** Verified"},
+		{Status: "added", Path: "auth/oauth.md", DiffText: "@@ -0,0 +1,2 @@\n+# OAuth Fix\n+- wrap token refresh in mutex"},
+	}
+	snap := sampleSnapshot()
+	snap.Spaces = []SpaceItem{{Name: "nektar", FileCount: 2, NoteCount: 2}}
+	ds := &mockDataSource{snap: snap, spaceTrees: map[string]SpaceTree{"nektar": tree}}
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: "/work/nektar"}, ds)
+	next, _ := m.Update(snapshotMsg{snap: snap})
+	m = next.(Model)
+	m, _ = sendKey(m, "2")
+	next, _ = m.Update(spaceTreeMsg{space: "nektar", tree: tree})
+	m = next.(Model)
+
+	// Move from Secret Doors (row 0) -> auth/ (row 1) -> auth/oauth.md (row 2), press `h` -> per-file history.
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "h")
+	next, _ = m.Update(spaceDiffMsg{key: fileKey("nektar", "e050e28b9999"), entries: entries})
+	m = next.(Model)
+
+	fileHistOut := stripTestANSI(m.View().Content)
+	for _, want := range []string{
+		"oauth.md · file history (1)",
+		"● e050e28",
+		"Files changed (2)",
+		"┌─",
+		"+3 -0",
+		"   1 │ + # OAuth Fix",
+		"   2 │ + - wrap token refresh in mutex",
+		"▰",
+	} {
+		if !strings.Contains(fileHistOut, want) {
+			t.Errorf("expected GitHub per-file diff view to contain %q, got:\n%s", want, fileHistOut)
+		}
+	}
+	if strings.Contains(fileHistOut, "+- ") {
+		t.Fatalf("diff gutter must separate '+' from Markdown '-' bullets (never render '+- '):\n%s", fileHistOut)
+	}
+
+	// Press `f` to toggle from single-file history to all Space commits (2).
+	m, _ = sendKey(m, "f")
+	allHistOut := stripTestANSI(m.View().Content)
+	if !strings.Contains(allHistOut, "nektar · commits (2)") || !strings.Contains(allHistOut, "aaaa111") {
+		t.Fatalf("expected 'f' to show all Space commits (2), got:\n%s", allHistOut)
+	}
+}
+
+func TestPackApplyShowsLiveSyncingThenArmedTimestamp(t *testing.T) {
+	snap := sampleSnapshot()
+	snap.Rules = nil // start with no rules armed so packs begin as [ ARM ]
+	ds := &mockDataSource{snap: snap}
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: "/work/nektar"}, ds)
+	next, _ := m.Update(snapshotMsg{snap: snap})
+	m = next.(Model)
+	m, _ = sendKey(m, "3")
+
+	before := stripTestANSI(m.View().Content)
+	if !strings.Contains(before, "[ ARM ]") || strings.Contains(before, "24h Stats") {
+		t.Fatalf("expected unarmed packs to show '[ ARM ]' and 'Triggers' (not '24h Stats'), got:\n%s", before)
+	}
+
+	// Press Enter on row 0 (soul_baseline) -> immediately shows [SYNC…] BEFORE background command completes.
+	m, cmd := sendKey(m, "enter")
+	during := stripTestANSI(m.View().Content)
+	if !strings.Contains(during, "[SYNC…]") || !strings.Contains(during, "SYNCING…") {
+		t.Fatalf("expected immediate real-time '[SYNC…]' feedback on Enter, got:\n%s", during)
+	}
+
+	// Complete the action -> immediately flips to [ARMED] with live timestamp.
 	if cmd == nil {
-		t.Fatal("expected TestRule command on Enter")
+		t.Fatal("expected async pack command")
 	}
 	next, _ = m.Update(cmd())
 	m = next.(Model)
-	testedView := SanitizeText(m.View().Content)
-	if !strings.Contains(testedView, "BLOCKED") || !strings.Contains(testedView, "git push --force") {
-		t.Fatalf("expected Live Rule Tester verdict in Inspector:\n%s", testedView)
-	}
-	if mock.testedSpace != "finance" || mock.testedInput != "git push --force" {
-		t.Fatalf("unexpected TestRule args: space=%q input=%q", mock.testedSpace, mock.testedInput)
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(Model)
-	if m.lastRuleTest != nil {
-		t.Fatal("expected Esc to dismiss Live Rule Tester result card")
+	after := stripTestANSI(m.View().Content)
+	if !strings.Contains(after, "[ARMED]") || !strings.Contains(after, "✓ Synced at ") {
+		t.Fatalf("expected live '[ARMED]' and '✓ Synced at' timestamp after apply, got:\n%s", after)
 	}
 }
 
-func TestHomeDashboardAlertsTodosAndPersistedDismissals(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	dataDir := t.TempDir()
-	snap := sampleSnapshot()
-	snap.Doctor = DoctorSnapshot{Available: true, Verdict: "red", Checks: []DoctorCheckItem{{Name: "shard_integrity", Status: "red", Detail: "broken at seq 11"}}}
-	snap.VaultAudit = []VaultAuditItem{{ID: 7, TimeUnix: time.Now().Unix(), Event: "door_sealed", Space: "dev"}}
-	ds := &mockDataSource{snap: snap, todos: []TodoItem{
-		{ID: "a1", Space: "dev", Text: "migrate @PROD_DB", Source: "agent", Origin: "handoff"},
-		{ID: "y1", Space: "dev", Text: "renew domain", Source: "you", Origin: "todos"},
-	}}
-	cfg := Config{Version: "1.3.0", SkipIntro: true, DataDir: dataDir}
-	m := NewModel(context.Background(), cfg, ds)
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 130, Height: 36})
-	m = next.(Model)
-	next, cmd := m.Update(snapshotMsg{snap: snap})
-	m = next.(Model)
-	for i := 0; cmd != nil && i < 4; i++ {
-		msg := cmd()
-		if batch, ok := msg.(tea.BatchMsg); ok {
-			for _, c := range batch {
-				if c != nil {
-					if tm, ok := c().(todosMsg); ok {
-						next, _ = m.Update(tm)
-						m = next.(Model)
-					}
-				}
-			}
-			break
-		}
-		next, cmd = m.Update(msg)
-		m = next.(Model)
+func TestQuietSSEFragmentCommittedAndNoThisRepoForHomeDir(t *testing.T) {
+	kind, sum := summarizeSSEPayload("shard:nedzo", `{"seq":2,"topic":"shard:nedzo","kind":"fragment_committed"}`)
+	if kind != "sse_quiet" || strings.Contains(sum, "{") {
+		t.Fatalf("expected fragment_committed SSE echo to be quiet and JSON-free, got (%q, %q)", kind, sum)
 	}
-
-	view := SanitizeText(m.View().Content)
-	for _, want := range []string{"ALERTS (4)", "Approval needed", "Rules blocked 1 action", "Health broken — shard_integrity", "Secret caught", "TODOS (2)", "migrate @PROD_DB", "renew domain", "TODAY", "PROTECTION", "! 4 alerts"} {
-		if !strings.Contains(view, want) {
-			t.Errorf("Home dashboard missing %q:\n%s", want, view)
-		}
-	}
-	if strings.Contains(view, "Quick Keys") {
-		t.Fatalf("Quick Keys must move to ? help:\n%s", view)
-	}
-
-	// x on the health alert (row 3) dismisses it and persists to disk.
-	for range 2 {
-		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		m = next.(Model)
-	}
-	if row, _ := m.selectedHomeRow(); row.Alert == nil || row.Alert.Kind != "health" {
-		t.Fatalf("expected health alert selected, got %+v", row)
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
-	m = next.(Model)
-	if strings.Contains(SanitizeText(m.View().Content), "Health broken") {
-		t.Fatal("expected dismissed health alert to disappear")
-	}
-	reloaded := NewModel(context.Background(), cfg, ds)
-	next, _ = reloaded.Update(snapshotMsg{snap: snap})
-	reloaded = next.(Model)
-	for _, a := range reloaded.visibleAlerts() {
-		if a.Kind == "health" {
-			t.Fatal("dismissed alert must stay dismissed after restart")
-		}
-	}
-
-	// x on an agent todo completes it via the API (never editing the handoff).
-	rows := m.homeRows()
-	for i, r := range rows {
-		if r.Todo != nil && r.Todo.ID == "a1" {
-			m.cursors[TabHome] = i
-		}
-	}
-	next, cmd = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
-	m = next.(Model)
-	_ = cmd()
-	if !ds.todos[0].Done {
-		t.Fatal("expected x on a todo to complete it")
-	}
-
-	// + adds a todo; @space prefix overrides the target Space.
-	next, _ = m.Update(tea.KeyPressMsg{Code: '+', Text: "+"})
-	m = next.(Model)
-	if m.inputMode != inputTodo || !strings.Contains(SanitizeText(m.View().Content), "☐ [dev]") {
-		t.Fatalf("expected todo prompt targeting dev:\n%s", SanitizeText(m.View().Content))
-	}
-	m = typeString(m, "@personal call bank")
-	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(Model)
-	_ = cmd()
-	last := ds.todos[len(ds.todos)-1]
-	if last.Space != "personal" || last.Text != "call bank" {
-		t.Fatalf("expected @personal todo, got %+v", last)
+	homeDir := t.TempDir() // no .git inside
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: homeDir}, &mockDataSource{})
+	if m.isCwdSpace(filepath.Base(homeDir)) {
+		t.Fatalf("expected non-git dir %q not to be labeled '(this repo)'", homeDir)
 	}
 }

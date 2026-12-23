@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,16 +26,24 @@ const (
 	inputCommand
 	inputRemember
 	inputTestRule
-	inputTodo
-	inputSellPrice
 )
 
-type paneFocusKind uint8
+type overlayKind uint8
 
 const (
-	focusSidebar paneFocusKind = iota
-	focusMain
+	overlayNone overlayKind = iota
+	overlayHelp
+	overlayDoctor
+	overlayProofPreview
+	overlayVerify
+	overlaySpacePicker
 )
+
+type forgetTarget struct {
+	Space string
+	Seq   int64
+	Label string
+}
 
 type introTickMsg time.Time
 type heartbeatTickMsg time.Time
@@ -45,6 +54,11 @@ type snapshotMsg struct {
 }
 type recallResultMsg struct {
 	query string
+	notes []RecallNote
+	err   error
+}
+type spaceNotesMsg struct {
+	space string
 	notes []RecallNote
 	err   error
 }
@@ -61,9 +75,19 @@ type spaceFileMsg struct {
 	err    error
 }
 type spaceDiffMsg struct {
-	key  string
-	text string
-	err  error
+	key     string
+	text    string
+	entries []SpaceDiffEntry
+	err     error
+}
+type sharePreviewMsg struct {
+	preview SharePreview
+	err     error
+}
+type verifyDoneMsg struct {
+	token  string
+	result string
+	err    error
 }
 type ruleTestDoneMsg struct {
 	res RuleTestResult
@@ -77,7 +101,8 @@ type sseEventMsg struct {
 	ok bool
 }
 
-// Model is the root Bubble Tea v2 state machine for Nektar's keyboard-driven terminal cockpit.
+// Model is the root Bubble Tea v2 state machine for Nektar's 3-view terminal cockpit
+// (1 Now · 2 Brain · 3 Rules) — zero nested sidebars, 0ms warm start, zero crypto chrome.
 type Model struct {
 	ctx               context.Context
 	cfg               Config
@@ -86,6 +111,7 @@ type Model struct {
 	width             int
 	height            int
 	altScreen         bool
+	skipIntro         bool
 	inIntro           bool
 	introFrame        int
 	tickCount         int
@@ -95,50 +121,43 @@ type Model struct {
 	autoBooting       bool
 	lastErr           string
 
-	activeTab         TabID
-	paneFocus         paneFocusKind
-	showHelp          bool
-	expanded          bool
-	confirmKill       bool
-	sellPriceSpace    string
-	sellPricePubCount int
-	confirmSell       *pendingSell
-	confirmSellStop   *SellingSpaceItem
-
-	// Per-tab Finder sidebar selection indices.
-	rulesSec      int // 0=All Agents, 1=1-Click Packs, 2=Waiting, 3+=Project Spaces
-	receiptsSec   int // 0=Verdicts, 1=Activity Log
-	walletSec     int // 0=Overview, 1=Earned, 2=Spent, 3=Payments
-	agentsSec     int // 0=AI Agents, 1=Health, 2=Sync & Backups, 3=Hubs
-	showFundAddr  bool
+	activeTab     TabID
+	activeSpace   string
+	spacePinned   bool
+	overlay       overlayKind
+	pickerCursor  int
+	pickerShowAll bool
+	confirmKill   bool
+	confirmForget *forgetTarget
 	showRawMangle bool
 	cursors       map[TabID]int
 
-	// Brain: Spaces (sidebar, cursors[TabBrain]) │ Files or History │ File / Edit reader.
-	brainHistory     bool            // middle column shows the Space's edit history instead of files
-	treeCursor       int             // cursor inside the visible file-tree rows
-	historyCursor    int             // cursor inside the Space history
-	searchCursor     int             // cursor inside bottom-bar search results
-	openDirs         map[string]bool // explicit folder open/closed state (space + "\x00" + dir)
+	// 2 Brain: Space notes/files + full scrollable Markdown reader + inline history.
+	brainHistory     bool
+	historyPath      string
+	historyPathIsDir bool
+	treeCursor       int
+	historyCursor    int
+	searchCursor     int
+	readerScroll     int
+	openDirs         map[string]bool
 	spaceTrees       map[string]SpaceTree
+	spaceNotes       map[string][]RecallNote
+	notesLoading     string
 	treeLoading      string
 	treeErr          map[string]string
-	fileCache        map[string]string // never holds Locked Vault plaintext
+	fileCache        map[string]string
 	fileErr          map[string]string
 	fileLoading      string
-	revealKey        string // space + "\x00" + path of the one revealed Locked Vault file (RAM only)
+	revealKey        string
 	revealText       string
 	diffCache        map[string]string
+	diffEntries      map[string][]SpaceDiffEntry
 	diffLoading      string
-	pendingFocusPath string // file to select once the Space tree loads (after opening a search hit)
+	pendingFocusPath string
 
-	// Home dashboard: shared todos + persisted alert dismissals (key -> fingerprint).
-	todos          []TodoItem
-	todosLoaded    bool
-	todosLoading   bool
-	todosFetchedAt time.Time
-	todosErr       string
-	dismissed      map[string]string
+	// Persisted dismissals for 1 Now items (key -> fingerprint).
+	dismissed map[string]string
 
 	// On-demand input bar (`/` search, `:` commands, `n` remember, `t` test rule).
 	inputMode     inputMode
@@ -149,15 +168,29 @@ type Model struct {
 	lastEscAt     time.Time
 	escArmed      bool
 
-	// Brain search (bottom bar `/`).
-	searchQuery   string
-	searchResults []RecallNote
-	searchLoading bool
-	searchErr     string
+	// Brain search (`/` — defaults to active Space, Tab toggles All Spaces).
+	searchQuery     string
+	searchAllSpaces bool
+	searchResults   []RecallNote
+	searchLoading   bool
+	searchErr       string
 
-	// Live Rule Tester state (`t` / `:test`).
-	lastRuleTest    *RuleTestResult
-	ruleTestLoading bool
+	// Proof Shared-vs-Private preview (`p`) & offline verify (`/ nektarr1.*`).
+	proofPreview        *SharePreview
+	proofPreviewLoading bool
+	proofPreviewErr     string
+	verifyToken         string
+	verifyResult        string
+	verifyErr           string
+	verifyLoading       bool
+
+	// Live Rule Tester & 1-click Pack state (`t` / `:test` / `Enter` on pack).
+	lastRuleTest       *RuleTestResult
+	ruleTestLoading    bool
+	packBusyID         string
+	packApplied        map[string]bool
+	packStatus         map[string]string
+	packRuleCountPrior int
 
 	// Live data + SSE stream.
 	snap   Snapshot
@@ -170,13 +203,18 @@ type Model struct {
 	toastExpiry time.Time
 }
 
-// NewModel constructs the interactive cockpit model with safe zero-value defaults.
+// NewModel constructs the 3-view interactive cockpit with 0ms warm start by default.
 func NewModel(ctx context.Context, cfg Config, ds DataSource) Model {
 	if cfg.RefreshInterval <= 0 {
 		cfg.RefreshInterval = defaultRefreshInterval
 	}
 	if strings.TrimSpace(cfg.Version) == "" {
 		cfg.Version = "dev"
+	}
+	if strings.TrimSpace(cfg.CWD) == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cfg.CWD = wd
+		}
 	}
 	skipIntro := cfg.SkipIntro || strings.TrimSpace(os.Getenv("NEKTAR_NO_ANIM")) == "1"
 	m := Model{
@@ -187,11 +225,14 @@ func NewModel(ctx context.Context, cfg Config, ds DataSource) Model {
 		width:      120,
 		height:     32,
 		altScreen:  !cfg.InlineMode,
-		inIntro:    !skipIntro,
+		skipIntro:  skipIntro,
+		inIntro:    false, // 0ms warm start; intro runs only when cold-booting stopped daemons
 		activeTab:  cfg.InitialTab,
-		paneFocus:  focusMain,
 		cursors:    make(map[TabID]int),
 		historyIdx: -1,
+	}
+	if slug := cwdRepoSlug(cfg.CWD); slug != "" {
+		m.activeSpace = slug
 	}
 	m.resetBrainCaches()
 	m.dismissed = loadDismissed(m.dismissedPath())
@@ -214,7 +255,7 @@ func Run(ctx context.Context, cfg Config, ds DataSource) error {
 	return err
 }
 
-// Init kicks off the animated intro, initial parallel snapshot fetch, live ticks, and SSE listener.
+// Init kicks off the initial parallel snapshot fetch, live ticks, and SSE listener with 0ms delay.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		m.fetchSnapshotCmd(),
@@ -256,8 +297,7 @@ func waitForSSECmd(ch <-chan ActivityEvent) tea.Cmd {
 }
 
 func (m Model) fetchSnapshotCmd() tea.Cmd {
-	ds := m.ds
-	ctx := m.ctx
+	ds, ctx := m.ds, m.ctx
 	return func() tea.Msg {
 		if ds == nil {
 			return snapshotMsg{}
@@ -270,22 +310,46 @@ func (m Model) fetchSnapshotCmd() tea.Cmd {
 }
 
 func (m Model) recallCmd(query, space string) tea.Cmd {
-	ds := m.ds
-	ctx := m.ctx
+	ds, ctx := m.ds, m.ctx
 	return func() tea.Msg {
 		if ds == nil {
 			return recallResultMsg{query: query}
 		}
 		rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		notes, err := ds.Recall(rCtx, query, space, 15)
+		notes, err := ds.Recall(rCtx, query, space, 20)
 		return recallResultMsg{query: query, notes: notes, err: err}
 	}
 }
 
+func (m Model) previewShareCmd(space string) tea.Cmd {
+	ds, ctx := m.ds, m.ctx
+	return func() tea.Msg {
+		if ds == nil {
+			return sharePreviewMsg{err: context.Canceled}
+		}
+		pCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		prev, err := ds.PreviewShare(pCtx, space)
+		return sharePreviewMsg{preview: prev, err: err}
+	}
+}
+
+func (m Model) verifyTokenCmd(tok string) tea.Cmd {
+	ds, ctx := m.ds, m.ctx
+	return func() tea.Msg {
+		if ds == nil {
+			return verifyDoneMsg{token: tok, err: context.Canceled}
+		}
+		vCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		res, err := ds.VerifyToken(vCtx, tok)
+		return verifyDoneMsg{token: tok, result: res, err: err}
+	}
+}
+
 func (m Model) testRuleCmd(space, input string) tea.Cmd {
-	ds := m.ds
-	ctx := m.ctx
+	ds, ctx := m.ds, m.ctx
 	return func() tea.Msg {
 		if ds == nil {
 			return ruleTestDoneMsg{err: context.Canceled}
@@ -307,7 +371,7 @@ func (m Model) runActionCmd(title string, fn func(context.Context) (string, erro
 	}
 }
 
-// Update handles Bubble Tea messages, direct cockpit keys, and live async results.
+// Update handles Bubble Tea messages, direct single-key gestures, and live async results.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -328,14 +392,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleSnapshot(msg)
 	case recallResultMsg:
 		return m.handleRecallResult(msg)
+	case spaceNotesMsg:
+		return m.handleSpaceNotes(msg)
 	case spaceTreeMsg:
 		return m.handleSpaceTree(msg)
 	case spaceFileMsg:
 		return m.handleSpaceFile(msg)
 	case spaceDiffMsg:
 		return m.handleSpaceDiff(msg)
-	case todosMsg:
-		return m.handleTodos(msg)
+	case sharePreviewMsg:
+		return m.handleSharePreview(msg)
+	case verifyDoneMsg:
+		return m.handleVerifyDone(msg)
 	case ruleTestDoneMsg:
 		return m.handleRuleTestDone(msg)
 	case actionDoneMsg:
@@ -354,7 +422,11 @@ func (m Model) handleIntroTick() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.introFrame++
-	if m.introFrame >= introTotalFrames {
+	if m.introFrame >= introTotalFrames && !m.autoBooting {
+		m.inIntro = false
+		return m, nil
+	}
+	if m.introFrame >= introTotalFrames*2 {
 		m.inIntro = false
 		return m, nil
 	}
@@ -387,6 +459,7 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 	}
 	m.lastErr = ""
 	m.snap = msg.snap
+	m.reconcileActiveSpace()
 	m.clampAllCursors()
 	m.invalidateStaleSpaceTree()
 
@@ -394,22 +467,101 @@ func (m Model) handleSnapshot(msg snapshotMsg) (tea.Model, tea.Cmd) {
 		(!msg.snap.BrainEngine.Online || !msg.snap.RulesEngine.Online) {
 		m.autoBootAttempted = true
 		m.autoBooting = true
-		return m, m.runActionCmd("Auto-boot", m.ds.StartEngines, true)
+		var cmds []tea.Cmd
+		if !m.skipIntro && !msg.snap.BrainEngine.Online && !msg.snap.RulesEngine.Online {
+			m.inIntro = true
+			m.introFrame = 0
+			cmds = append(cmds, introTickCmd())
+		}
+		cmds = append(cmds, m.runActionCmd("Auto-boot", m.ds.StartEngines, true))
+		return m, tea.Batch(cmds...)
 	}
 	return m, m.maybeFetchForTab()
 }
 
-// maybeFetchForTab lazily loads data the visible tab needs (Space trees in Brain, todos on Home).
+func isInternalProofSpace(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "proof-")
+}
+
+func (m Model) defaultVisibleSpace() string {
+	for _, sp := range m.snap.Spaces {
+		if !isInternalProofSpace(sp.Name) && max(sp.NoteCount, sp.FileCount) > 0 {
+			return sp.Name
+		}
+	}
+	for _, sp := range m.snap.Spaces {
+		if !isInternalProofSpace(sp.Name) {
+			return sp.Name
+		}
+	}
+	if len(m.snap.Spaces) > 0 {
+		return m.snap.Spaces[0].Name
+	}
+	return ""
+}
+
+func (m *Model) reconcileActiveSpace() {
+	if len(m.snap.Spaces) == 0 {
+		if m.activeSpace == "" {
+			m.activeSpace = firstNonEmpty(cwdRepoSlug(m.cfg.CWD), "personal")
+		}
+		return
+	}
+	if m.spacePinned && m.activeSpace != "" {
+		return
+	}
+	cwdSlug := cwdRepoSlug(m.cfg.CWD)
+	if cwdSlug != "" {
+		want := normalizeSpaceKey(cwdSlug)
+		for _, sp := range m.snap.Spaces {
+			if normalizeSpaceKey(sp.Name) == want {
+				m.activeSpace = sp.Name
+				m.spacePinned = true
+				return
+			}
+		}
+	}
+	if m.activeSpace != "" && !isInternalProofSpace(m.activeSpace) {
+		for _, sp := range m.snap.Spaces {
+			if normalizeSpaceKey(sp.Name) == normalizeSpaceKey(m.activeSpace) {
+				m.activeSpace = sp.Name
+				return
+			}
+		}
+	}
+	m.activeSpace = m.defaultVisibleSpace()
+}
+
+func (m Model) currentSpace() string {
+	if s := strings.TrimSpace(m.activeSpace); s != "" {
+		return s
+	}
+	if d := m.defaultVisibleSpace(); d != "" {
+		return d
+	}
+	return firstNonEmpty(cwdRepoSlug(m.cfg.CWD), "personal")
+}
+
+func (m Model) isCwdSpace(space string) bool {
+	slug := cwdRepoSlug(m.cfg.CWD)
+	if slug == "" || normalizeSpaceKey(slug) != normalizeSpaceKey(space) {
+		return false
+	}
+	// Only label "(this repo)" when cwd actually contains a .git directory/file (never $HOME).
+	_, err := os.Stat(filepath.Join(strings.TrimSpace(m.cfg.CWD), ".git"))
+	return err == nil
+}
+
 func (m *Model) maybeFetchForTab() tea.Cmd {
-	return tea.Batch(m.maybeFetchBrain(), m.maybeFetchTodos())
+	return m.maybeFetchBrain()
 }
 
 func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 	m.searchLoading = false
 	m.searchQuery = msg.query
 	m.searchCursor = 0
+	m.readerScroll = 0
 	m.activeTab = TabBrain
-	m.paneFocus = focusMain
 	if msg.err != nil {
 		m.searchErr = FriendlyEngineError(msg.err, "Brain")
 		m.searchResults = nil
@@ -417,6 +569,34 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 	}
 	m.searchErr = ""
 	m.searchResults = msg.notes
+	return m, nil
+}
+
+func (m Model) handleSharePreview(msg sharePreviewMsg) (tea.Model, tea.Cmd) {
+	m.proofPreviewLoading = false
+	if msg.err != nil {
+		m.proofPreviewErr = FriendlyEngineError(msg.err, "Brain")
+		m.proofPreview = nil
+		return m, nil
+	}
+	m.proofPreviewErr = ""
+	prev := msg.preview
+	m.proofPreview = &prev
+	return m, nil
+}
+
+func (m Model) handleVerifyDone(msg verifyDoneMsg) (tea.Model, tea.Cmd) {
+	m.verifyLoading = false
+	m.verifyToken = msg.token
+	if msg.err != nil {
+		m.verifyErr = FriendlyEngineError(msg.err, "Rules")
+		m.verifyResult = ""
+		m.setToast("Verify failed: "+m.verifyErr, true)
+		return m, nil
+	}
+	m.verifyErr = ""
+	m.verifyResult = SanitizeText(msg.result)
+	m.setToast(m.verifyResult, false)
 	return m, nil
 }
 
@@ -430,7 +610,6 @@ func (m Model) handleRuleTestDone(msg ruleTestDoneMsg) (tea.Model, tea.Cmd) {
 	res := msg.res
 	m.lastRuleTest = &res
 	m.activeTab = TabRules
-	m.paneFocus = focusMain
 	verdict := strings.ToUpper(strings.TrimSpace(res.Verdict))
 	isBlock := verdict == "BLOCKED" || verdict == "DENIED"
 	summary := verdict + " · " + truncateEllipsis(res.Input, 44)
@@ -448,11 +627,42 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	res := msg.res
 	if res.Title == "Auto-boot" {
 		m.autoBooting = false
+		m.inIntro = false
 	}
-	needsClear := m.altScreen && (res.Title == "Receipt" || res.Title == "Proof" || res.Title == "Handoff" || res.Title == "Setup" || res.Title == "Up")
+	needsClear := m.altScreen && (res.Title == "Proof" || res.Title == "Handoff" || res.Title == "Setup" || res.Title == "Up")
 	var cmds []tea.Cmd
 	if needsClear {
 		cmds = append(cmds, tea.ClearScreen)
+	}
+	if strings.HasPrefix(res.Title, "Protect:") {
+		packID := strings.TrimPrefix(res.Title, "Protect:")
+		if m.packBusyID == packID {
+			m.packBusyID = ""
+		}
+		if m.packStatus == nil {
+			m.packStatus = make(map[string]string)
+		}
+		if m.packApplied == nil {
+			m.packApplied = make(map[string]bool)
+		}
+		if res.Err != nil {
+			friendly := FriendlyEngineError(res.Err, "Protect")
+			m.packStatus[packID] = "✕ " + friendly
+			m.setToast("Protect: "+friendly, true)
+			m.pushEvent(ActivityEvent{At: time.Now(), Kind: "alert", Topic: "Protect", Summary: friendly})
+			return m, tea.Batch(cmds...)
+		}
+		m.packApplied[packID] = true
+		m.packStatus[packID] = "✓ Synced at " + time.Now().Format("15:04:05")
+		detail := SanitizeText(res.Detail)
+		if detail == "" {
+			detail = "Armed " + packID + " & synced IDE hooks"
+		}
+		m.setToast(detail, false)
+		m.pushEvent(ActivityEvent{At: time.Now(), Kind: "action", Topic: "Protect", Summary: detail})
+		m.refreshing = true
+		cmds = append(cmds, m.fetchSnapshotCmd(), m.maybeFetchForTab())
+		return m, tea.Batch(cmds...)
 	}
 	if res.Err != nil {
 		friendly := FriendlyEngineError(res.Err, res.Title)
@@ -479,7 +689,6 @@ func (m Model) handleActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 	if res.Refresh {
 		m.refreshing = true
 		m.resetBrainCaches()
-		m.todosLoaded = false
 		cmds = append(cmds, m.fetchSnapshotCmd(), m.maybeFetchForTab())
 	}
 	return m, tea.Batch(cmds...)
@@ -497,322 +706,6 @@ func (m Model) handleSSEEvent(msg sseEventMsg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.fetchSnapshotCmd())
 	}
 	return m, tea.Batch(cmds...)
-}
-
-func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	keyStr := msg.String()
-	if m.inIntro {
-		if keyStr == "ctrl+c" {
-			return m, tea.Quit
-		}
-		m.inIntro = false
-		return m, nil
-	}
-	if m.showHelp {
-		if keyStr == "ctrl+c" {
-			return m, tea.Quit
-		}
-		if keyStr == "esc" || keyStr == "enter" || keyStr == "q" || keyStr == "?" {
-			m.showHelp = false
-		}
-		return m, nil
-	}
-	if m.confirmKill {
-		return m.handleKillConfirmKey(keyStr)
-	}
-	if m.confirmSell != nil || m.confirmSellStop != nil {
-		return m.handleSellConfirmKey(keyStr)
-	}
-	if m.inputMode != inputNone {
-		return m.handleInputOverlayKey(msg)
-	}
-	if keyStr != "esc" {
-		m.escArmed = false
-	}
-	return m.handleCockpitKey(keyStr)
-}
-
-func (m Model) handleKillConfirmKey(keyStr string) (tea.Model, tea.Cmd) {
-	switch keyStr {
-	case "1", "y", "enter":
-		m.confirmKill = false
-		return m.triggerToggleKillSwitch()
-	case "2", "n", "esc":
-		m.confirmKill = false
-		m.setToast("Kill switch unchanged", false)
-		return m, nil
-	case "ctrl+c":
-		return m, tea.Quit
-	default:
-		return m, nil
-	}
-}
-
-func (m Model) handleInputOverlayKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	keyStr := msg.String()
-	switch keyStr {
-	case "esc", "ctrl+c":
-		m.closeInput()
-		return m, nil
-	case "enter":
-		return m.submitPrompt()
-	case "tab":
-		if m.inputMode == inputCommand {
-			m.autocompleteCommand()
-		}
-		return m, nil
-	case "up", "ctrl+p":
-		if m.inputMode == inputCommand {
-			m.stepCommandPalette(-1)
-		} else {
-			m.stepPromptHistory(1)
-		}
-		return m, nil
-	case "down", "ctrl+n":
-		if m.inputMode == inputCommand {
-			m.stepCommandPalette(1)
-		} else {
-			m.stepPromptHistory(-1)
-		}
-		return m, nil
-	case "backspace", "ctrl+h":
-		runes := []rune(m.prompt)
-		if len(runes) > 0 {
-			m.prompt = string(runes[:len(runes)-1])
-			m.paletteIdx = 0
-		}
-		return m, nil
-	case "ctrl+u":
-		m.prompt = ""
-		m.paletteIdx = 0
-		return m, nil
-	default:
-		if text := msg.Key().Text; text != "" && len(m.prompt) < 240 {
-			m.prompt += SanitizeInput(text)
-			m.paletteIdx = 0
-		}
-		return m, nil
-	}
-}
-
-func (m Model) handleCockpitKey(keyStr string) (tea.Model, tea.Cmd) {
-	if m.activeTab == TabBrain {
-		if next, cmd, handled := m.handleBrainKey(keyStr); handled {
-			return next, cmd
-		}
-	}
-	if m.activeTab == TabHome {
-		if next, cmd, handled := m.handleHomeKey(keyStr); handled {
-			return next, cmd
-		}
-	}
-	switch keyStr {
-	case "q", "ctrl+c", "ctrl+d":
-		return m, tea.Quit
-	case "?":
-		m.showHelp = true
-		return m, nil
-	case "/":
-		m.openInput(inputSearch)
-		return m, nil
-	case ":":
-		m.openInput(inputCommand)
-		return m, nil
-	case "n":
-		m.openInput(inputRemember)
-		return m, nil
-	case "t":
-		m.activeTab = TabRules
-		m.paneFocus = focusMain
-		m.openInput(inputTestRule)
-		return m, nil
-	case "1", "2", "3", "4", "5", "6":
-		tabs := m.visibleTabs()
-		idx := int(keyStr[0] - '1')
-		if idx >= 0 && idx < len(tabs) {
-			m.switchTab(tabs[idx].ID)
-		}
-		return m, m.maybeFetchForTab()
-	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6":
-		tabs := m.visibleTabs()
-		idx := int(keyStr[len(keyStr)-1] - '1')
-		if idx >= 0 && idx < len(tabs) {
-			m.switchTab(tabs[idx].ID)
-		}
-		return m, m.maybeFetchForTab()
-	case "tab", "]", "ctrl+right":
-		m.switchTab(m.stepVisibleTab(1))
-		return m, m.maybeFetchForTab()
-	case "[", "ctrl+left":
-		m.switchTab(m.stepVisibleTab(-1))
-		return m, m.maybeFetchForTab()
-	case "+":
-		m.openInput(inputTodo)
-		return m, nil
-	case "left", "h":
-		if m.hasSidebar() {
-			m.paneFocus = focusSidebar
-		}
-		return m, nil
-	case "right", "l":
-		if m.hasSidebar() {
-			m.paneFocus = focusMain
-		}
-		return m, nil
-	case "up", "k":
-		m.moveActiveCursor(-1)
-		return m, nil
-	case "down", "j":
-		m.moveActiveCursor(1)
-		return m, nil
-	case "enter":
-		return m.handleEnterKey()
-	case "o", "ctrl+o":
-		m.expanded = !m.expanded
-		return m, nil
-	case "v", "ctrl+v":
-		m.cycleSubView()
-		return m, nil
-	default:
-		return m.handleCockpitActionKey(keyStr)
-	}
-}
-
-func (m Model) handleEnterKey() (tea.Model, tea.Cmd) {
-	if m.hasSidebar() && m.paneFocus == focusSidebar {
-		m.paneFocus = focusMain
-		return m, nil
-	}
-	if m.activeTab == TabRules && m.rulesSec == 1 && len(m.snap.Packs) > 0 {
-		p := m.snap.Packs[clampInt(m.cursors[TabRules], 0, len(m.snap.Packs)-1)]
-		return m.triggerApplyPack(p.ID)
-	}
-	if m.activeTab == TabAgents && m.agentsSec == 0 && len(m.snap.Agents) > 0 {
-		a := m.snap.Agents[clampInt(m.cursors[TabAgents], 0, len(m.snap.Agents)-1)]
-		return m.triggerConnectAgent(a.ID)
-	}
-	m.expanded = !m.expanded
-	return m, nil
-}
-
-func (m Model) handleCockpitActionKey(keyStr string) (tea.Model, tea.Cmd) {
-	switch keyStr {
-	case "shift+tab":
-		return m.triggerCycleRuleMode()
-	case "u":
-		return m.triggerUndo()
-	case "s":
-		return m.triggerStartEngines()
-	case "y", "ctrl+y":
-		return m.triggerCopySelected()
-	case "r", "ctrl+r":
-		m.refreshing = true
-		m.resetBrainCaches()
-		m.todosLoaded = false
-		m.setToast("Refreshing…", false)
-		return m, tea.Batch(m.fetchSnapshotCmd(), m.maybeFetchForTab())
-	case "i":
-		m.altScreen = !m.altScreen
-		if m.altScreen {
-			m.setToast("Switched to Fullscreen renderer", false)
-		} else {
-			m.setToast("Switched to Inline scrollback renderer", false)
-		}
-		return m, nil
-	case "m":
-		if m.activeTab == TabRules {
-			m.showRawMangle = !m.showRawMangle
-		}
-		return m, nil
-	case "p":
-		if m.activeTab == TabReceipts || m.activeTab == TabHome {
-			return m.triggerOpenProof()
-		}
-		return m, nil
-	case "d":
-		return m.triggerDoctor()
-	case "f":
-		if m.activeTab == TabWallet {
-			m.showFundAddr = !m.showFundAddr
-		}
-		return m, nil
-	case "$":
-		return m.handleSellKey()
-	case "a":
-		if len(m.snap.Escalations) > 0 {
-			return m.triggerEscalationDecision(true)
-		}
-		return m, nil
-	case "x":
-		if len(m.snap.Escalations) > 0 {
-			return m.triggerEscalationDecision(false)
-		}
-		return m, nil
-	case "esc":
-		return m.handleEscapeKey()
-	case "ctrl+l":
-		return m, tea.ClearScreen
-	default:
-		return m, nil
-	}
-}
-
-func (m *Model) openInput(mode inputMode) {
-	m.inputMode = mode
-	m.prompt = ""
-	m.paletteIdx = 0
-	m.historyIdx = -1
-	m.escArmed = false
-}
-
-func (m *Model) closeInput() {
-	m.inputMode = inputNone
-	m.prompt = ""
-	m.paletteIdx = 0
-	m.historyIdx = -1
-}
-
-func (m *Model) autocompleteCommand() {
-	matches := m.activeSlashMatches()
-	if len(matches) == 0 {
-		return
-	}
-	sel := matches[clampInt(m.paletteIdx, 0, len(matches)-1)]
-	m.prompt = sel.Name
-	if strings.Contains(sel.Usage, "<") || strings.Contains(sel.Usage, "[") {
-		m.prompt += " "
-	}
-	m.paletteIdx = 0
-}
-
-func (m *Model) stepCommandPalette(delta int) {
-	matches := m.activeSlashMatches()
-	if len(matches) == 0 {
-		m.paletteIdx = 0
-		return
-	}
-	m.paletteIdx = clampInt(m.paletteIdx+delta, 0, len(matches)-1)
-}
-
-func (m Model) handleEscapeKey() (tea.Model, tea.Cmd) {
-	if m.activeTab == TabRules && m.lastRuleTest != nil {
-		m.lastRuleTest = nil
-		m.escArmed = false
-		return m, nil
-	}
-	if m.expanded {
-		m.expanded = false
-		m.escArmed = false
-		return m, nil
-	}
-	now := time.Now()
-	if m.escArmed && now.Sub(m.lastEscAt) <= doubleEscWindow {
-		m.escArmed = false
-		return m.triggerUndo()
-	}
-	m.escArmed = true
-	m.lastEscAt = now
-	return m, nil
 }
 
 func (m *Model) setToast(text string, isErr bool) {
@@ -833,9 +726,8 @@ func (m *Model) pushEvent(ev ActivityEvent) {
 	}
 }
 
-// View renders the declarative Bubble Tea v2 view:
-// AltScreen defaults on (toggled live via `i` / `:tui`) and MouseMode stays None so native
-// terminal text selection and copy/paste never break.
+// View renders the 3-view Bubble Tea v2 cockpit. MouseMode stays None so native terminal
+// text selection and copy/paste always work cleanly.
 func (m Model) View() tea.View {
 	var body string
 	if m.inIntro {

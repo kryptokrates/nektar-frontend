@@ -15,7 +15,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X main.Version=vX.Y.Z".
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -35,8 +35,8 @@ func run(args []string) error {
 	netFlag := fs.String("network", "", "Network override (main|testnet|regtest)")
 	mainnet := fs.Bool("mainnet", false, "Shorthand for --network main")
 	testnet := fs.Bool("testnet", false, "Shorthand for --network testnet")
-	tabFlag := fs.String("tab", "home", "Initial view (home|brain|rules|receipts|agents)")
-	noAnim := fs.Bool("no-anim", false, "Skip the animated Nektar mascot intro")
+	tabFlag := fs.String("tab", "now", "Initial view (now|brain|rules)")
+	noAnim := fs.Bool("no-anim", false, "Skip cold-start mascot animation")
 	inlineMode := fs.Bool("inline", false, "Start in inline scrollback renderer instead of fullscreen alt-screen")
 	refresh := fs.Duration("refresh", 5*time.Second, "Background auto-refresh interval")
 
@@ -111,20 +111,20 @@ func run(args []string) error {
 }
 
 func printUsage() {
-	fmt.Printf("nektar-tui v%s — Interactive terminal workspace for Nektar (Brain & Rules)\n\n", strings.TrimPrefix(Version, "v"))
+	fmt.Printf("nektar-tui v%s — 3-View terminal cockpit for Nektar (1 Now · 2 Brain · 3 Rules)\n\n", strings.TrimPrefix(Version, "v"))
 	fmt.Print(`Usage:
-  nektar-tui [flags]                 Open interactive workspace (Home · Brain · Rules · Receipts · Agents)
+  nektar-tui [flags]                 Open interactive cockpit (1 Now · 2 Brain · 3 Rules)
   nektar-tui -p "<query>" [--json]   One-shot Brain search, receipt verify, remember note, or summary
   nektar-tui --line                  Compact 1-line status for Claude Code /statusline or shell prompts
   nektar-tui --stream-json           Stream live Brain activity as newline-delimited JSON
 
 Flags:
-  --tab <view>       Initial view (home|brain|rules|receipts|agents)
-  --no-anim          Skip animated honey-droplet intro (or NEKTAR_NO_ANIM=1)
+  --tab <view>       Initial view (now|brain|rules)
+  --no-anim          Skip cold-start intro animation (or NEKTAR_NO_ANIM=1)
   --inline           Start in inline scrollback mode instead of fullscreen alt-screen
   --refresh <dur>    Background auto-refresh interval (default 5s)
-  --mainnet          Target mainnet daemons (:18420 / :18422)
-  --testnet          Target testnet daemons (:18430 / :18432)
+  --mainnet          Target default profile (:18420 / :18422)
+  --testnet          Target testnet profile (:18430 / :18432)
   --network <net>    Network override (main|testnet|regtest)
   --data-dir <dir>   Data directory override
   --version, -v      Print version
@@ -144,7 +144,6 @@ func resolveNetFlag(netFlag string, mainnet, testnet bool) string {
 	return ""
 }
 
-// parseFlexibleArgs lets callers mix flags before or after positional arguments (e.g. `nektar-tui -p "query" --json`).
 func parseFlexibleArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	var flagArgs, posArgs []string
 	for i := 0; i < len(args); i++ {

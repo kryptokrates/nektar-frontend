@@ -11,9 +11,7 @@ import (
 )
 
 // ReadOptionalPipeStdin reads piped stdin for `nektar -p` without hanging in non-TTY
-// runners where stdin is an idle inherited pipe. When explicit is true (`nektar -p -`),
-// it blocks until EOF; otherwise it reads regular files immediately and waits at most
-// 60ms for piped data before falling back to empty string.
+// runners where stdin is an idle inherited pipe.
 func ReadOptionalPipeStdin(f *os.File, explicit bool) string {
 	if f == nil {
 		return ""
@@ -49,25 +47,33 @@ func ReadOptionalPipeStdin(f *os.File, explicit bool) string {
 type PrintOptions struct {
 	Version  string
 	Input    string
+	Space    string
 	Limit    int
 	AsJSON   bool
 	Out      io.Writer
 	VerifyFn func(token string, asJSON bool) error
 }
 
-// FormatPulseSummary renders the calm, unified Brain + Rules one-shot summary
-// used when `nektar -p` is invoked with empty input.
+// FormatPulseSummary renders the zero-crypto Brain + Rules one-shot 'Now' glance card
+// answering Q1–Q6 when `nektar -p` is invoked with empty input.
 func FormatPulseSummary(version string, snap Snapshot) string {
 	var engineParts []string
 	if snap.BrainEngine.Online {
-		engineParts = append(engineParts, "Brain "+shortHost(snap.BrainEngine.URL))
+		engineParts = append(engineParts, "Brain")
 	}
 	if snap.RulesEngine.Online {
-		engineParts = append(engineParts, "Rules "+shortHost(snap.RulesEngine.URL))
+		engineParts = append(engineParts, "Rules")
+	}
+	mode := snap.ActiveMode
+	if mode == "" {
+		mode = ModeGuardrail
 	}
 	engineState := "idle (run `nektar setup` to connect your AI agents)"
 	if len(engineParts) > 0 {
-		engineState = "active (" + strings.Join(engineParts, " · ") + ")"
+		engineState = fmt.Sprintf("running (%s · %s)", strings.Join(engineParts, " + "), mode)
+		if snap.RulesEngine.OfflineMode {
+			engineState += " [OFFLINE]"
+		}
 	}
 
 	var b strings.Builder
@@ -75,41 +81,68 @@ func FormatPulseSummary(version string, snap Snapshot) string {
 	b.WriteString("\n\n")
 
 	if len(snap.ArmedRules) > 0 {
-		fmt.Fprintf(&b, "  Rules    : ARMED (%s) -> nektar rules\n", strings.Join(snap.ArmedRules, ", "))
+		fmt.Fprintf(&b, "  Agents    : %s\n", formatAgentPulseSummary(snap))
 	} else {
-		b.WriteString("  Rules    : unarmed -> run `nektar protect` to block rm -rf, force-push & secret leaks\n")
+		b.WriteString("  Agents    : none protected yet -> run `nektar setup`\n")
 	}
 
 	writePulseBrainImpact(&b, snap)
-	b.WriteString("\nInteractive: nektar  (or `nektar -p \"<query>\"` for 1-shot · `nektar status --line` for /statusline)\n")
-	b.WriteString("Commands   : nektar setup · nektar up · nektar ask · nektar remember · nektar verify · nektar --help")
+	fmt.Fprintf(&b, "  Vault     : %d Locked Vault block(s) · %d Secret Door(s) hidden from chat & exports\n",
+		snap.Hygiene.LockedVaultNotes, len(snap.Doors))
+	fmt.Fprintf(&b, "  Footprint : <140 ms pre-hook cap · 9 MCP tools · <=1.8 KB injected context\n")
+	b.WriteString("\nCockpit : nektar (1 Now · 2 Brain · 3 Rules)  ·  Handoff: nektar handoff --copy  ·  Exit to .md: nektar materialize")
 	return b.String()
+}
+
+func formatAgentPulseSummary(snap Snapshot) string {
+	if len(snap.Agents) == 0 {
+		return strings.Join(snap.ArmedRules, ", ")
+	}
+	now := time.Now()
+	var parts []string
+	for _, a := range snap.Agents {
+		if !a.Docked && !a.RulesArmed {
+			continue
+		}
+		lbl := firstNonEmpty(a.Label, a.ID)
+		switch {
+		case a.LastSeenAt > 0:
+			parts = append(parts, fmt.Sprintf("%s (%s ago)", lbl, formatAgeShort(now.Sub(time.UnixMilli(a.LastSeenAt)))))
+		case a.NeedsRestart():
+			parts = append(parts, lbl+" (restart IDE once)")
+		default:
+			parts = append(parts, lbl)
+		}
+	}
+	if len(parts) == 0 {
+		return strings.Join(snap.ArmedRules, ", ")
+	}
+	return strings.Join(parts, " · ")
 }
 
 func writePulseBrainImpact(b *strings.Builder, snap Snapshot) {
 	st := snap.Impact
-	if st.TotalSessions == 0 {
+	totalNotes := snap.Hygiene.PublicNotes + snap.Hygiene.WorkingMemoryNotes + snap.Hygiene.LockedVaultNotes
+	if st.TotalSessions == 0 && totalNotes == 0 {
 		if snap.BrainEngine.Online {
-			b.WriteString("  Brain    : ready — verified fixes auto-save as your agents work\n")
+			b.WriteString("  Brain     : ready — verified fixes auto-save as your agents work\n")
 		} else {
-			b.WriteString("  Brain    : ready for first task -> try `nektar demo -open`\n")
+			b.WriteString("  Brain     : ready for first task -> try `nektar demo -open`\n")
 		}
 		return
 	}
-	fmt.Fprintf(b, "  Brain    : %d verified fix(es) today · %d dead-end(s) filtered (%d total)\n",
-		st.VerifiedToday, st.DiscardedToday, st.VerifiedTotal)
-	if st.TotalReuses > 0 {
-		fmt.Fprintf(b, "  Reused   : %d× across agents (~%d steps saved)\n", st.TotalReuses, st.EstimatedSavedSteps)
+	driftSuffix := ""
+	if snap.Hygiene.DriftedNotes > 0 {
+		driftSuffix = fmt.Sprintf(" · %d drifted", snap.Hygiene.DriftedNotes)
 	}
+	fmt.Fprintf(b, "  Brain     : %d note(s) across %d Space(s)%s · %d× reused across agents\n",
+		totalNotes, max(snap.Hygiene.SpacesCount, len(snap.Spaces)), driftSuffix, st.TotalReuses)
 	if len(snap.UndoQueue) > 0 {
-		fmt.Fprintf(b, "  Undo     : %d recent save (%s left) -> nektar undo\n",
+		fmt.Fprintf(b, "  Undo      : %d recent save (%s left) -> nektar undo\n",
 			len(snap.UndoQueue), formatCountdown(snap.UndoQueue[0].RemainingSec))
 	}
 	if latest := resolveLatestSummary(snap); latest != "" {
-		fmt.Fprintf(b, "  Latest   : %q -> nektar share -open\n", truncateEllipsis(latest, 56))
-	}
-	if len(snap.SpaceRuleBooks) > 0 {
-		fmt.Fprintf(b, "  Spaces   : %d project rule space(s) active -> nektar --tab rules\n", len(snap.SpaceRuleBooks))
+		fmt.Fprintf(b, "  Latest    : %q -> nektar share -preview\n", truncateEllipsis(latest, 56))
 	}
 }
 
@@ -130,7 +163,7 @@ func RunPrint(ctx context.Context, ds DataSource, opts PrintOptions) error {
 		return opts.VerifyFn(opts.Input, opts.AsJSON)
 	}
 	if note, ok := cutRememberPrefix(opts.Input); ok {
-		msg, err := ds.Remember(ctx, "", note)
+		msg, err := ds.Remember(ctx, opts.Space, note)
 		if err != nil {
 			return err
 		}
@@ -141,7 +174,7 @@ func RunPrint(ctx context.Context, ds DataSource, opts PrintOptions) error {
 		return err
 	}
 
-	notes, err := ds.Recall(ctx, opts.Input, "", opts.Limit)
+	notes, err := ds.Recall(ctx, opts.Input, opts.Space, opts.Limit)
 	if err != nil {
 		return err
 	}
@@ -154,7 +187,11 @@ func RunPrint(ctx context.Context, ds DataSource, opts PrintOptions) error {
 	}
 	for _, n := range notes {
 		zone := AccessZoneName(n.Level, n.Class, n.Public)
-		if _, err := fmt.Fprintf(opts.Out, "[%s] %s#%d: %s\n", zone, SanitizeText(n.Space), n.Seq, SanitizeText(n.Text)); err != nil {
+		driftTag := ""
+		if n.IsDrifted() {
+			driftTag = " [DRIFTED]"
+		}
+		if _, err := fmt.Fprintf(opts.Out, "[%s]%s %s#%d: %s\n", zone, driftTag, SanitizeText(n.Space), n.Seq, SanitizeText(n.Text)); err != nil {
 			return err
 		}
 	}
