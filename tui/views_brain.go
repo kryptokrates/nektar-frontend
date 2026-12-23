@@ -172,12 +172,17 @@ func (m Model) renderBrainSpacesPane(mainW, detailW, maxHeight int) (main, detai
 		if sp.UpdatedAt > 0 {
 			age = formatAgeShort(time.Since(time.Unix(sp.UpdatedAt, 0)))
 		}
+		meta := fmt.Sprintf("%3d notes · %s", sp.FragmentCount, age)
+		if sp.FragmentCount == 0 {
+			if fc := len(m.factsForSpace(sp.Name)); fc > 0 {
+				meta = fmt.Sprintf("%3d facts", fc)
+			}
+		}
 		nameW := max(mainW-22, 12)
-		row := fmt.Sprintf("%-*s %3d notes · %s",
+		row := fmt.Sprintf("%-*s %s",
 			nameW,
 			truncateEllipsis(sp.Name, nameW),
-			sp.FragmentCount,
-			age,
+			meta,
 		)
 		if i == cur && m.paneFocus == focusMain {
 			lines = append(lines, m.styles.rowSelected.Render("▸ "+row))
@@ -189,14 +194,57 @@ func (m Model) renderBrainSpacesPane(mainW, detailW, maxHeight int) (main, detai
 	}
 
 	sp := m.snap.Spaces[cur]
-	detail = strings.Join([]string{
+	detailLines := []string{
 		m.styles.sectionTitle.Render("Space · " + SanitizeText(sp.Name)),
 		m.styles.label.Render("Branch  ") + m.styles.value.Render(firstNonEmpty(SanitizeText(sp.Branch), "main")),
 		m.styles.label.Render("State   ") + m.styles.badgeOK.Render(firstNonEmpty(SanitizeText(sp.State), "active")),
 		m.styles.label.Render("Latest  ") + m.styles.value.Render(truncateEllipsis(firstNonEmpty(sp.LatestMessage, "(no commit message)"), max(detailW-10, 16))),
 		m.styles.label.Render("Counts  ") + m.styles.muted.Render(fmt.Sprintf("%d files · %d notes · %d commits · %d anchored", sp.FileCount, sp.FragmentCount, sp.CommitCount, sp.SettledAnchors)),
-	}, "\n")
-	return strings.Join(lines, "\n"), detail
+	}
+	if rc := m.ruleCountForSpace(sp.Name); rc > 0 {
+		detailLines = append(detailLines, m.styles.label.Render("Rules   ")+m.styles.badgeInfo.Render(fmt.Sprintf("%d business rule(s)", rc))+m.styles.subtle.Render(" (3 → Rules)"))
+	}
+	if facts := m.factsForSpace(sp.Name); len(facts) > 0 {
+		detailLines = append(detailLines, "", m.styles.sectionTitle.Render(fmt.Sprintf("Structured Facts (%d)", len(facts))))
+		limit := min(len(facts), 8)
+		for i := 0; i < limit; i++ {
+			f := facts[i]
+			detailLines = append(detailLines,
+				m.styles.badgeInfo.Render("◆ ")+m.styles.valueStrong.Render(truncateEllipsis(f.PlainText, max(detailW*2, 48))),
+				"  "+m.styles.renderZoneBadge(f.Zone)+m.styles.subtle.Render(" · "+SanitizeText(f.Domain)),
+			)
+		}
+		if len(facts) > limit {
+			detailLines = append(detailLines, m.styles.subtle.Render(fmt.Sprintf("  +%d more facts", len(facts)-limit)))
+		}
+	}
+	return strings.Join(lines, "\n"), strings.Join(detailLines, "\n")
+}
+
+func (m Model) factsForSpace(spaceName string) []FactItem {
+	if len(m.snap.SpaceFacts) == 0 {
+		return nil
+	}
+	if direct, ok := m.snap.SpaceFacts[spaceName]; ok && len(direct) > 0 {
+		return direct
+	}
+	want := normalizeSpaceKey(spaceName)
+	for k, v := range m.snap.SpaceFacts {
+		if normalizeSpaceKey(k) == want && len(v) > 0 {
+			return v
+		}
+	}
+	return nil
+}
+
+func (m Model) ruleCountForSpace(spaceName string) int {
+	want := normalizeSpaceKey(spaceName)
+	for _, b := range m.snap.SpaceRuleBooks {
+		if normalizeSpaceKey(b.Space) == want {
+			return len(b.Rules)
+		}
+	}
+	return 0
 }
 
 func (m Model) renderBrainSearchPane(mainW, detailW, maxHeight int) (main, detail string) {

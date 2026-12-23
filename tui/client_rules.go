@@ -71,7 +71,7 @@ func looksLikeQueryAtom(s string) bool {
 	return true
 }
 
-func (d *HTTPDataSource) fetchSpaceRuleBooks(ctx context.Context, shards []string) []SpaceRuleBook {
+func (d *HTTPDataSource) fetchSpaceRuleBooks(ctx context.Context, shards []string) ([]SpaceRuleBook, map[string][]FactItem) {
 	var targets []string
 	seen := make(map[string]bool)
 	for _, raw := range shards {
@@ -90,13 +90,14 @@ func (d *HTTPDataSource) fetchSpaceRuleBooks(ctx context.Context, shards []strin
 		}
 	}
 	if len(targets) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 6)
 	var books []SpaceRuleBook
+	factsBySpace := make(map[string][]FactItem)
 
 	for _, sp := range targets {
 		wg.Add(1)
@@ -111,27 +112,32 @@ func (d *HTTPDataSource) fetchSpaceRuleBooks(ctx context.Context, shards []strin
 				return
 			}
 			book := d.buildSpaceRuleBook(ctx, spaceName, &contents)
-			if len(book.Rules) == 0 && len(book.Facts) == 0 {
-				return
-			}
 			mu.Lock()
-			books = append(books, book)
+			if len(book.Facts) > 0 {
+				factsBySpace[spaceName] = book.Facts
+			}
+			// Only spaces with actual Business Rules belong under Rules -> PROJECT SPACES.
+			if len(book.Rules) > 0 {
+				books = append(books, book)
+			}
 			mu.Unlock()
 		}(sp)
 	}
 	wg.Wait()
 
 	slices.SortFunc(books, func(a, b SpaceRuleBook) int {
-		na, nb := len(a.Rules)+len(a.Facts), len(b.Rules)+len(b.Facts)
-		if na != nb {
-			if na > nb {
+		if len(a.Rules) != len(b.Rules) {
+			if len(a.Rules) > len(b.Rules) {
 				return -1
 			}
 			return 1
 		}
 		return strings.Compare(a.Space, b.Space)
 	})
-	return books
+	if len(factsBySpace) == 0 {
+		factsBySpace = nil
+	}
+	return books, factsBySpace
 }
 
 func (d *HTTPDataSource) buildSpaceRuleBook(ctx context.Context, spaceName string, contents *wireLawBookContents) SpaceRuleBook {

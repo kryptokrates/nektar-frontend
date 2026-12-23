@@ -593,3 +593,41 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
+
+func normalizeSpaceKey(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	s = strings.ReplaceAll(s, "\\", "-")
+	s = strings.ReplaceAll(s, "/", "-")
+	return s
+}
+
+// mergeFactSpaces ensures spaces that hold structured Law Book facts (and are not internal
+// proof-* snapshots) appear in Brain -> Spaces even when they have no Markdown notes yet.
+func mergeFactSpaces(snap *Snapshot) {
+	if len(snap.SpaceFacts) == 0 {
+		return
+	}
+	existing := make(map[string]bool, len(snap.Spaces))
+	for _, sp := range snap.Spaces {
+		existing[normalizeSpaceKey(sp.Name)] = true
+	}
+	var added []SpaceItem
+	for name, facts := range snap.SpaceFacts {
+		if len(facts) == 0 {
+			continue
+		}
+		low := strings.ToLower(strings.TrimSpace(name))
+		if strings.HasPrefix(low, "proof-") || existing[normalizeSpaceKey(name)] {
+			continue
+		}
+		existing[normalizeSpaceKey(name)] = true
+		added = append(added, SpaceItem{
+			Name:  name,
+			State: "facts",
+		})
+	}
+	slices.SortFunc(added, func(a, b SpaceItem) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	snap.Spaces = append(snap.Spaces, added...)
+}

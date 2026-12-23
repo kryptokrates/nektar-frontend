@@ -58,7 +58,7 @@ func (m Model) renderRulesSidebar(sideW, maxHeight int) string {
 	for _, b := range m.snap.SpaceRuleBooks {
 		entries = append(entries, sidebarEntry{
 			Label: b.Space,
-			Count: fmt.Sprintf("%d", len(b.Rules)+len(b.Facts)),
+			Count: fmt.Sprintf("%d", len(b.Rules)),
 		})
 	}
 	out := m.renderSidebarColumn(sideW, maxHeight, entries, m.rulesSec, m.paneFocus == focusSidebar)
@@ -125,119 +125,54 @@ func (m Model) renderSystemRulesPane(mainW, detailW, maxHeight int) (main, detai
 }
 
 func (m Model) renderProjectSpaceRulesPane(book SpaceRuleBook, mainW, detailW, maxHeight int) (main, detail string) {
-	total := len(book.Rules) + len(book.Facts)
 	header := m.styles.sectionTitle.Render("Space · "+SanitizeText(book.Space)) +
 		"  " + m.styles.badgeInfo.Render("PROJECT")
 
-	if total == 0 {
+	if len(book.Rules) == 0 {
 		lines := []string{
 			header,
 			"",
-			m.styles.muted.Render("  No project-specific rules or facts in this Space yet."),
+			m.styles.muted.Render("  No project-specific rules in this Space yet."),
 		}
 		return strings.Join(lines, "\n"), m.styles.muted.Render("Add business rules with `nektar rules add --space " + SanitizeText(book.Space) + "` or via MCP.")
 	}
 
-	cur := clampInt(m.cursors[TabRules], 0, total-1)
-	budget := max(maxHeight-2, 4)
-
-	type visualRow struct {
-		text      string
-		itemIndex int
-	}
-	var rows []visualRow
-	selectedVisualIdx := 0
+	cur := clampInt(m.cursors[TabRules], 0, len(book.Rules)-1)
+	budget := max(maxHeight-3, 4)
 	titleW := max(mainW-11, 16)
 
-	if len(book.Rules) > 0 {
-		rows = append(rows, visualRow{
-			text:      "  " + m.styles.subtle.Render(fmt.Sprintf("BUSINESS RULES (%d)", len(book.Rules))),
-			itemIndex: -1,
-		})
-		for i, r := range book.Rules {
-			label := firstNonEmpty(r.Title, r.PlainSentence)
-			if m.showRawMangle && r.RawClause != "" {
-				label = r.RawClause
-			}
-			rowText := fmt.Sprintf("%s  %s", m.renderRuleBadge(r.Badge), truncateEllipsis(label, titleW))
-			if i == cur {
-				selectedVisualIdx = len(rows)
-				if m.paneFocus == focusMain {
-					rows = append(rows, visualRow{text: m.styles.rowSelected.Render("▸ " + rowText), itemIndex: i})
-				} else {
-					rows = append(rows, visualRow{text: m.styles.valueStrong.Render("● " + rowText), itemIndex: i})
-				}
-			} else {
-				rows = append(rows, visualRow{text: m.styles.rowNormal.Render("  " + rowText), itemIndex: i})
-			}
-		}
-	}
-
-	if len(book.Facts) > 0 {
-		if len(rows) > 0 {
-			rows = append(rows, visualRow{text: "", itemIndex: -1})
-		}
-		rows = append(rows, visualRow{
-			text:      "  " + m.styles.subtle.Render(fmt.Sprintf("STORED FACTS (%d)", len(book.Facts))),
-			itemIndex: -1,
-		})
-		for i, f := range book.Facts {
-			idx := len(book.Rules) + i
-			label := f.PlainText
-			if m.showRawMangle && f.Atom != "" {
-				label = f.Atom
-			}
-			rowText := fmt.Sprintf("%s  %s", m.styles.badgeInfo.Render("◆ FACT "), truncateEllipsis(label, titleW))
-			if idx == cur {
-				selectedVisualIdx = len(rows)
-				if m.paneFocus == focusMain {
-					rows = append(rows, visualRow{text: m.styles.rowSelected.Render("▸ " + rowText), itemIndex: idx})
-				} else {
-					rows = append(rows, visualRow{text: m.styles.valueStrong.Render("● " + rowText), itemIndex: idx})
-				}
-			} else {
-				rows = append(rows, visualRow{text: m.styles.rowNormal.Render("  " + rowText), itemIndex: idx})
-			}
-		}
-	}
-
-	start := max(selectedVisualIdx-budget+2, 0)
-	if start > 0 && rows[start-1].itemIndex == -1 && rows[start-1].text != "" {
-		start--
-	}
-	end := min(start+budget, len(rows))
-	lines := []string{header, m.styles.subtle.Render("  Adds to System rules · isolated to " + SanitizeText(book.Space))}
-	for i := start; i < end; i++ {
-		lines = append(lines, rows[i].text)
-	}
-
-	if cur < len(book.Rules) {
-		r := book.Rules[cur]
-		detail = strings.Join(m.renderRuleDetailCard(r, "Project · "+SanitizeText(book.Space)+" (adds to System rules)", detailW), "\n")
-	} else {
-		f := book.Facts[cur-len(book.Rules)]
-		detail = m.renderFactDetailCard(book.Space, f, detailW)
-	}
-	return strings.Join(lines, "\n"), detail
-}
-
-func (m Model) renderFactDetailCard(space string, f FactItem, width int) string {
 	lines := []string{
-		m.styles.badgeInfo.Render("◆ FACT") + "  " + m.styles.sectionTitle.Render("Project · "+SanitizeText(space)),
-		"",
-		m.styles.label.Render("Value   ") + m.styles.valueStrong.Render(truncateEllipsis(f.PlainText, max(width-10, 18))),
-		m.styles.label.Render("Zone    ") + m.styles.renderZoneBadge(f.Zone),
-		m.styles.label.Render("Domain  ") + m.styles.value.Render(SanitizeText(f.Domain)),
+		header,
+		m.styles.subtle.Render("  Adds to System rules · isolated to " + SanitizeText(book.Space)),
+		"  " + m.styles.subtle.Render(fmt.Sprintf("BUSINESS RULES (%d)", len(book.Rules))),
 	}
-	if f.Annotation != "" {
-		lines = append(lines, m.styles.label.Render("Note    ")+m.styles.muted.Render(truncateEllipsis(f.Annotation, max(width-10, 18))))
+
+	start := max(cur-budget+1, 0)
+	end := min(start+budget, len(book.Rules))
+	for i := start; i < end; i++ {
+		r := book.Rules[i]
+		label := firstNonEmpty(r.Title, r.PlainSentence)
+		if m.showRawMangle && r.RawClause != "" {
+			label = r.RawClause
+		}
+		rowText := fmt.Sprintf("%s  %s", m.renderRuleBadge(r.Badge), truncateEllipsis(label, titleW))
+		if i == cur {
+			if m.paneFocus == focusMain {
+				lines = append(lines, m.styles.rowSelected.Render("▸ "+rowText))
+			} else {
+				lines = append(lines, m.styles.valueStrong.Render("● "+rowText))
+			}
+		} else {
+			lines = append(lines, m.styles.rowNormal.Render("  "+rowText))
+		}
 	}
-	lines = append(lines,
-		m.styles.label.Render("Atom    ")+m.styles.subtle.Render(truncateEllipsis(f.Atom, max(width-10, 18))),
-		"",
-		m.styles.subtle.Render("Press t to test a query against "+SanitizeText(space)+" · y to copy"),
-	)
-	return strings.Join(lines, "\n")
+
+	r := book.Rules[cur]
+	detailLines := m.renderRuleDetailCard(r, "Project · "+SanitizeText(book.Space)+" (adds to System rules)", detailW)
+	if len(book.Facts) > 0 {
+		detailLines = append(detailLines, "", m.styles.subtle.Render(fmt.Sprintf("%d space fact(s) → inspect in 2 Brain → Spaces", len(book.Facts))))
+	}
+	return strings.Join(lines, "\n"), strings.Join(detailLines, "\n")
 }
 
 func (m Model) renderCategorizedRulesList(header string, rules []RuleItem, cur, mainW, maxHeight int) string {

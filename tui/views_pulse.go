@@ -278,8 +278,7 @@ func (m Model) renderHomeRightColumn(width int) string {
 		lines = append(lines, "", m.styles.sectionTitle.Render(fmt.Sprintf("Project Rule Spaces (%d)", len(m.snap.SpaceRuleBooks)))+m.styles.subtle.Render("  (3 → Rules)"))
 		for i := 0; i < min(len(m.snap.SpaceRuleBooks), 4); i++ {
 			b := m.snap.SpaceRuleBooks[i]
-			counts := formatSpaceRuleCounts(len(b.Rules), len(b.Facts))
-			lines = append(lines, "  "+m.styles.value.Render(truncateEllipsis(b.Space, 20))+m.styles.subtle.Render("  "+counts))
+			lines = append(lines, "  "+m.styles.value.Render(truncateEllipsis(b.Space, 20))+m.styles.subtle.Render("  "+formatSpaceRuleCounts(len(b.Rules))))
 		}
 	}
 
@@ -345,20 +344,12 @@ func resolveLatestSummary(snap Snapshot) string {
 	return ""
 }
 
-func formatSpaceRuleCounts(rules, facts int) string {
-	var parts []string
+func formatSpaceRuleCounts(rules int) string {
 	if rules == 1 {
-		parts = append(parts, "1 rule")
-	} else if rules > 1 {
-		parts = append(parts, fmt.Sprintf("%d rules", rules))
+		return "1 business rule"
 	}
-	if facts == 1 {
-		parts = append(parts, "1 fact")
-	} else if facts > 1 {
-		parts = append(parts, fmt.Sprintf("%d facts", facts))
+	if rules > 1 {
+		return fmt.Sprintf("%d business rules", rules)
 	}
-	if len(parts) == 0 {
-		return "empty"
-	}
-	return strings.Join(parts, " · ")
+	return "no rules"
 }

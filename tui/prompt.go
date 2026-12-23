@@ -294,18 +294,9 @@ func (m Model) selectedRulesCopy() (string, string) {
 			return "escalation", firstNonEmpty(e.Summary, e.Action, e.ID)
 		}
 	default:
-		if book, ok := m.selectedSpaceRuleBook(); ok {
-			total := len(book.Rules) + len(book.Facts)
-			if total == 0 {
-				return "", ""
-			}
-			idx := clampInt(m.cursors[TabRules], 0, total-1)
-			if idx < len(book.Rules) {
-				r := book.Rules[idx]
-				return "space rule", firstNonEmpty(r.RawClause, r.PlainSentence)
-			}
-			f := book.Facts[idx-len(book.Rules)]
-			return "fact", firstNonEmpty(f.Atom, f.PlainText)
+		if book, ok := m.selectedSpaceRuleBook(); ok && len(book.Rules) > 0 {
+			r := book.Rules[clampInt(m.cursors[TabRules], 0, len(book.Rules)-1)]
+			return "space rule", firstNonEmpty(r.RawClause, r.PlainSentence)
 		}
 	}
 	return "", ""

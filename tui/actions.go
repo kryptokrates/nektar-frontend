@@ -337,7 +337,7 @@ func (m Model) activeListLen() int {
 			return len(m.snap.Escalations)
 		default:
 			if book, ok := m.selectedSpaceRuleBook(); ok {
-				return len(book.Rules) + len(book.Facts)
+				return len(book.Rules)
 			}
 			return 0
 		}

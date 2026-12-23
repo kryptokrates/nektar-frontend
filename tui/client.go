@@ -244,6 +244,7 @@ func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	wg.Wait()
 	mergeAccessReceipts(&snap)
 	mergeArmedBadges(&snap)
+	mergeFactSpaces(&snap)
 	return snap, nil
 }
 
@@ -290,6 +291,7 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	var subWG sync.WaitGroup
 	var receipts []ReceiptItem
 	var spaceBooks []SpaceRuleBook
+	var spaceFacts map[string][]FactItem
 
 	subWG.Add(3)
 	go func() {
@@ -302,7 +304,7 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	}()
 	go func() {
 		defer subWG.Done()
-		spaceBooks = d.fetchSpaceRuleBooks(ctx, st.Shards)
+		spaceBooks, spaceFacts = d.fetchSpaceRuleBooks(ctx, st.Shards)
 	}()
 	subWG.Wait()
 
@@ -324,6 +326,7 @@ func (d *HTTPDataSource) fetchRulesSubsystem(ctx context.Context, mu *sync.Mutex
 	snap.RulesEngine.LawBooks = st.Shards
 	snap.Receipts = append(snap.Receipts, receipts...)
 	snap.SpaceRuleBooks = spaceBooks
+	snap.SpaceFacts = spaceFacts
 }
 
 func (d *HTTPDataSource) fetchVerdictTransitions(ctx context.Context, spaces []string) []ReceiptItem {

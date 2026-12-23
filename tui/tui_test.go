@@ -1023,11 +1023,23 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		case "/v1/health":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": 7, "version": "1.3.0", "network": "main"})
 		case "/v1/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"network": "main", "shards": []string{"safety", "governance", "finance", "empty-shard"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"network": "main", "shards": []string{"safety", "governance", "finance", "proof-1864307ed1", "default", "empty-shard"}})
 		case "/v1/lawbook/safety/contents":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"explainedPolicyRules": []map[string]any{
 					{"kind": "prohibition", "rawClause": `forbid(P, A, R) :- context_attr("gate_target", T), :string:contains(T, "rm -rf").`, "plainSentence": `Blocks rm -rf`},
+				},
+			})
+		case "/v1/lawbook/proof-1864307ed1/contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"facts": []map[string]any{
+					{"seq": 1, "tier": 0, "domain": "general", "atoms": []string{`brain_note("proof-card.md","abc123",1)`, `brain_note_summary("proof-card.md","summary")`}},
+				},
+			})
+		case "/v1/lawbook/default/contents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"facts": []map[string]any{
+					{"seq": 1, "tier": 25, "domain": "general", "atoms": []string{`max_budget("travel", 200)`}},
 				},
 			})
 		case "/v1/lawbook/finance/contents":
@@ -1074,14 +1086,16 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		t.Fatalf("expected 1 global system rule, got %d", len(snap.Rules))
 	}
 	if len(snap.SpaceRuleBooks) != 1 || snap.SpaceRuleBooks[0].Space != "finance" {
-		t.Fatalf("expected 1 non-empty Project Space (finance), got %+v", snap.SpaceRuleBooks)
+		t.Fatalf("expected ONLY rule-bearing Project Space (finance) under Rules — never fact-only or proof-* shards, got %+v", snap.SpaceRuleBooks)
 	}
-	fin := snap.SpaceRuleBooks[0]
-	if len(fin.Rules) != 1 || len(fin.Facts) != 2 {
-		t.Fatalf("expected 1 space rule & 2 facts in finance (without duplicated global policy), got rules=%d facts=%d", len(fin.Rules), len(fin.Facts))
+	if _, leakedProof := snap.SpaceFacts["proof-1864307ed1"]; leakedProof {
+		t.Fatalf("internal brain_note* mirror atoms must not populate SpaceFacts: %+v", snap.SpaceFacts)
 	}
-	if fin.Facts[0].PlainText != "Spending limit: 5000 EUR" {
-		t.Fatalf("unexpected humanized fact: %+v", fin.Facts[0])
+	if len(snap.SpaceFacts["finance"]) != 2 || snap.SpaceFacts["finance"][0].PlainText != "Spending limit: 5000 EUR" {
+		t.Fatalf("expected structured facts for finance in SpaceFacts, got %+v", snap.SpaceFacts["finance"])
+	}
+	if len(snap.SpaceFacts["default"]) != 1 || snap.SpaceFacts["default"][0].PlainText != "Max budget for travel: 200" {
+		t.Fatalf("expected humanized max_budget fact for default in SpaceFacts, got %+v", snap.SpaceFacts["default"])
 	}
 
 	// Test direct Mangle query via HTTPDataSource.TestRule against /v1/tools/adjudicate.
@@ -1090,8 +1104,11 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		t.Fatalf("expected live PROVEN adjudication on finance, got res=%+v err=%v", res, err)
 	}
 
-	// Verify 3-column Rules Finder UI shows SYSTEM vs PROJECT SPACES and switches to finance via ← + ↓×3.
+	// Verify 3-column Rules Finder UI shows SYSTEM vs PROJECT SPACES (rules only — facts belong in Brain -> Spaces).
 	mock := &mockDataSource{snap: sampleSnapshot()}
+	mock.snap.SpaceFacts = map[string][]FactItem{
+		"dev": {{Atom: `tx_limit("eur", 5000)`, PlainText: "Spending limit: 5000 EUR", Domain: "treasury", Zone: "Working Memory"}},
+	}
 	mock.snap.Impact.LatestTitle = "adff7ae7-1c6d-4d0f-a68a-6ed431a59e2e"
 	mock.snap.Doctor = DoctorSnapshot{
 		Available: true,
@@ -1126,11 +1143,30 @@ func TestSystemVsProjectSpaceRulesLiveTesterAndHomeCleanliness(t *testing.T) {
 		m = next.(Model)
 	}
 	rulesFinView := SanitizeText(m.View().Content)
-	for _, want := range []string{"SYSTEM · ALL AGENTS", "PROJECT SPACES", "BUSINESS RULES", "STORED FACTS", "Spending limit: 5000 EUR"} {
+	for _, want := range []string{"SYSTEM · ALL AGENTS", "PROJECT SPACES", "BUSINESS RULES"} {
 		if !strings.Contains(rulesFinView, want) {
 			t.Errorf("Project Space Rules view missing %q:\n%s", want, rulesFinView)
 		}
 	}
+	if strings.Contains(rulesFinView, "STORED FACTS") {
+		t.Fatalf("Rules tab must not list STORED FACTS under Rules (they belong in Brain -> Spaces):\n%s", rulesFinView)
+	}
+
+	// Verify 2 Brain -> Spaces displays Structured Facts in the right-hand detailed view.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(Model)
+	brainSpaceView := SanitizeText(m.View().Content)
+	if !strings.Contains(brainSpaceView, "Structured Facts (1)") || !strings.Contains(brainSpaceView, "Spending limit: 5000 EUR") {
+		t.Fatalf("Brain -> Spaces detail view missing Structured Facts:\n%s", brainSpaceView)
+	}
+
+	// Switch back to Rules -> finance for Live Rule Tester check.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	m = next.(Model)
 
 	// Press `t` to open Live Rule Tester, run command, verify verdict renders in Inspector, Esc dismisses.
 	next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})

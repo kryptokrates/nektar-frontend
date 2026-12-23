@@ -116,8 +116,9 @@ type Snapshot struct {
 	Spaces         []SpaceItem
 	Sessions       []SessionItem
 	RulesSpace     string
-	Rules          []RuleItem      // System-wide rules applying to all AI agents (kept as Rules for compat)
-	SpaceRuleBooks []SpaceRuleBook // Project/business Law Books with per-space rules & ground facts
+	Rules          []RuleItem            // System-wide rules applying to all AI agents (kept as Rules for compat)
+	SpaceRuleBooks []SpaceRuleBook       // Project/business Law Books that define at least 1 Space rule
+	SpaceFacts     map[string][]FactItem // Structured ground facts per Space (shown in Brain -> Spaces detail view)
 	PolicyRoot     string
 	RulesRoot      string
 	Triggers    []TriggerStat

@@ -576,7 +576,10 @@ func humanizeFactAtom(atom, annotation, domain, zone string) (FactItem, bool) {
 		return FactItem{}, false
 	}
 	low := strings.ToLower(clean)
-	for _, hidden := range []string{"ilang_meta(", "key_epoch(", "keyring_epoch(", "predicate_schema("} {
+	for _, hidden := range []string{
+		"ilang_meta(", "key_epoch(", "keyring_epoch(", "predicate_schema(",
+		"brain_note(", "brain_note_summary(",
+	} {
 		if strings.HasPrefix(low, hidden) {
 			return FactItem{}, false
 		}
@@ -627,6 +630,8 @@ func formatHumanFact(pred string, args []string, fallback string) string {
 	switch {
 	case (low == "tx_limit" || low == "spend_limit") && len(args) >= 2:
 		return fmt.Sprintf("Spending limit: %s %s", args[1], strings.ToUpper(args[0]))
+	case low == "max_budget" && len(args) >= 2:
+		return fmt.Sprintf("Max budget for %s: %s", args[0], args[1])
 	case low == "agent_role" && len(args) >= 2:
 		return fmt.Sprintf("%s has role %q", args[0], args[1])
 	case (low == "spend_request" || low == "request_spend") && len(args) >= 3:
