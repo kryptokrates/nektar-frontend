@@ -162,6 +162,7 @@ func (m Model) brainRows() []treeRow {
 					tr.Drifted = meta.IsDrifted()
 					tr.Unverified = meta.IsUnverified()
 					tr.DriftNote = meta.DriftReason()
+					tr.NoteText = meta.Text
 				}
 				rows = append(rows, tr)
 			}
@@ -189,6 +190,9 @@ func (m Model) brainRows() []treeRow {
 			NoteText:   n.Text,
 			File:       SpaceFile{Path: n.Path, Level: n.Level, UpdatedAt: n.UpdatedAt},
 		})
+	}
+	if m.brainRuledOutOnly {
+		return filterRuledOutRows(rows)
 	}
 	return rows
 }
@@ -551,6 +555,14 @@ func (m Model) handleBrainKey(keyStr string) (tea.Model, tea.Cmd, bool) {
 			return m, m.recallCmd(m.searchQuery, scope), true
 		}
 		return m, nil, false
+	case "r":
+		if m.searchActive() || m.brainHistory {
+			return m, nil, false
+		}
+		m.brainRuledOutOnly = !m.brainRuledOutOnly
+		m.treeCursor, m.readerScroll = 0, 0
+		m.sealVault()
+		return m, nil, true
 	case "h":
 		if m.searchActive() {
 			return m, nil, true

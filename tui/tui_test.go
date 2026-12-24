@@ -987,3 +987,45 @@ func TestQuietSSEFragmentCommittedAndNoThisRepoForHomeDir(t *testing.T) {
 		t.Fatalf("expected non-git dir %q not to be labeled '(this repo)'", homeDir)
 	}
 }
+
+func TestBrainRuledOutFilterShowsOutAndReCheckBadges(t *testing.T) {
+	ds := &mockDataSource{
+		snap: Snapshot{
+			BrainEngine: BrainEngineInfo{Online: true},
+			Spaces:      []SpaceItem{{Name: "nektar"}},
+		},
+		spaceNotes: map[string][]RecallNote{
+			"nektar": {
+				{Seq: 91, Space: "nektar", Path: "notes/redis.md", Level: 25, Class: "ruled_out", Text: "::EXCLUDE{redis-cache|candidates:Redis;SQLite|out:Redis(broke billing)|left:SQLite|by:owner_confirmed|conf:confirmed}", Freshness: "drifted"},
+				{Seq: 92, Space: "nektar", Path: "notes/normal.md", Level: 25, Text: "normal working note"},
+			},
+		},
+		spaceTrees: map[string]SpaceTree{
+			"nektar": {
+				Space: "nektar",
+				Files: []SpaceFile{{Path: "notes/redis.md", Level: 25}, {Path: "notes/normal.md", Level: 25}},
+			},
+		},
+	}
+	m := NewModel(context.Background(), Config{Version: "1.3.0", CWD: `C:\work\nektar`, SkipIntro: true}, ds)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = next.(Model)
+	next, _ = m.Update(snapshotMsg{snap: ds.snap})
+	m = next.(Model)
+	m, _ = sendKey(m, "2")
+	next, _ = m.Update(spaceNotesMsg{space: "nektar", notes: ds.spaceNotes["nektar"]})
+	m = next.(Model)
+	next, _ = m.Update(spaceTreeMsg{space: "nektar", tree: ds.spaceTrees["nektar"]})
+	m = next.(Model)
+
+	m, _ = sendKey(m, "r")
+	out := stripTestANSI(m.View().Content)
+	for _, want := range []string{"[RULED OUT]", "redis.md", "[OUT]", "[RE-CHECK]"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected Ruled Out view to contain %q, got:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "normal.md") {
+		t.Fatalf("expected non-excluded note hidden when 'r' filter is active, got:\n%s", out)
+	}
+}

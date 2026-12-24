@@ -133,8 +133,9 @@ type Model struct {
 	cursors       map[TabID]int
 
 	// 2 Brain: Space notes/files + full scrollable Markdown reader + inline history.
-	brainHistory     bool
-	historyPath      string
+	brainHistory      bool
+	brainRuledOutOnly bool
+	historyPath       string
 	historyPathIsDir bool
 	treeCursor       int
 	historyCursor    int

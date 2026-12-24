@@ -54,7 +54,10 @@ func (m Model) renderBrainTopBar(width int) string {
 		left += m.styles.muted.Render(fmt.Sprintf("  ·  %d spaces", len(m.snap.Spaces)))
 	}
 
-	right := m.styles.subtle.Render("S switch space · h file history · n note · Backspace forget")
+	right := m.styles.subtle.Render("S switch · r ruled out · h history · n note · Backspace forget")
+	if m.brainRuledOutOnly {
+		left += "  " + m.styles.badgeWarn.Render("[RULED OUT]")
+	}
 	if m.brainHistory {
 		right = m.styles.subtle.Render("f file/all · h files · J/K scroll diff · Esc back")
 	}
@@ -73,6 +76,23 @@ func (m Model) renderListWindow(rows []string, cur, maxRows int) []string {
 			out = append(out, m.styles.rowSelected.Render("▸ "+rows[i]))
 		} else {
 			out = append(out, m.styles.rowNormal.Render("  "+rows[i]))
+		}
+	}
+	return out
+}
+
+func isRuledOutRow(r treeRow) bool {
+	if r.IsDir || r.IsDoors || r.IsFacts {
+		return false
+	}
+	return strings.Contains(r.NoteText, "::EXCLUDE{")
+}
+
+func filterRuledOutRows(rows []treeRow) []treeRow {
+	var out []treeRow
+	for _, r := range rows {
+		if isRuledOutRow(r) {
+			out = append(out, r)
 		}
 	}
 	return out
@@ -111,6 +131,9 @@ func (m Model) renderFilesColumns(mainW, detailW, maxHeight int) (main, detail s
 	case !loaded && len(rows) == 0:
 		lines = append(lines, "", m.styles.subtle.Render("  Loading Space…"))
 		return strings.Join(lines, "\n"), ""
+	case len(rows) == 0 && m.brainRuledOutOnly:
+		lines = append(lines, "", m.styles.muted.Render("  No Ruled Out cards in "+SanitizeText(space)+" — press r to show all."))
+		return strings.Join(lines, "\n"), ""
 	case len(rows) == 0:
 		lines = append(lines, "", m.styles.muted.Render("  Empty Space — press n to save your first note into "+SanitizeText(space)+"."))
 		return strings.Join(lines, "\n"), ""
@@ -148,7 +171,12 @@ func (m Model) treeRowLabel(r treeRow, width int) string {
 			name += " (sealed)"
 		}
 		badge := ""
-		if r.Drifted {
+		if isRuledOutRow(r) {
+			badge = " " + m.styles.badgeBad.Render("[OUT]")
+			if r.Drifted {
+				badge += " " + m.styles.badgeWarn.Render("[RE-CHECK]")
+			}
+		} else if r.Drifted {
 			badge = " " + m.styles.badgeWarn.Render("[DRIFTED]")
 		} else if r.Unverified {
 			badge = " " + m.styles.subtle.Render("[unverified]")
