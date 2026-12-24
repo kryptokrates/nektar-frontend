@@ -31,14 +31,8 @@ func computeDiffFileStats(diffText string) diffFileStats {
 }
 
 func visibleDiffEntries(entries []SpaceDiffEntry) []SpaceDiffEntry {
-	var out []SpaceDiffEntry
-	for _, e := range entries {
-		if strings.Contains(e.Path, "#") {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
+	// Keep fragment-addressed (`path#seq`) diffs visible rather than hiding fragment history.
+	return entries
 }
 
 func shortCommitSHA(e SpaceEdit) string {

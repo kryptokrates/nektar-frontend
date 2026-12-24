@@ -100,7 +100,21 @@ func (b *bridgeServer) handleHostGlassWallStatus(w http.ResponseWriter, r *http.
 	var learned any = []any{}
 	corrupt := false
 	var loadErr error
-	if b.cfg.GlassWall != nil && b.cfg.GlassWall.Status != nil {
+	var cfgResp struct {
+		OK      bool             `json:"ok"`
+		Agents  []map[string]any `json:"agents"`
+		Learned any              `json:"learned"`
+	}
+	_, cfgErr := b.judgeJSON(r.Context(), http.MethodGet, "/v1/glass-wall/config?space="+url.QueryEscape(space), nil, &cfgResp)
+	if cfgErr == nil && cfgResp.OK {
+		if cfgResp.Agents != nil {
+			rows = cfgResp.Agents
+		}
+		if cfgResp.Learned != nil {
+			learned = cfgResp.Learned
+		}
+		loadErr = nil
+	} else if b.cfg.GlassWall != nil && b.cfg.GlassWall.Status != nil {
 		var l any
 		var rRows []map[string]any
 		rRows, l, corrupt, loadErr = b.cfg.GlassWall.Status(space)
@@ -150,12 +164,14 @@ func (b *bridgeServer) handleHostGlassWallMode(w http.ResponseWriter, r *http.Re
 		writeBridgeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	norm, err := b.cfg.GlassWall.SetMode(req.Agent, req.Space, req.Mode)
-	if err != nil {
-		writeBridgeErr(w, http.StatusBadRequest, err)
+	var out map[string]any
+	if code, err := b.judgeJSON(r.Context(), http.MethodPost, "/v1/glass-wall/config", map[string]any{
+		"action": "mode", "agent": req.Agent, "space": req.Space, "mode": req.Mode,
+	}, &out); err != nil {
+		writeBridgeErr(w, code, err)
 		return
 	}
-	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": norm, "mode": req.Mode})
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": out["agent"], "mode": req.Mode})
 }
 
 func (b *bridgeServer) handleHostGlassWallLearn(w http.ResponseWriter, r *http.Request) {
@@ -175,12 +191,14 @@ func (b *bridgeServer) handleHostGlassWallLearn(w http.ResponseWriter, r *http.R
 		writeBridgeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	norm, err := b.cfg.GlassWall.SetLearn(req.Agent, req.Enabled)
-	if err != nil {
-		writeBridgeErr(w, http.StatusBadRequest, err)
+	var out map[string]any
+	if code, err := b.judgeJSON(r.Context(), http.MethodPost, "/v1/glass-wall/config", map[string]any{
+		"action": "learn", "agent": req.Agent, "enabled": req.Enabled,
+	}, &out); err != nil {
+		writeBridgeErr(w, code, err)
 		return
 	}
-	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": norm, "enabled": req.Enabled})
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": out["agent"], "enabled": req.Enabled})
 }
 
 func (b *bridgeServer) handleHostGlassWallAllow(w http.ResponseWriter, r *http.Request) {
@@ -271,11 +289,11 @@ func (b *bridgeServer) handleHostGlassWallSuggestApply(w http.ResponseWriter, r 
 		}
 		applied = append(applied, p.Prefix)
 	}
-	if b.cfg.GlassWall != nil && b.cfg.GlassWall.ApplySuggested != nil {
-		if err := b.cfg.GlassWall.ApplySuggested(req.Agent, req.Space, applied); err != nil {
-			writeBridgeErr(w, http.StatusBadRequest, err)
-			return
-		}
+	if code, err := b.judgeJSON(r.Context(), http.MethodPost, "/v1/glass-wall/config", map[string]any{
+		"action": "suggest_apply", "agent": req.Agent, "space": req.Space, "appliedPrefixes": applied,
+	}, nil); err != nil {
+		writeBridgeErr(w, code, err)
+		return
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": len(applied), "mode": "strict"})
 }

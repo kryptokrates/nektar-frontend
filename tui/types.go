@@ -260,6 +260,7 @@ type SessionItem struct {
 type RecallNote struct {
 	Space     string `json:"shard"`
 	Seq       int64  `json:"seq"`
+	HDP       string `json:"hdp,omitempty"`
 	Path      string `json:"path"`
 	Text      string `json:"text"`
 	Level     int    `json:"level"`

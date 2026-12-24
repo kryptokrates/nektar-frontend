@@ -108,7 +108,7 @@ func (m Model) brainRows() []treeRow {
 	noteByPath := make(map[string]RecallNote, len(notes))
 	var orphanNotes []RecallNote
 	for _, n := range notes {
-		bp := strings.Trim(baseNotePath(strings.TrimSpace(n.Path)), "/")
+		bp := strings.Trim(strings.TrimSpace(n.Path), "/")
 		if bp == "" {
 			orphanNotes = append(orphanNotes, n)
 			continue
@@ -121,53 +121,21 @@ func (m Model) brainRows() []treeRow {
 	tree, ok := m.spaceTrees[space]
 	seenPaths := make(map[string]bool)
 	if ok && len(tree.Files) > 0 {
-		root := &dirNode{dirs: map[string]*dirNode{}}
-		for _, f := range tree.Files {
+		files := append([]SpaceFile(nil), tree.Files...)
+		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+		for _, f := range files {
 			cleanPath := strings.Trim(f.Path, "/")
 			seenPaths[cleanPath] = true
-			parts := strings.Split(cleanPath, "/")
-			cur := root
-			for i := 0; i < len(parts)-1; i++ {
-				next, exists := cur.dirs[parts[i]]
-				if !exists {
-					next = &dirNode{name: parts[i], path: strings.Join(parts[:i+1], "/"), dirs: map[string]*dirNode{}}
-					cur.dirs[parts[i]] = next
-				}
-				cur = next
+			tr := treeRow{Name: shortFileName(f.Path), Path: f.Path, File: f}
+			if meta, hasMeta := noteByPath[cleanPath]; hasMeta {
+				tr.NoteSeq = meta.Seq
+				tr.Drifted = meta.IsDrifted()
+				tr.Unverified = meta.IsUnverified()
+				tr.DriftNote = meta.DriftReason()
+				tr.NoteText = meta.Text
 			}
-			cur.files = append(cur.files, f)
+			rows = append(rows, tr)
 		}
-		total := len(tree.Files)
-		var walk func(n *dirNode, depth int)
-		walk = func(n *dirNode, depth int) {
-			names := make([]string, 0, len(n.dirs))
-			for k := range n.dirs {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			for _, k := range names {
-				d := n.dirs[k]
-				open := m.dirIsOpen(space, d.path, total)
-				rows = append(rows, treeRow{Depth: depth, Name: d.name, Path: d.path, IsDir: true, Open: open, Count: countDirFiles(d)})
-				if open {
-					walk(d, depth+1)
-				}
-			}
-			sort.Slice(n.files, func(i, j int) bool { return n.files[i].Path < n.files[j].Path })
-			for _, f := range n.files {
-				cleanPath := strings.Trim(f.Path, "/")
-				tr := treeRow{Depth: depth, Name: shortFileName(f.Path), Path: f.Path, File: f}
-				if meta, hasMeta := noteByPath[cleanPath]; hasMeta {
-					tr.NoteSeq = meta.Seq
-					tr.Drifted = meta.IsDrifted()
-					tr.Unverified = meta.IsUnverified()
-					tr.DriftNote = meta.DriftReason()
-					tr.NoteText = meta.Text
-				}
-				rows = append(rows, tr)
-			}
-		}
-		walk(root, 0)
 	}
 
 	// Include any pathless or unmaterialized notes (e.g. quick `n` notes) so nothing hides.
@@ -178,10 +146,10 @@ func (m Model) brainRows() []treeRow {
 	}
 	sort.Slice(orphanNotes, func(i, j int) bool { return orphanNotes[i].Seq > orphanNotes[j].Seq })
 	for _, n := range orphanNotes {
-		lbl := firstNonEmpty(shortFileName(baseNotePath(n.Path)), fmt.Sprintf("note #%d", n.Seq))
+		lbl := firstNonEmpty(shortFileName(n.Path), fmt.Sprintf("fragment #%d", n.Seq))
 		rows = append(rows, treeRow{
 			Name:       lbl,
-			Path:       firstNonEmpty(baseNotePath(n.Path), fmt.Sprintf("note-%d.md", n.Seq)),
+			Path:       firstNonEmpty(n.Path, fmt.Sprintf("%s#%d", space, n.Seq)),
 			IsNoteOnly: true,
 			NoteSeq:    n.Seq,
 			Drifted:    n.IsDrifted(),
@@ -270,7 +238,7 @@ func (m Model) selectedForgettableNote() (forgetTarget, bool) {
 			return forgetTarget{
 				Space: sp,
 				Seq:   hit.Seq,
-				Label: fmt.Sprintf("%s #%d (%s)", sp, hit.Seq, firstNonEmpty(shortFileName(baseNotePath(hit.Path)), "note")),
+				Label: fmt.Sprintf("%s #%d (%s)", sp, hit.Seq, firstNonEmpty(shortFileName(hit.Path), "fragment")),
 			}, true
 		}
 	}
@@ -344,7 +312,7 @@ func (m Model) fetchSpaceNotesCmd(space string) tea.Cmd {
 	return func() tea.Msg {
 		nCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		notes, err := ds.ListSpaceNotes(nCtx, space, 60)
+		notes, err := ds.ListSpaceNotes(nCtx, space, 500)
 		return spaceNotesMsg{space: space, notes: notes, err: err}
 	}
 }
@@ -493,9 +461,6 @@ func (m *Model) invalidateStaleSpaceTree() {
 func formatEditDiff(entries []SpaceDiffEntry) string {
 	var b strings.Builder
 	for _, e := range entries {
-		if strings.Contains(e.Path, "#") {
-			continue
-		}
 		fmt.Fprintf(&b, "%s %s\n", diffStatusGlyph(e.Status), e.Path)
 		for _, ln := range strings.Split(strings.TrimRight(e.DiffText, "\n"), "\n") {
 			switch {

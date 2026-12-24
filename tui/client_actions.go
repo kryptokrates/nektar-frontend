@@ -201,7 +201,7 @@ func (d *HTTPDataSource) ExportMarkdown(ctx context.Context, space, outDir strin
 	if d.cfg.ExportMarkdown != nil {
 		return d.cfg.ExportMarkdown(ctx, sp, dest)
 	}
-	body := map[string]any{"space": sp, "outDir": dest, "format": "md"}
+	body := map[string]any{"space": sp, "outPath": dest, "format": "md"}
 	if err := d.doLoopbackJSON(ctx, d.memoryTarget(), http.MethodPost, "/v1/materialize", body, nil); err != nil {
 		return "", err
 	}

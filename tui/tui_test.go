@@ -422,8 +422,7 @@ func TestThreeFlatViewsZeroCryptoWarmStartAndCwdSpacePinning(t *testing.T) {
 	next, _ = m.Update(spaceFileMsg{key: fileKey("nektar", "auth/oauth.md"), text: ds.spaceFiles["nektar/auth/oauth.md"]})
 	m = next.(Model)
 
-	// Move cursor from Secret Doors (row 0) -> auth/ (row 1) -> auth/oauth.md (row 2).
-	m, _ = sendKey(m, "down")
+	// Move cursor from Secret Doors (row 0) -> auth/oauth.md fragment (row 1, flat Fragment Stream).
 	m, _ = sendKey(m, "down")
 	brainOut := stripTestANSI(m.View().Content)
 	for _, want := range []string{"[DRIFTED]", "CODE DRIFTED", "Secret Doors", "lines 1–"} {
@@ -909,8 +908,7 @@ func TestGitHubCommitGraphAndPerFileDiffView(t *testing.T) {
 	next, _ = m.Update(spaceTreeMsg{space: "nektar", tree: tree})
 	m = next.(Model)
 
-	// Move from Secret Doors (row 0) -> auth/ (row 1) -> auth/oauth.md (row 2), press `h` -> per-file history.
-	m, _ = sendKey(m, "down")
+	// Move from Secret Doors (row 0) -> auth/oauth.md fragment (row 1), press `h` -> per-file history.
 	m, _ = sendKey(m, "down")
 	m, _ = sendKey(m, "h")
 	next, _ = m.Update(spaceDiffMsg{key: fileKey("nektar", "e050e28b9999"), entries: entries})

@@ -464,21 +464,20 @@ function renderNeedsYouAndDefenseDigest(container) {
 
   for (const e of state.escalations) {
     if (e.kind === "gate_strict" || e.escalationKind === "gate_strict") {
-      const m = String(e.destSummary || "").match(/^([^·]+)·\s*([^:]+):\s*(.*)$/);
-      const ag = (m ? m[1] : "agent").trim();
-      const tc = (m ? m[2] : "shell").trim();
-      const prefMatch = String(e.escalationReason || "").match(/suggest prefix "([^"]+)"/);
-      const pref = prefMatch ? prefMatch[1] : (m ? m[3] : "").trim();
+      const ag = String(e.agent || "agent").trim();
+      const tc = String(e.toolClass || "shell").trim();
+      const pref = String(e.prefix || "").trim();
+      const sp = String(e.space || e.shard || state.activeSpace).trim();
       rows.push(`<div class="alert-row" data-esc-row="${esc(e.id)}">
         <div style="flex:1;min-width:0">
-          <div><strong>Strict Glass Wall Held:</strong> ${esc(e.destSummary || e.escalationReason || e.id)}</div>
+          <div><strong>Strict Glass Wall Held:</strong> ${esc(e.destSummary || `${ag} · ${tc}: ${pref}` || e.id)}</div>
           <label class="section-sub" style="display:inline-flex;gap:4px;align-items:center;margin-top:2px">
             <input type="checkbox" data-esc-allproj="${esc(e.id)}"> All my projects (base safety shard)
           </label>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="ghost-btn sm" data-esc="${esc(e.id)}" data-act="approve" type="button">Allow Once</button>
-          ${pref ? `<button class="primary-btn sm" data-esc-always="${esc(e.id)}" data-esc-ag="${esc(ag)}" data-esc-tc="${esc(tc)}" data-esc-sp="${esc(e.shard || state.activeSpace)}" data-esc-pref="${esc(pref)}" type="button">Allow Always</button>` : ""}
+          ${pref ? `<button class="primary-btn sm" data-esc-always="${esc(e.id)}" data-esc-ag="${esc(ag)}" data-esc-tc="${esc(tc)}" data-esc-sp="${esc(sp)}" data-esc-pref="${esc(pref)}" type="button">Allow Always</button>` : ""}
           <button class="ghost-btn sm" data-esc="${esc(e.id)}" data-act="deny" type="button">Deny</button>
         </div>
       </div>`);

@@ -463,7 +463,7 @@ func (m Model) renderSearchColumns(mainW, detailW, maxHeight int) (main, detail 
 		zone := AccessZoneName(n.Level, n.Class, n.Public)
 		preview := cleanNotePreview(n.Text)
 		if zone == "Locked Vault" {
-			preview = firstNonEmpty(baseNotePath(SanitizeText(n.Path)), "secret") + " (sealed)"
+			preview = firstNonEmpty(SanitizeText(n.Path), fmt.Sprintf("fragment #%d", n.Seq)) + " (sealed)"
 		}
 		badge := m.styles.renderZoneBadge(zone)
 		if n.IsDrifted() {
@@ -489,8 +489,8 @@ func (m Model) renderSearchColumns(mainW, detailW, maxHeight int) (main, detail 
 		return strings.Join(lines, "\n"), detail
 	}
 	tr := treeRow{
-		Name:      firstNonEmpty(baseNotePath(n.Path), fmt.Sprintf("note #%d", n.Seq)),
-		Path:      baseNotePath(n.Path),
+		Name:      firstNonEmpty(n.Path, fmt.Sprintf("%s#%d", n.Space, n.Seq)),
+		Path:      n.Path,
 		NoteSeq:   n.Seq,
 		Drifted:   n.IsDrifted(),
 		DriftNote: n.DriftReason(),

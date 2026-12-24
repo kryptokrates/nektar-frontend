@@ -401,13 +401,17 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
         ${!isVault ? `<button id="br-act-refute" class="ghost-btn danger-subtle sm" type="button">Mark Wrong</button>` : ""}
         <button id="br-act-pause" class="ghost-btn sm" type="button">${sel.paused ? "Resume for AI" : "Pause for AI"}</button>
       </div>
+      <div class="section-sub mono" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px">
+        <span>${esc(sp)}#${sel.seq}</span>
+        ${sel.hdp ? `<span>· hdp:${esc(sel.hdp.slice(0, 12))}</span>` : ""}
+        <span>· E${sel.epoch || 1}</span>
+        ${vertices ? `<span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap">· ${vertices}</span>` : ""}
+      </div>
       <details class="tech-details">
         <summary>Technical details</summary>
         <div class="section-sub mono" style="margin-top:6px;display:flex;flex-direction:column;gap:4px">
-          <div>Ref: ${esc(sp)}#${sel.seq} · Epoch E${sel.epoch || 1} · HDP ${(sel.hdp || "").slice(0, 20)}…</div>
           ${lin.commitHash ? `<div>Commit: ${esc(lin.commitHash.slice(0, 14))}</div>` : ""}
           ${sel.anchorTxid ? `<div>BSV Tx: ${esc(sel.anchorTxid.slice(0, 18))}…</div>` : ""}
-          ${vertices ? `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">History: ${vertices}</div>` : ""}
         </div>
       </details>
     </div>`;
@@ -504,7 +508,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   if (rev) {
     rev.onclick = async () => {
       try {
-        const res = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/file?path=${encodeURIComponent(sel.path)}&locked=1`);
+        const res = await apiFetch("/api/memory/v1/vault/items/read", { method: "POST", body: { space: sp, seq: sel.seq } });
         memoryState.revealedVaultSeq = sel.seq;
         memoryState.revealedVaultText = res.text || "";
         paintMemoryStage(root, sp);
@@ -586,7 +590,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   const actPause = root.querySelector("#br-act-pause");
   if (actPause) {
     actPause.onclick = async () => {
-      await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/notes/${sel.seq}/pause`, {
+      await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/fragments/${sel.seq}/pause`, {
         method: "POST",
         body: { paused: !sel.paused },
       });

@@ -347,8 +347,8 @@ function plainPackInfo(p) {
   root.querySelectorAll("[data-gw-mode]").forEach((b) => {
     b.onclick = async () => {
       try {
-        await apiFetch("/api/host/glass-wall/mode", { method: "POST", body: { agent: b.dataset.fwAgent, mode: b.dataset.fwMode } });
-        showToast(`${b.dataset.fwAgent} set to ${b.dataset.fwMode} (live)`);
+        await apiFetch("/api/host/glass-wall/mode", { method: "POST", body: { agent: b.dataset.gwAgent, mode: b.dataset.gwMode } });
+        showToast(`${b.dataset.gwAgent} set to ${b.dataset.gwMode} (live)`);
         renderLawView();
       } catch (e) { showToast(e.message, true); }
     };
@@ -356,9 +356,9 @@ function plainPackInfo(p) {
   root.querySelectorAll("[data-gw-learn]").forEach((b) => {
     b.onclick = async () => {
       try {
-        const enabled = b.dataset.fwLearn === "1";
-        await apiFetch("/api/host/glass-wall/learn", { method: "POST", body: { agent: b.dataset.fwAgent, enabled } });
-        showToast(`Learn mode ${enabled ? "on" : "off"} for ${b.dataset.fwAgent}`);
+        const enabled = b.dataset.gwLearn === "1";
+        await apiFetch("/api/host/glass-wall/learn", { method: "POST", body: { agent: b.dataset.gwAgent, enabled } });
+        showToast(`Learn mode ${enabled ? "on" : "off"} for ${b.dataset.gwAgent}`);
         renderLawView();
       } catch (e) { showToast(e.message, true); }
     };
@@ -366,15 +366,15 @@ function plainPackInfo(p) {
   root.querySelectorAll("[data-gw-revoke]").forEach((b) => {
     b.onclick = async () => {
       try {
-        await apiFetch("/api/host/glass-wall/remove", { method: "POST", body: { ruleId: b.dataset.fwRevoke, space: b.dataset.fwShard, allProjects: b.dataset.fwShard === "safety" } });
-        showToast(`Committed append-only revocation for ${b.dataset.fwRevoke}`);
+        await apiFetch("/api/host/glass-wall/remove", { method: "POST", body: { ruleId: b.dataset.gwRevoke, space: b.dataset.gwShard, allProjects: b.dataset.gwShard === "safety" } });
+        showToast(`Committed append-only revocation for ${b.dataset.gwRevoke}`);
         renderLawView();
       } catch (e) { showToast(e.message, true); }
     };
   });
   root.querySelectorAll("[data-gw-suggest]").forEach((b) => {
     b.onclick = () => {
-      const ag = b.dataset.fwSuggest;
+      const ag = b.dataset.gwSuggest;
       const items = gwLearned.filter((e) => e.agent === ag);
       openModal(`Suggest Strict Allowlist · ${ag}`, `
         <p class="section-sub" style="margin-bottom:8px">Selected prefixes compile straight into <strong>:18420's Law Book</strong>, then <code>${esc(ag)}</code> flips to <strong>Strict</strong>.</p>
