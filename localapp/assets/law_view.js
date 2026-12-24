@@ -106,7 +106,7 @@ function plainPackInfo(p) {
             <div class="flow-wall">
               <img class="flow-wall-logo" src="/logo.svg" alt="nektar">
               <span class="flow-wall-tag">GLASS WALL</span>
-              <span class="hub-label">Active Law</span>
+              <span class="hub-label">Rules</span>
               <span class="hub-sub mono">${res ? `${res.elapsedMs || 1} ms` : `${laws.length} rule(s)`}</span>
             </div>
           </div>
@@ -124,7 +124,7 @@ function plainPackInfo(p) {
     </section>
 
     <div class="mid-grid">
-      <!-- Your Custom Rules & Boss Notes -->
+      <!-- Your Custom Rules & Pinned Rules -->
       <section class="card">
         <div class="section-head">
           <h2 class="section-title">Your Rules (${laws.length})</h2>
@@ -144,11 +144,11 @@ function plainPackInfo(p) {
                   <div class="section-sub" style="margin-top:2px">Hard-blocked outside the AI from ${esc(g.space)}#${g.seq}</div>
                 </div>
               </div>`).join("")
-            : `<div class="empty-quiet">No custom rules in <code>${esc(sp)}</code> yet. Click <strong>+ Add Rule</strong>, or open any note in Memory and click <strong>Make Hard Rule…</strong>.</div>`
+            : `<div class="empty-quiet">No custom rules in <code>${esc(sp)}</code> yet. Click <strong>+ Add Rule</strong>, or open any note in Memory and click <strong>Make Rule…</strong>.</div>`
         }</div>
 
         <div class="section-head" style="margin-top:20px">
-          <h2 class="section-title">Boss Notes (${auth.length})</h2>
+          <h2 class="section-title">Pinned Rules (${auth.length})</h2>
         </div>
         <div class="stack-list">${
           auth.length
@@ -160,7 +160,7 @@ function plainPackInfo(p) {
         }</div>
       </section>
 
-      <!-- Ready-Made Safety Packs -->
+      <!-- Ready-Made Rule Packs -->
       <section class="card">
         <div class="section-head">
           <h2 class="section-title">Ready-Made Protection</h2>
@@ -218,7 +218,7 @@ function plainPackInfo(p) {
             <div class="list-row">
               <div style="flex:1">
                 <div><strong>Critical assets</strong> <span class="pill pill-amber">Always Strict</span></div>
-                <div class="section-sub">Locked Vault secrets, wallet spends over cap, Boss Notes, and external exports</div>
+                <div class="section-sub">Locked Vault secrets, wallet spends over cap, Pinned Rules, and external exports</div>
               </div>
             </div>
           </div>
@@ -312,7 +312,7 @@ function plainPackInfo(p) {
       try {
         showToast(`Arming ${b.dataset.armPack}…`);
         const r = await apiFetch("/api/host/pack", { method: "POST", body: { packId: b.dataset.armPack } });
-        showToast(r.detail || "Armed safety pack");
+        showToast(r.detail || "Armed rule pack");
         await refreshAll();
         renderLawView();
       } catch (e) { showToast(e.message, true); }
@@ -377,7 +377,7 @@ function plainPackInfo(p) {
       const ag = b.dataset.gwSuggest;
       const items = gwLearned.filter((e) => e.agent === ag);
       openModal(`Suggest Strict Allowlist · ${ag}`, `
-        <p class="section-sub" style="margin-bottom:8px">Selected prefixes compile straight into <strong>:18420's Law Book</strong>, then <code>${esc(ag)}</code> flips to <strong>Strict</strong>.</p>
+        <p class="section-sub" style="margin-bottom:8px">Selected prefixes compile straight into <strong>:18420's Rules</strong>, then <code>${esc(ag)}</code> flips to <strong>Strict</strong>.</p>
         <div class="stack-list">${items.map((e, i) => `
           <label class="list-row" style="cursor:pointer">
             <input type="checkbox" checked data-sug-idx="${i}">
@@ -451,7 +451,7 @@ function renderExplainedPreview(el, data) {
 
 function openNewRuleModal(space) {
   let mode = "template";
-  openModal("Add Active Law Rule (Zero LLM)", `
+  openModal("Add Rule (Zero LLM)", `
     <div style="display:flex;gap:6px;margin-bottom:10px">
       <button id="nr-tab-tpl" type="button" class="primary-btn sm">Guided Template</button>
       <button id="nr-tab-ilang" type="button" class="ghost-btn sm">Paste iLang</button>

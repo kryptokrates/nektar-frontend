@@ -229,7 +229,7 @@ func humanizeRuleExplanation(ex wireRuleExplanation, scope string) (item RuleIte
 		return it, key, true
 	}
 
-	// 5. Generic dangerous_action / terminal:safe / spend limit rules from starter Law Books.
+	// 5. Generic dangerous_action / terminal:safe / spend limit rules from starter Rules.
 	if strings.Contains(lowRC, "dangerous_action") && badge == "[BLOCK]" {
 		return RuleItem{
 			Badge:         "[BLOCK]",
@@ -290,7 +290,7 @@ func humanizeRuleExplanation(ex wireRuleExplanation, scope string) (item RuleIte
 		Badge:         badge,
 		Category:      cat,
 		Title:         cleanTitle,
-		Why:           "Custom rule in your Law Book",
+		Why:           "Custom rule in your Rules",
 		Scope:         scope,
 		PlainSentence: cleanSent,
 		RawClause:     rc,

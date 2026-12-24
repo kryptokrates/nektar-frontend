@@ -457,11 +457,11 @@ func TestThreeFlatViewsZeroCryptoWarmStartAndCwdSpacePinning(t *testing.T) {
 		t.Fatalf("expected ForgetNote('nektar', 42), got (%q, %d)", ds.forgottenSpace, ds.forgottenSeq)
 	}
 
-	// AC5: View 3 (Rules) unifies 1-Click Safety Packs + System Rules + active-Space Project Rules with zero BSV packs.
+	// AC5: View 3 (Rules) unifies 1-Click Rule Packs + System Rules + active-Space Project Rules with zero BSV packs.
 	m, _ = sendKey(m, "3")
 	rulesOut := stripTestANSI(m.View().Content)
 	for _, want := range []string{
-		"1-CLICK SAFETY PACKS", "Core Safety Baseline", "Browser & Messaging Shield",
+		"1-CLICK RULE PACKS", "Core Safety Baseline", "Browser & Messaging Shield",
 		"ACTIVE RULES — ALL AGENTS", "PROJECT RULES — nektar",
 	} {
 		if !strings.Contains(rulesOut, want) {

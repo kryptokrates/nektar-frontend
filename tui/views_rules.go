@@ -8,7 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// ruleListRow unifies 1-Click Safety Packs, System Rules, and active-Space Project Rules
+// ruleListRow unifies 1-Click Rule Packs, System Rules, and active-Space Project Rules
 // into one flat sidebar-free list in View 3 (Rules).
 type ruleListRow struct {
 	Pack      *PackItem
@@ -94,7 +94,7 @@ func (m Model) renderRulesModeBanner(width int) string {
 func (m Model) renderUnifiedRulesPanes(mainW, detailW, maxHeight int) (main, detail string) {
 	rows := m.rulesRows()
 	if len(rows) == 0 {
-		return m.styles.muted.Render("No rules or safety packs loaded — press s to start engines."), ""
+		return m.styles.muted.Render("No rules or rule packs loaded — press s to start engines."), ""
 	}
 	cur := clampInt(m.cursors[TabRules], 0, len(rows)-1)
 
@@ -112,7 +112,7 @@ func (m Model) renderUnifiedRulesPanes(mainW, detailW, maxHeight int) (main, det
 
 	if len(m.snap.Packs) > 0 {
 		vis = append(vis, visLine{
-			text: m.styles.sectionTitle.Render("1-CLICK SAFETY PACKS") + m.styles.subtle.Render("  (Enter arms + syncs hooks)"),
+			text: m.styles.sectionTitle.Render("1-CLICK RULE PACKS") + m.styles.subtle.Render("  (Enter arms + syncs hooks)"),
 			idx:  -1,
 		})
 	}
@@ -276,7 +276,7 @@ func (m Model) renderPackDetailCard(sel PackItem, width int) string {
 		m.styles.sectionTitle.Render(SanitizeText(firstNonEmpty(sel.Label, sel.ID))),
 		m.styles.label.Render("CLI     ") + m.styles.muted.Render(truncateEllipsis(sel.Hint, max(width-10, 16))),
 		"",
-		m.styles.value.Render(truncateEllipsis(firstNonEmpty(sel.Summary, "Built-in deterministic safety pack."), max(width*4, 80))),
+		m.styles.value.Render(truncateEllipsis(firstNonEmpty(sel.Summary, "Built-in deterministic rule pack."), max(width*4, 80))),
 		"",
 		statusLine,
 		"",

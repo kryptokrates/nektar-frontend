@@ -18,7 +18,7 @@ type SlashCommand struct {
 var builtinSlashCommands = []SlashCommand{
 	{Name: "now", Aliases: []string{"home", "pulse", "activity"}, Usage: ":now", Description: "Live cross-agent stream, Needs You queue & Agent pulse (1)"},
 	{Name: "brain", Aliases: []string{"memory", "notes", "files"}, Usage: ":brain", Description: "Scrollable Space notes, drift badges & Secret Doors (2)"},
-	{Name: "rules", Aliases: []string{"shield", "packs"}, Usage: ":rules", Description: "1-click Safety Packs, active Rules & live tester (3)"},
+	{Name: "rules", Aliases: []string{"shield", "packs"}, Usage: ":rules", Description: "1-click Rule Packs, active Rules & live tester (3)"},
 	{Name: "space", Aliases: []string{"spaces", "switch"}, Usage: ":space [name]", Description: "Switch active project Space (or press S)"},
 	{Name: "remember", Aliases: []string{"save", "note"}, Usage: ":remember <text>", Description: "Save a private note into active Space (or press n)"},
 	{Name: "forget", Aliases: []string{"delete", "rm"}, Usage: ":forget", Description: "Forget selected note from active recall (or Backspace)"},
@@ -28,7 +28,7 @@ var builtinSlashCommands = []SlashCommand{
 	{Name: "export", Aliases: []string{"materialize", "md"}, Usage: ":export [dir]", Description: "Plain-Markdown exit: export active Space to readable .md files"},
 	{Name: "verify", Aliases: []string{"check"}, Usage: ":verify <nektarr1...>", Description: "Verify any nektarr1.* receipt token 100% offline (or /)"},
 	{Name: "test", Aliases: []string{"dryrun", "sim"}, Usage: ":test <cmd|query>", Description: "Dry-run a command or query against Rules (or press t)"},
-	{Name: "protect", Aliases: []string{"arm"}, Usage: ":protect [pack]", Description: "Arm local safety pack & sync IDE hooks"},
+	{Name: "protect", Aliases: []string{"arm"}, Usage: ":protect [pack]", Description: "Arm local rule pack & sync IDE hooks"},
 	{Name: "mangle", Usage: ":mangle", Description: "Toggle plain-English vs. raw Mangle clauses (or press m)"},
 	{Name: "freeze", Usage: ":freeze [path]", Description: "Lock AI edits to a folder path"},
 	{Name: "unfreeze", Usage: ":unfreeze", Description: "Clear active folder edit freeze"},

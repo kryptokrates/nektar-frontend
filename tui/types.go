@@ -381,7 +381,7 @@ type FactItem struct {
 	Annotation string
 }
 
-// SpaceRuleBook holds project-specific rules and ground facts for one Law Book Space.
+// SpaceRuleBook holds project-specific rules and ground facts for one Rules Space.
 type SpaceRuleBook struct {
 	Space      string
 	PolicyRoot string
@@ -420,7 +420,7 @@ type GateDecision struct {
 	Receipt   string `json:"receipt,omitempty"`
 }
 
-// PackItem describes a built-in local Memory & Rules safety pack.
+// PackItem describes a built-in local Memory & Rules pack.
 type PackItem struct {
 	ID      string
 	Label   string

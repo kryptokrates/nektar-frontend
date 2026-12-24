@@ -266,7 +266,7 @@ function renderShellChrome() {
   } else {
     banner.classList.remove("hidden");
     banner.innerHTML = state.host.booting
-      ? `<span>Starting local Memory &amp; Active Law engines…</span>`
+      ? `<span>Starting local Memory &amp; Rules engines…</span>`
       : `<span>${esc(state.host.bootError || "Local engines stopped")}</span><button id="banner-start-btn" class="primary-btn sm" type="button">Start Nektar</button>`;
     const sb = banner.querySelector("#banner-start-btn");
     if (sb) sb.onclick = startEngines;
@@ -343,7 +343,7 @@ export function openOverflowView(kind, opts = {}) {
 
 export async function startEngines() {
   try {
-    showToast("Starting Memory & Active Law…");
+    showToast("Starting Memory & Rules…");
     await apiFetch("/api/host/start-engines", { method: "POST", body: {} });
     await refreshAll();
   } catch (e) { showToast(e.message, true); }
@@ -508,10 +508,10 @@ export function openNewRuledOutModal(opts = {}) {
   );
 }
 
-/* ---------------- PROMOTE FRAGMENT TO ACTIVE LAW MODAL ---------------- */
+/* ---------------- PROMOTE FRAGMENT TO RULE MODAL ---------------- */
 export function openPromoteToLawModal(space, seq, previewText = "") {
   openModal(
-    `Promote Fragment ${space}#${seq} to Active Law`,
+    `Promote Fragment ${space}#${seq} to Rule`,
     `<form id="prom-law-form" class="form-stack">
       <div class="banner banner-info">
         <span><strong>Mechanical Enforcement (Not an Invitation):</strong> Compiles fragment <code>${esc(space)}#${seq}</code> into base Public-zone Mangle rules enforced <strong>outside the LLM</strong> by <code>nektar gate</code> before any shell command or file edit executes.</span>
@@ -532,7 +532,7 @@ export function openPromoteToLawModal(space, seq, previewText = "") {
       ${previewText ? `<div class="section-sub">Backing fragment preview: <code>${esc(previewText.slice(0, 140))}</code></div>` : ""}
       <div style="display:flex;justify-content:flex-end;gap:8px">
         <button type="button" class="ghost-btn sm" id="pl-cancel">Cancel</button>
-        <button type="submit" class="primary-btn sm">Compile &amp; Arm Active Law Gate</button>
+        <button type="submit" class="primary-btn sm">Compile &amp; Arm Rule</button>
       </div>
     </form>`,
     (root) => {
@@ -547,7 +547,7 @@ export function openPromoteToLawModal(space, seq, previewText = "") {
             body: { space, seq: Number(seq), templateKind, targetPattern },
           });
           closeModal();
-          showToast(`Armed ${res.rules?.length || 1} Active Law gate(s) from ${space}#${seq}`);
+          showToast(`Armed ${res.rules?.length || 1} rule(s) from ${space}#${seq}`);
           await refreshAll();
           switchTab("law");
         } catch (e) { showToast(e.message, true); }
@@ -594,7 +594,7 @@ function openCommandPalette() {
   const actions = [
     { label: "Go to Live Hub", hint: "Alt+1", run: () => switchTab("live") },
     { label: "Browse Memory Fragments (Memory)", hint: "Alt+2", run: () => switchTab("memory") },
-    { label: "Test Command Against Active Law", hint: "Alt+3", run: () => switchTab("law", { focusTest: true }) },
+    { label: "Test Command Against Rules", hint: "Alt+3", run: () => switchTab("law", { focusTest: true }) },
     { label: "Open Proof Card & Check Receipt", hint: "Alt+4", run: () => switchTab("proofs") },
     { label: "+ Commit New Memory Fragment", hint: "New", run: () => openNewFragmentModal() },
     { label: "Simulate 'View as Untrusted Webpage/DM'", hint: "Memory", run: () => switchTab("memory", { viewer: "untrusted" }) },

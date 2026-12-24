@@ -6,7 +6,7 @@ Renamed from `nektar-tui` while keeping full git history.
 
 ## Packages
 
-- **`github.com/kryptokrates/nektar-frontend/localapp`** — Native zero-browser desktop Control Panel (WebView2 + Windows System Tray on Windows; chromeless `--app` launcher on macOS/Linux; offline-bundled SIL-OFL WOFF2 fonts; `Live · Memory · Active Law · Proofs`). Imported as a Go module by `nektar` so `nektar` stays a single self-contained binary.
+- **`github.com/kryptokrates/nektar-frontend/localapp`** — Native zero-browser desktop Control Panel (WebView2 + Windows System Tray on Windows; chromeless `--app` launcher on macOS/Linux; offline-bundled SIL-OFL WOFF2 fonts; `Live · Memory · Rules · Proofs`). Imported as a Go module by `nektar` so `nektar` stays a single self-contained binary.
 - **`github.com/kryptokrates/nektar-frontend/cmd/nektar-tui`** & **`tui/`** — Keyboard-driven terminal cockpit (`Bubble Tea v2` + `Lipgloss v2`, preserved from `nektar-tui`).
 
 ## Development

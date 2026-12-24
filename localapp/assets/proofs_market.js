@@ -160,7 +160,7 @@ export async function renderProofsView() {
   keptBullets.push(`${lockedKept} Locked Vault [!LOCK] secret(s) kept strictly on your machine`);
   if (secretsScrubbed > 0) keptBullets.push(`${secretsScrubbed} inline API key(s) automatically scrubbed`);
   if (privKept > 0) keptBullets.push(`${privKept} private workspace note(s) excluded from sharing`);
-  keptBullets.push(`${lawsCnt} active hard rule(s) enforced outside the AI`);
+  keptBullets.push(`${lawsCnt} active rule(s) enforced outside the AI`);
 
   const ruleRowsHTML = ruleItems.slice(0, 12).map((it) => `
     <div class="list-row">
@@ -265,7 +265,7 @@ export async function renderProofsView() {
     <div class="mid-grid">
       <section class="card">
         <div class="section-head"><h2 class="section-title">Recent Rule Receipts (${ruleItems.length})</h2></div>
-        <div class="stack-list">${ruleRowsHTML || `<div class="empty-quiet">No rule checks in <code>${esc(sp)}</code> yet. Test a command in <strong>Active Law</strong> to get a signed receipt.</div>`}</div>
+        <div class="stack-list">${ruleRowsHTML || `<div class="empty-quiet">No rule checks in <code>${esc(sp)}</code> yet. Test a command in <strong>Rules</strong> to get a signed receipt.</div>`}</div>
       </section>
       <section class="card">
         <div class="section-head"><h2 class="section-title">Recent Memory Activity</h2></div>
@@ -578,7 +578,7 @@ async function renderCreatorOraclesView(root) {
         <div class="section-title">Balance &amp; SpendGuard</div>
         <div style="font-size:22px;font-weight:700;margin:6px 0">${formatSats(state.judge.balanceSats || 0)}</div>
         <div class="section-sub">SpendGuard daily cap: ${formatSats(sg.spentToday || 0)} / ${formatSats(sg.maxPerDay || 0)}</div>
-        <div class="section-sub">Local Memory &amp; Active Law usage is always $0 / 0 sats.</div>
+        <div class="section-sub">Local Memory &amp; Rules usage is always $0 / 0 sats.</div>
       </div>
       <div class="card" style="text-align:center">
         <div class="section-title">Funding Address</div>

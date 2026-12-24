@@ -179,7 +179,7 @@ function paintMemoryStage(root, sp) {
   const activeLawStrip = laws.length
     ? `<div class="active-law-strip">
         <div>
-          <strong style="color:var(--ok)">${laws.length} Hard Rule${laws.length > 1 ? "s" : ""} active</strong>
+          <strong style="color:var(--ok)">${laws.length} Rule${laws.length > 1 ? "s" : ""} active</strong>
           <span class="section-sub"> — blocked automatically outside the AI: </span>
           ${laws.slice(0, 3).map((g) => `<span class="pill pill-ok mono">#${g.seq} ${esc((g.targetPattern || g.templateKind || "rule").slice(0, 26))}</span>`).join(" ")}
         </div>
@@ -218,7 +218,7 @@ function paintMemoryStage(root, sp) {
     whyBanner = `<div class="banner banner-info">
       <div>
         <strong>Why these notes matched</strong>
-        <span class="section-sub"> — exact keyword, code link &amp; Boss Note matching (zero AI guessing). ${esc(supParts.join(" · ") || "Nothing hidden.")}</span>
+        <span class="section-sub"> — exact keyword, code link &amp; Pinned Rule matching (zero AI guessing). ${esc(supParts.join(" · ") || "Nothing hidden.")}</span>
       </div>
     </div>`;
   }
@@ -244,8 +244,8 @@ function paintMemoryStage(root, sp) {
             <span class="pill ${zoneBadgeClass(f.accessZone)}">${esc(f.accessZone)}</span>
             ${dom}
             ${isRuledOut(f) ? `<span class="pill pill-bad">Ruled Out</span>` : ""}
-            ${f.enforcedGate ? `<span class="pill pill-ok">Hard Rule</span>` : ""}
-            ${f.isAuthority ? `<span class="pill pill-amber">Boss Note</span>` : ""}
+            ${f.enforcedGate ? `<span class="pill pill-ok">Rule</span>` : ""}
+            ${f.isAuthority ? `<span class="pill pill-amber">Pinned Rule</span>` : ""}
             ${f.authorityConflictSeq ? `<span class="pill pill-bad">Conflicts #${f.authorityConflictSeq}</span>` : ""}
             ${f.freshnessStatus === "drifted" || f.freshnessStatus === "stale" ? `<span class="pill pill-warn">${isRuledOut(f) ? "Re-check" : "Code changed"}</span>` : ""}
             ${f.paused ? `<span class="pill pill-warn">Paused</span>` : ""}
@@ -384,8 +384,8 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
       <div style="display:flex;gap:5px;flex-wrap:wrap">
         <span class="pill ${zoneBadgeClass(sel.accessZone)}">${esc(sel.accessZone)}</span>
         ${domChip}
-        ${sel.isAuthority ? `<span class="pill pill-amber">Boss Note</span>` : ""}
-        ${sel.enforcedGate ? `<span class="pill pill-ok">Hard Rule</span>` : ""}
+        ${sel.isAuthority ? `<span class="pill pill-amber">Pinned Rule</span>` : ""}
+        ${sel.enforcedGate ? `<span class="pill pill-ok">Rule</span>` : ""}
       </div>
     </div>
     <div class="md-preview-body">${bodyHTML}</div>
@@ -394,8 +394,8 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
         <strong>${esc(basisLabel(lin.epistemicBasis || sel.epistemicBasis))}</strong>${esc(decayNote)} · ${esc(driftDetail)}
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:2px">
-        ${!isVault ? `<button id="br-act-law" class="primary-btn sm" type="button">Make Hard Rule…</button>` : ""}
-        ${!isVault ? `<button id="br-act-auth" class="ghost-btn sm" type="button">${sel.isAuthority ? "Unpin Boss Note" : "Pin as Boss Note"}</button>` : ""}
+        ${!isVault ? `<button id="br-act-law" class="primary-btn sm" type="button">Make Rule…</button>` : ""}
+        ${!isVault ? `<button id="br-act-auth" class="ghost-btn sm" type="button">${sel.isAuthority ? "Unpin Rule" : "Pin as Rule"}</button>` : ""}
         ${(lin.epistemicBasis === "agent_unverified" || sel.authorityConflictSeq) ? `<button id="br-act-confirm" class="ghost-btn sm" type="button">Verify note</button>` : ""}
         ${sel.visible && !isVault ? `<button id="br-act-sup" class="ghost-btn sm" type="button">Edit…</button>` : ""}
         ${!isVault ? `<button id="br-act-refute" class="ghost-btn danger-subtle sm" type="button">Mark Wrong</button>` : ""}
@@ -526,7 +526,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
           method: "POST",
           body: { pinned: !sel.isAuthority },
         });
-        showToast(sel.isAuthority ? `Unpinned ${sp}#${sel.seq}` : `Pinned ${sp}#${sel.seq} as Legislative Authority (§9)`);
+        showToast(sel.isAuthority ? `Unpinned ${sp}#${sel.seq}` : `Pinned ${sp}#${sel.seq} as a Rule`);
         await refreshAll();
         renderMemoryView();
       } catch (e) { showToast(e.message, true); }

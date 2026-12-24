@@ -49,7 +49,7 @@ func (b *bridgeServer) judgeJSON(ctx context.Context, method, relPath string, in
 	}
 	resp, err := b.httpClient.Do(req) //nolint:gosec // G704: loopback daemon enforced above
 	if err != nil {
-		return http.StatusServiceUnavailable, errors.New("judge daemon offline")
+		return http.StatusServiceUnavailable, errors.New("rules daemon offline")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

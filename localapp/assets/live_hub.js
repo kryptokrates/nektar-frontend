@@ -113,12 +113,12 @@ function buildUnifiedEvents() {
 
   for (const g of state.host.gate || []) {
     const blocked = String(g.decision || "").toUpperCase() === "BLOCKED";
-    const why = String(g.why || g.ruleSpace || g.category || "Active Law");
+    const why = String(g.why || g.ruleSpace || g.category || "Rules");
     const ts = Number(g.atUnix || 0) * 1000;
     const ag = normAgentID(g.agent || "gate");
     const badge = blocked ? "DENIED" : "PROVEN";
     const lowWhy = why.toLowerCase();
-    const zone = (lowWhy.includes("vault") || lowWhy.includes("[!lock]")) ? "Locked Vault" : "Active Law";
+    const zone = (lowWhy.includes("vault") || lowWhy.includes("[!lock]")) ? "Locked Vault" : "Rules";
     seenGate.add(`${ts}|${ag}|${why}`);
     events.push({
       ts,
@@ -166,7 +166,7 @@ function buildUnifiedEvents() {
     events.push({
       ts: Number(ev.ts || 0),
       agent: normAgentID(ev.agent || ev.source) || ev.source,
-      zone: ev.zone || (ev.source === "judge" ? "Active Law" : "Working Memory"),
+      zone: ev.zone || (ev.source === "judge" ? "Rules" : "Working Memory"),
       label: ev.label || ev.topic || ev.source,
       badge,
       cls,
@@ -282,7 +282,7 @@ export function renderLiveView() {
   };
 
   const onlineLabel = state.judge.online && state.memory.online
-    ? "Protected · Memory & Active Law"
+    ? "Protected · Memory & Rules"
     : state.host.booting ? "Starting engines…" : "Stopped";
 
   root.innerHTML = `
@@ -290,10 +290,10 @@ export function renderLiveView() {
       <div class="stage-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="pill ${state.judge.online && state.memory.online ? "pill-ok" : "pill-warn"}">${esc(onlineLabel)}</span>
-          <span class="section-sub mono">${esc(sp)} · ${agents.length} agent(s) · ${totalFrags} fragment(s) · ${lawCnt} Active Law gate(s)</span>
+          <span class="section-sub mono">${esc(sp)} · ${agents.length} agent(s) · ${totalFrags} fragment(s) · ${lawCnt} rule(s)</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px">
-          <span class="section-sub">${state.host.offline ? "Offline mode" : "Live SSE (Memory + Judge + Gate)"} · v${esc(state.host.version || "")}</span>
+          <span class="section-sub">${state.host.offline ? "Offline mode" : "Live SSE (Memory + Rules)"} · v${esc(state.host.version || "")}</span>
         </div>
       </div>
 
@@ -321,7 +321,7 @@ export function renderLiveView() {
           </defs>
 
           <text class="dia-group" x="147" y="38" text-anchor="middle">Connected agents (${agents.length}) · click for View-As</text>
-          <text class="dia-group" x="500" y="38" text-anchor="middle">Outside the AI · click for Active Law</text>
+          <text class="dia-group" x="500" y="38" text-anchor="middle">Outside the AI · click for Rules</text>
           <text class="dia-group" x="853" y="38" text-anchor="middle">3 Access Zones · ${totalFrags} fragment(s)</text>
 
           <line x1="500" y1="${topPad - 10}" x2="500" y2="${vbHeight - 4}" stroke="url(#glassDividerFade)" stroke-width="1.5" stroke-dasharray="4 4" />
@@ -378,7 +378,7 @@ export function renderLiveView() {
               </g>`;
           }).join("")}
 
-          <g class="dia-wall ${wallHotCls}" id="hub-center-core" role="button" aria-label="Open Active Law Gate">
+          <g class="dia-wall ${wallHotCls}" id="hub-center-core" role="button" aria-label="Open Rules">
             <ellipse cx="500" cy="${centerY}" rx="124" ry="126" fill="url(#liveHubGlow)" />
             <rect class="dia-wall-pane" x="${wallX}" y="${wallTop}" width="${wallW}" height="${wallH}" rx="18" fill="url(#glassWallFill)" />
             <line class="dia-wall-glint" x1="${wallX + 18}" y1="${wallTop + 1}" x2="${wallRight - 18}" y2="${wallTop + 1}" />
@@ -386,7 +386,7 @@ export function renderLiveView() {
             <rect class="dia-wall-logo-ring" x="${logoX}" y="${logoY}" width="${logoSize}" height="${logoSize}" rx="13" />
             <line class="dia-wall-rule" x1="${wallX + 26}" y1="${logoY + logoSize + 18}" x2="${wallRight - 26}" y2="${logoY + logoSize + 18}" />
             <text class="dia-wall-title" x="500" y="${logoY + logoSize + 39}" text-anchor="middle">GLASS WALL</text>
-            <text class="dia-wall-sub" x="500" y="${logoY + logoSize + 57}" text-anchor="middle">Active Law · ${lawCnt} armed</text>
+            <text class="dia-wall-sub" x="500" y="${logoY + logoSize + 57}" text-anchor="middle">Rules · ${lawCnt} armed</text>
             <text class="dia-wall-blocked ${totalBlocked24h > 0 ? "has-blocks" : ""}" x="500" y="${logoY + logoSize + 75}" text-anchor="middle">${totalBlocked24h} blocked (24h)</text>
           </g>
         </svg>
@@ -529,7 +529,7 @@ function renderNeedsYouAndDefenseDigest(container) {
     if (authConf > 0) parts.push(`${authConf} fragment(s) flagged against Authority`);
     rows.push(`<div class="banner banner-info">
       <span><strong>24h Memory Defense Digest:</strong> ${esc(parts.join(" · "))}</span>
-      <button class="ghost-btn sm" data-go-law="1" type="button">Inspect Active Law →</button>
+      <button class="ghost-btn sm" data-go-law="1" type="button">Inspect Rules →</button>
     </div>`);
   }
 
@@ -593,7 +593,7 @@ function renderNeedsYouAndDefenseDigest(container) {
             escalationId: id,
           },
         });
-        showToast(`Committed "${b.dataset.escPref}" to Law Book`);
+        showToast(`Committed "${b.dataset.escPref}" to Rules`);
         refreshAll();
       } catch (e) { showToast(e.message, true); }
     };
@@ -692,7 +692,7 @@ function renderLivePulse(el, filterBarEl, cntEl) {
       </select>
       <select id="pf-zone" class="select-input" aria-label="Filter by zone">
         <option value="">All zones</option>
-        ${["Public", "Working Memory", "Locked Vault", "Active Law"].map((z) => `<option value="${esc(z)}"${liveFilterState.zone === z ? " selected" : ""}>${esc(z)}</option>`).join("")}
+        ${["Public", "Working Memory", "Locked Vault", "Rules"].map((z) => `<option value="${esc(z)}"${liveFilterState.zone === z ? " selected" : ""}>${esc(z)}</option>`).join("")}
       </select>
       <select id="pf-out" class="select-input" aria-label="Filter by outcome">
         <option value="">All events</option>
@@ -713,7 +713,7 @@ function renderLivePulse(el, filterBarEl, cntEl) {
   if (cntEl) cntEl.textContent = filtered.length === all.length ? `${all.length}` : `${filtered.length}/${all.length}`;
 
   if (!grouped.length) {
-    el.innerHTML = `<div class="empty-quiet">${all.length ? "No events match these filters." : "Waiting for real agent fragment recalls, saves, or Active Law gate checks…"}</div>`;
+    el.innerHTML = `<div class="empty-quiet">${all.length ? "No events match these filters." : "Waiting for real agent fragment recalls, saves, or rule checks…"}</div>`;
     return;
   }
   el.innerHTML = grouped.map((e, i) => `

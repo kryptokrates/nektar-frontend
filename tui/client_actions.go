@@ -91,7 +91,7 @@ func (d *HTTPDataSource) VerifyToken(ctx context.Context, token string) (string,
 	return msg, nil
 }
 
-// ApplyPack arms a safety pack and syncs IDE pre-tool hooks when host callback is wired.
+// ApplyPack arms a rule pack and syncs IDE pre-tool hooks when host callback is wired.
 func (d *HTTPDataSource) ApplyPack(ctx context.Context, packID string) (string, error) {
 	id := firstNonEmpty(packID, "soul_baseline")
 	if d.cfg.ApplyPack != nil {
@@ -102,7 +102,7 @@ func (d *HTTPDataSource) ApplyPack(ctx context.Context, packID string) (string, 
 	if err := d.doLoopbackJSON(ctx, d.judgeTarget(), http.MethodPost, path, body, nil); err != nil {
 		return "", err
 	}
-	return "Armed safety pack " + id, nil
+	return "Armed rule pack " + id, nil
 }
 
 // BackupNow triggers an immediate encrypted WAL-safe backup on :18420.
