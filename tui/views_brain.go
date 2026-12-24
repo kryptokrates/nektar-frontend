@@ -8,7 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// renderBrainTab renders View 2 (Brain) as a clean 2-pane browser auto-pinned to the active Space:
+// renderBrainTab renders View 2 (Memory) as a clean 2-pane browser auto-pinned to the active Space:
 // Left 40% = Notes, Files & Secret Doors │ Right 60% = Full Scrollable Markdown Reader + inline history.
 // Zero 3rd Spaces sidebar, zero '$ sell' prompts, zero 300-char note truncation.
 func (m Model) renderBrainTab(width, height int) string {
@@ -44,7 +44,7 @@ func (m Model) renderBrainTopBar(width int) string {
 	if m.isCwdSpace(sp) {
 		repoNote = " (this repo)"
 	}
-	left := m.styles.sectionTitle.Render("Brain") + "  " +
+	left := m.styles.sectionTitle.Render("Memory") + "  " +
 		m.styles.badgeInfo.Render("Space: "+sp) +
 		m.styles.subtle.Render(repoNote)
 
@@ -123,7 +123,7 @@ func (m Model) renderFilesColumns(mainW, detailW, maxHeight int) (main, detail s
 
 	switch {
 	case !m.snap.BrainEngine.Online:
-		lines = append(lines, "", m.styles.muted.Render("  Brain is stopped — press s to start."))
+		lines = append(lines, "", m.styles.muted.Render("  Memory is stopped — press s to start."))
 		return strings.Join(lines, "\n"), ""
 	case !loaded && m.treeErr[space] != "" && len(rows) == 0:
 		lines = append(lines, "", m.styles.badgeWarn.Render("● "+m.treeErr[space]))

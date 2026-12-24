@@ -40,14 +40,14 @@ func (d *HTTPDataSource) fetchRulesDoctorOnly(ctx context.Context) (DoctorSnapsh
 	}, nil
 }
 
-// RunDoctor triggers merged :18420 Rules + :18422 Brain agent-hook and hygiene diagnostics.
+// RunDoctor triggers merged :18420 Rules + :18422 Memory agent-hook and hygiene diagnostics.
 func (d *HTTPDataSource) RunDoctor(ctx context.Context) (DoctorSnapshot, error) {
 	snap, err := d.FetchSnapshot(ctx)
 	if err != nil {
 		return DoctorSnapshot{}, err
 	}
 	if !snap.Doctor.Available && !snap.BrainEngine.Online && !snap.RulesEngine.Online {
-		return DoctorSnapshot{}, errors.New("local Brain & Rules engines are stopped — press s to start")
+		return DoctorSnapshot{}, errors.New("local Memory & Rules engines are stopped — press s to start")
 	}
 	return snap.Doctor, nil
 }
@@ -235,7 +235,7 @@ func (d *HTTPDataSource) SubscribeEvents(ctx context.Context) (<-chan ActivityEv
 	return ch, nil
 }
 
-// StreamEventsNDJSON pipes live Brain SSE events as newline-delimited JSON to w.
+// StreamEventsNDJSON pipes live Memory SSE events as newline-delimited JSON to w.
 func (d *HTTPDataSource) StreamEventsNDJSON(ctx context.Context, w io.Writer) error {
 	ch, err := d.SubscribeEvents(ctx)
 	if err != nil {
@@ -285,16 +285,16 @@ func FormatStatusLine(snap Snapshot) string {
 	if snap.BrainEngine.Online {
 		totalNotes := snap.Hygiene.PublicNotes + snap.Hygiene.WorkingMemoryNotes + snap.Hygiene.LockedVaultNotes
 		if snap.Hygiene.Available {
-			notePart := fmt.Sprintf("Brain %d", totalNotes)
+			notePart := fmt.Sprintf("Memory %d", totalNotes)
 			if snap.Hygiene.DriftedNotes > 0 {
 				notePart += fmt.Sprintf(" (%d drifted)", snap.Hygiene.DriftedNotes)
 			}
 			parts = append(parts, notePart)
 		} else {
-			parts = append(parts, fmt.Sprintf("Brain %d spaces", len(snap.Spaces)))
+			parts = append(parts, fmt.Sprintf("Memory %d spaces", len(snap.Spaces)))
 		}
 	} else {
-		parts = append(parts, "Brain idle")
+		parts = append(parts, "Memory idle")
 	}
 	if len(snap.Doors) > 0 {
 		parts = append(parts, fmt.Sprintf("Doors %d", len(snap.Doors)))

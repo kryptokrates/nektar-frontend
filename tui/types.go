@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// TabID identifies one of the three flat single-word cockpit views (1 Now · 2 Brain · 3 Rules).
+// TabID identifies one of the three flat single-word cockpit views (1 Now · 2 Memory · 3 Rules).
 type TabID int
 
 const (
@@ -26,7 +26,7 @@ type tabMeta struct {
 
 var dashboardTabs = []tabMeta{
 	{ID: TabNow, Key: "1", Label: "Now"},
-	{ID: TabBrain, Key: "2", Label: "Brain"},
+	{ID: TabBrain, Key: "2", Label: "Memory"},
 	{ID: TabRules, Key: "3", Label: "Rules"},
 }
 
@@ -148,7 +148,7 @@ type RulesEngineInfo struct {
 	LawBooks    []string
 }
 
-// BrainEngineInfo holds live status of the :18422 Brain daemon.
+// BrainEngineInfo holds live status of the :18422 Memory daemon.
 type BrainEngineInfo struct {
 	Online       bool
 	URL          string
@@ -229,7 +229,7 @@ type SharePreview struct {
 	SanitizedMarkdown string            `json:"sanitizedMarkdown,omitempty"`
 }
 
-// SpaceItem represents a Brain Space from /v1/spaces.
+// SpaceItem represents a Memory Space from /v1/spaces.
 type SpaceItem struct {
 	Name           string `json:"repo"`
 	Branch         string `json:"branch"`
@@ -419,7 +419,7 @@ type GateDecision struct {
 	Receipt   string `json:"receipt,omitempty"`
 }
 
-// PackItem describes a built-in local Brain & Rules safety pack.
+// PackItem describes a built-in local Memory & Rules safety pack.
 type PackItem struct {
 	ID      string
 	Label   string
@@ -443,7 +443,7 @@ type EscalationItem struct {
 	Status  string `json:"status"`
 }
 
-// ReceiptItem unifies signed Rule verdicts and Brain receipt tokens with plain-English summaries.
+// ReceiptItem unifies signed Rule verdicts and Memory receipt tokens with plain-English summaries.
 type ReceiptItem struct {
 	Kind          string
 	ID            string
@@ -489,7 +489,7 @@ type CommitItem struct {
 	Timestamp  int64  `json:"timestamp,omitempty"`
 }
 
-// AccessLogItem represents one Brain read/write/unseal/export entry.
+// AccessLogItem represents one Memory read/write/unseal/export entry.
 type AccessLogItem struct {
 	ID       int64  `json:"id"`
 	TimeUnix int64  `json:"ts"`

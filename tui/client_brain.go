@@ -192,7 +192,7 @@ func (d *HTTPDataSource) fetchBrainDoors(ctx context.Context, spaces []string) [
 	return out
 }
 
-// Recall executes a live Brain search over POST /v1/recall (passing cwd for <2ms live drift checks).
+// Recall executes a live Memory search over POST /v1/recall (passing cwd for <2ms live drift checks).
 func (d *HTTPDataSource) Recall(ctx context.Context, query, space string, limit int) ([]RecallNote, error) {
 	if limit <= 0 {
 		limit = 15
@@ -349,7 +349,7 @@ func (d *HTTPDataSource) DiffSpace(ctx context.Context, space, fromCommit, toCom
 	return out.Changes, nil
 }
 
-// Remember saves a private note into Brain over POST /v1/remember.
+// Remember saves a private note into Memory over POST /v1/remember.
 func (d *HTTPDataSource) Remember(ctx context.Context, space, text string) (string, error) {
 	cleanText := strings.TrimSpace(text)
 	if cleanText == "" {
@@ -427,7 +427,7 @@ func mergeCompanionDoctorChecks(snap *Snapshot) {
 			h.SpacesCount, h.PublicNotes, h.WorkingMemoryNotes, h.LockedVaultNotes, h.DriftedNotes)
 		if h.DriftedNotes > 0 {
 			st = "amber"
-			snap.Doctor.NextSteps = append(snap.Doctor.NextSteps, fmt.Sprintf("Review or forget %d code-drifted note(s) in 2 Brain.", h.DriftedNotes))
+			snap.Doctor.NextSteps = append(snap.Doctor.NextSteps, fmt.Sprintf("Review or forget %d code-drifted note(s) in 2 Memory.", h.DriftedNotes))
 		}
 		if len(h.ConflictBranches) > 0 {
 			st = "amber"

@@ -54,12 +54,12 @@ type PrintOptions struct {
 	VerifyFn func(token string, asJSON bool) error
 }
 
-// FormatPulseSummary renders the zero-crypto Brain + Rules one-shot 'Now' glance card
+// FormatPulseSummary renders the zero-crypto Memory + Rules one-shot 'Now' glance card
 // answering Q1–Q6 when `nektar -p` is invoked with empty input.
 func FormatPulseSummary(version string, snap Snapshot) string {
 	var engineParts []string
 	if snap.BrainEngine.Online {
-		engineParts = append(engineParts, "Brain")
+		engineParts = append(engineParts, "Memory")
 	}
 	if snap.RulesEngine.Online {
 		engineParts = append(engineParts, "Rules")
@@ -90,7 +90,7 @@ func FormatPulseSummary(version string, snap Snapshot) string {
 	fmt.Fprintf(&b, "  Vault     : %d Locked Vault block(s) · %d Secret Door(s) hidden from chat & exports\n",
 		snap.Hygiene.LockedVaultNotes, len(snap.Doors))
 	fmt.Fprintf(&b, "  Footprint : <140 ms pre-hook cap · 9 MCP tools · <=1.8 KB injected context\n")
-	b.WriteString("\nCockpit : nektar (1 Now · 2 Brain · 3 Rules)  ·  Handoff: nektar handoff --copy  ·  Exit to .md: nektar materialize")
+	b.WriteString("\nCockpit : nektar (1 Now · 2 Memory · 3 Rules)  ·  Handoff: nektar handoff --copy  ·  Exit to .md: nektar materialize")
 	return b.String()
 }
 
@@ -125,9 +125,9 @@ func writePulseBrainImpact(b *strings.Builder, snap Snapshot) {
 	totalNotes := snap.Hygiene.PublicNotes + snap.Hygiene.WorkingMemoryNotes + snap.Hygiene.LockedVaultNotes
 	if st.TotalSessions == 0 && totalNotes == 0 {
 		if snap.BrainEngine.Online {
-			b.WriteString("  Brain     : ready — verified fixes auto-save as your agents work\n")
+			b.WriteString("  Memory     : ready — verified fixes auto-save as your agents work\n")
 		} else {
-			b.WriteString("  Brain     : ready for first task -> try `nektar demo -open`\n")
+			b.WriteString("  Memory     : ready for first task -> try `nektar demo -open`\n")
 		}
 		return
 	}
@@ -135,7 +135,7 @@ func writePulseBrainImpact(b *strings.Builder, snap Snapshot) {
 	if snap.Hygiene.DriftedNotes > 0 {
 		driftSuffix = fmt.Sprintf(" · %d drifted", snap.Hygiene.DriftedNotes)
 	}
-	fmt.Fprintf(b, "  Brain     : %d note(s) across %d Space(s)%s · %d× reused across agents\n",
+	fmt.Fprintf(b, "  Memory     : %d note(s) across %d Space(s)%s · %d× reused across agents\n",
 		totalNotes, max(snap.Hygiene.SpacesCount, len(snap.Spaces)), driftSuffix, st.TotalReuses)
 	if len(snap.UndoQueue) > 0 {
 		fmt.Fprintf(b, "  Undo      : %d recent save (%s left) -> nektar undo\n",
@@ -182,7 +182,7 @@ func RunPrint(ctx context.Context, ds DataSource, opts PrintOptions) error {
 		return writeIndentedJSON(opts.Out, map[string]any{"ok": true, "query": opts.Input, "count": len(notes), "notes": notes})
 	}
 	if len(notes) == 0 {
-		_, err = fmt.Fprintf(opts.Out, "No Brain matches for %q.\n", SanitizeText(opts.Input))
+		_, err = fmt.Fprintf(opts.Out, "No Memory matches for %q.\n", SanitizeText(opts.Input))
 		return err
 	}
 	for _, n := range notes {

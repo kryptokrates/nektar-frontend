@@ -148,7 +148,7 @@ func buildHostConfig(dataDirFlag, netFlag, tabName string, noAnim, inlineMode bo
 			if err := runNektarCLI(ctx, cliArgs...); err != nil {
 				return "", err
 			}
-			return "Started Brain & Rules engines", nil
+			return "Started Memory & Rules engines", nil
 		},
 		ConnectAgent: func(ctx context.Context, agentID string) (string, error) {
 			cliArgs := []string{"setup"}

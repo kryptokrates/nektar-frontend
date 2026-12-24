@@ -158,7 +158,7 @@ func RenderPulseBanner(version, engineState string) string {
 	plain := noColorEnabled()
 	emblem := RenderMiniMascot()
 	title := fmt.Sprintf("nektar v%s", version)
-	tagline := "Brain · Rules · Receipts"
+	tagline := "Memory · Rules · Receipts"
 	if !plain {
 		title = lipgloss.NewStyle().Foreground(colorAmber).Bold(true).Render(title)
 		tagline = lipgloss.NewStyle().Foreground(colorMuted).Render(tagline)
@@ -204,7 +204,7 @@ func (m Model) renderIntroScreen() string {
 	revealCount := clampInt((m.introFrame+1)*2, 2, len(word))
 	wordStyled := lipgloss.NewStyle().Foreground(colorAmberHi).Bold(true).Render(word[:revealCount])
 	verStyled := m.styles.muted.Render("v" + SanitizeText(m.cfg.Version))
-	tagline := m.styles.value.Render("One Brain for all your AI agents")
+	tagline := m.styles.value.Render("One Memory for all your AI agents")
 	subline := m.styles.muted.Render("Protected by Rules · Proven by Receipts")
 
 	probeLine := m.styles.subtle.Render("connecting…")
@@ -213,9 +213,9 @@ func (m Model) renderIntroScreen() string {
 		if m.snap.RulesEngine.Online {
 			rulesBadge = m.styles.badgeOK.Render("● Rules " + shortHost(m.snap.RulesEngine.URL))
 		}
-		brainBadge := m.styles.badgeMuted.Render("Brain idle")
+		brainBadge := m.styles.badgeMuted.Render("Memory idle")
 		if m.snap.BrainEngine.Online {
-			brainBadge = m.styles.badgeOK.Render("● Brain " + shortHost(m.snap.BrainEngine.URL))
+			brainBadge = m.styles.badgeOK.Render("● Memory " + shortHost(m.snap.BrainEngine.URL))
 		}
 		probeLine = rulesBadge + m.styles.subtle.Render("  ·  ") + brainBadge
 	}

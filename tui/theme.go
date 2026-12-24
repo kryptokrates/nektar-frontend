@@ -216,7 +216,7 @@ func FriendlyEngineError(err error, service string) string {
 	if isConnErr {
 		switch strings.ToLower(strings.TrimSpace(service)) {
 		case "brain":
-			return "Brain (:18422) is stopped — press s to start local engines"
+			return "Memory (:18422) is stopped — press s to start local engines"
 		case "rules":
 			return "Rules (:18420) is stopped — press s to start local engines"
 		default:

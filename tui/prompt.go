@@ -117,7 +117,7 @@ func (m Model) renderInputOverlayLine(width int) string {
 			scope = "All Spaces"
 		}
 		prefix = m.styles.promptGlyph.Render("/ [" + scope + "] ")
-		placeholder = "Search Brain or paste nektarr1… to verify offline"
+		placeholder = "Search Memory or paste nektarr1… to verify offline"
 		hint = "Tab toggle Space/All · Enter search · Esc cancel"
 	}
 	cursor := m.styles.brandTitle.Render("▌")
@@ -183,16 +183,16 @@ func (m Model) renderStatusLine(width int) string {
 	if m.snap.BrainEngine.Online {
 		total := m.snap.Hygiene.PublicNotes + m.snap.Hygiene.WorkingMemoryNotes + m.snap.Hygiene.LockedVaultNotes
 		if m.snap.Hygiene.Available {
-			notePart := fmt.Sprintf("Brain %d", total)
+			notePart := fmt.Sprintf("Memory %d", total)
 			if m.snap.Hygiene.DriftedNotes > 0 {
 				notePart += fmt.Sprintf(" (%d drifted)", m.snap.Hygiene.DriftedNotes)
 			}
 			leftParts = append(leftParts, m.styles.value.Render(notePart))
 		} else {
-			leftParts = append(leftParts, m.styles.value.Render(fmt.Sprintf("Brain %d spaces", len(m.snap.Spaces))))
+			leftParts = append(leftParts, m.styles.value.Render(fmt.Sprintf("Memory %d spaces", len(m.snap.Spaces))))
 		}
 	} else {
-		leftParts = append(leftParts, m.styles.muted.Render("Brain idle"))
+		leftParts = append(leftParts, m.styles.muted.Render("Memory idle"))
 	}
 	switch {
 	case len(m.snap.ArmedRules) > 0:

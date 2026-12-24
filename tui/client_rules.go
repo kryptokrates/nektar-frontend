@@ -312,7 +312,7 @@ func ruleBadge(kind string) string {
 	}
 }
 
-// isOffHeadlinePack filters Pillar 4 BSV/spend-only packs out of the pure Brain & Rules cockpit.
+// isOffHeadlinePack filters Pillar 4 BSV/spend-only packs out of the pure Memory & Rules cockpit.
 func isOffHeadlinePack(id string) bool {
 	switch strings.ToLower(strings.TrimSpace(id)) {
 	case "wallet_spend_guard", "community_md_pool":

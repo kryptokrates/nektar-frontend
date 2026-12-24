@@ -52,7 +52,7 @@ func (m Model) promptForgetSelected() (tea.Model, tea.Cmd) {
 	if len(m.snap.UndoQueue) > 0 {
 		return m.triggerUndo()
 	}
-	m.setToast("Select a saved note in Brain (or use u within 5m) to forget", false)
+	m.setToast("Select a saved note in Memory (or use u within 5m) to forget", false)
 	return m, nil
 }
 
@@ -61,7 +61,7 @@ func (m Model) triggerUndo() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if len(m.snap.UndoQueue) == 0 {
-		m.setToast("Nothing inside the 5-minute undo window — use Backspace in Brain to forget older notes", false)
+		m.setToast("Nothing inside the 5-minute undo window — use Backspace in Memory to forget older notes", false)
 		return m, nil
 	}
 	captureID := m.snap.UndoQueue[0].ID
@@ -98,7 +98,7 @@ func (m Model) triggerOpenProofPreview() (tea.Model, tea.Cmd) {
 	m.proofPreview = nil
 	m.proofPreviewErr = ""
 	if m.ds == nil {
-		m.proofPreviewErr = "Brain preview unavailable"
+		m.proofPreviewErr = "Memory preview unavailable"
 		return m, nil
 	}
 	m.proofPreviewLoading = true
@@ -252,7 +252,7 @@ func (m Model) triggerStartEngines() (tea.Model, tea.Cmd) {
 	if m.ds == nil {
 		return m, nil
 	}
-	m.setToast("Starting local Brain & Rules engines…", false)
+	m.setToast("Starting local Memory & Rules engines…", false)
 	return m, m.runActionCmd("Up", m.ds.StartEngines, true)
 }
 

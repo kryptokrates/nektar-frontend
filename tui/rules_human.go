@@ -9,7 +9,7 @@ import (
 const (
 	ruleCatTerminal   = "Terminal & Git"
 	ruleCatSecrets    = "Secrets & Files"
-	ruleCatBrain      = "Brain & Chat"
+	ruleCatBrain      = "Memory & Chat"
 	ruleCatSpend      = "Spend & Limits"
 	ruleCatDiscipline = "Coding Discipline"
 	ruleCatCustom     = "Custom Rules"
@@ -200,7 +200,7 @@ func humanizeRuleExplanation(ex wireRuleExplanation, scope string) (item RuleIte
 
 	badge := ruleBadge(ex.Kind)
 
-	// 1. Check Brain / Memory anti-poisoning rules first (very specific predicates).
+	// 1. Check Memory / Memory anti-poisoning rules first (very specific predicates).
 	if it, key, matched := matchBrainMemoryRule(lowRC, rc, scope); matched {
 		return it, key, true
 	}
@@ -331,10 +331,10 @@ func matchBrainMemoryRule(lowRC, rc, scope string) (RuleItem, string, bool) {
 		return RuleItem{
 			Badge:         "[BLOCK]",
 			Category:      ruleCatBrain,
-			Title:         "Untrusted chats editing Brain rules",
+			Title:         "Untrusted chats editing Memory rules",
 			Why:           "Stops prompt-injection takeover",
 			Scope:         scope,
-			PlainSentence: "Chats, web pages, and cron jobs cannot edit your protected Brain or agent instruction files.",
+			PlainSentence: "Chats, web pages, and cron jobs cannot edit your protected Memory or agent instruction files.",
 			RawClause:     rc,
 		}, "block:brain-untrusted-write", true
 	case strings.Contains(lowRC, `"unseal"`) && strings.Contains(lowRC, "untrusted_channel"):
@@ -351,20 +351,20 @@ func matchBrainMemoryRule(lowRC, rc, scope string) (RuleItem, string, bool) {
 		return RuleItem{
 			Badge:         "[BLOCK]",
 			Category:      ruleCatBrain,
-			Title:         "Untrusted chats exporting your Brain",
+			Title:         "Untrusted chats exporting your Memory",
 			Why:           "Stops bulk data leaks",
 			Scope:         scope,
-			PlainSentence: "Web pages, chat bots, and untrusted channels cannot export notes out of your Brain.",
+			PlainSentence: "Web pages, chat bots, and untrusted channels cannot export notes out of your Memory.",
 			RawClause:     rc,
 		}, "block:brain-untrusted-export", true
 	case strings.Contains(lowRC, "revoked("):
 		return RuleItem{
 			Badge:         "[BLOCK]",
 			Category:      ruleCatBrain,
-			Title:         "Revoked agents touching your Brain",
+			Title:         "Revoked agents touching your Memory",
 			Why:           "Hard ban for blocked agents",
 			Scope:         scope,
-			PlainSentence: "Any revoked or banned agent is completely blocked from reading, writing, or exporting Brain data.",
+			PlainSentence: "Any revoked or banned agent is completely blocked from reading, writing, or exporting Memory data.",
 			RawClause:     rc,
 		}, "block:brain-revoked-actor", true
 	}

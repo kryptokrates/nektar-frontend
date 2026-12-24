@@ -118,7 +118,7 @@ func isLoopbackEndpointURL(rawURL string) bool {
 }
 
 // HTTPDataSource talks strictly over authenticated loopback HTTP to :18420 (Rules)
-// and :18422 (Brain), rejecting any non-loopback endpoint URL.
+// and :18422 (Memory), rejecting any non-loopback endpoint URL.
 type HTTPDataSource struct {
 	cfg    Config
 	client *http.Client
@@ -199,7 +199,7 @@ func (d *HTTPDataSource) doLoopbackJSON(ctx context.Context, target loopbackTarg
 }
 
 // FetchSnapshot queries both local daemons in parallel and merges local guardrail/pack metadata.
-// Zero wallet/payment/overlay-hub polling occurs in the pure Brain & Rules cockpit.
+// Zero wallet/payment/overlay-hub polling occurs in the pure Memory & Rules cockpit.
 func (d *HTTPDataSource) FetchSnapshot(ctx context.Context) (Snapshot, error) {
 	snap := Snapshot{
 		FetchedAt:   time.Now(),

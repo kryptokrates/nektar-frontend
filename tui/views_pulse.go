@@ -116,13 +116,13 @@ func (m Model) renderNowTab(width, height int) string {
 	switch {
 	case m.autoBooting:
 		master = m.styles.gutterAccent.Width(leftW).Render(strings.Join([]string{
-			m.styles.badgeWarn.Render("● Starting Brain & Rules in background…"),
+			m.styles.badgeWarn.Render("● Starting Memory & Rules in background…"),
 			m.styles.muted.Render("Live cross-agent memory and protection pulse will appear in a moment."),
 		}, "\n"))
 	case !m.snap.RulesEngine.Online && !m.snap.BrainEngine.Online:
 		master = m.styles.gutterAccent.Width(leftW).Render(strings.Join([]string{
 			m.styles.badgeWarn.Render("● Local engines stopped"),
-			m.styles.value.Render("Press ") + m.styles.keyHint.Render("s") + m.styles.value.Render(" to start Brain & Rules, or run ") + m.styles.keyHint.Render("nektar setup") + m.styles.value.Render(" to wire your AI agents."),
+			m.styles.value.Render("Press ") + m.styles.keyHint.Render("s") + m.styles.value.Render(" to start Memory & Rules, or run ") + m.styles.keyHint.Render("nektar setup") + m.styles.value.Render(" to wire your AI agents."),
 			m.styles.muted.Render("100% local · $0 forever · try the 60s demo anytime with `nektar demo -open`."),
 		}, "\n"))
 	default:
@@ -243,8 +243,8 @@ func (m Model) renderNowGlanceRail(width int) string {
 	switch {
 	case !m.snap.BrainEngine.Online:
 		lines = append(lines,
-			m.styles.label.Render("Locked Vault ")+m.styles.muted.Render("unknown — Brain stopped (press s)"),
-			m.styles.label.Render("Secret Doors ")+m.styles.muted.Render("unknown — Brain stopped (press s)"),
+			m.styles.label.Render("Locked Vault ")+m.styles.muted.Render("unknown — Memory stopped (press s)"),
+			m.styles.label.Render("Secret Doors ")+m.styles.muted.Render("unknown — Memory stopped (press s)"),
 		)
 	default:
 		vaultCnt := m.snap.Hygiene.LockedVaultNotes
@@ -558,9 +558,9 @@ func (m Model) renderHelpOverlay() string {
 	lines := []string{
 		m.styles.brandTitle.Render("nektar — 3-View Cockpit Shortcuts"),
 		"",
-		m.styles.keyHint.Render("  1 · 2 · 3 / Tab   ") + m.styles.value.Render("Switch flat views (1 Now · 2 Brain · 3 Rules — zero sidebars)"),
-		m.styles.keyHint.Render("  ↑ ↓ / j k         ") + m.styles.value.Render("Select item in stream, Brain notes, or Rules"),
-		m.styles.keyHint.Render("  J K / PgUp PgDn   ") + m.styles.value.Render("Scroll full untruncated Markdown note in 2 Brain"),
+		m.styles.keyHint.Render("  1 · 2 · 3 / Tab   ") + m.styles.value.Render("Switch flat views (1 Now · 2 Memory · 3 Rules — zero sidebars)"),
+		m.styles.keyHint.Render("  ↑ ↓ / j k         ") + m.styles.value.Render("Select item in stream, Memory notes, or Rules"),
+		m.styles.keyHint.Render("  J K / PgUp PgDn   ") + m.styles.value.Render("Scroll full untruncated Markdown note in 2 Memory"),
 		m.styles.keyHint.Render("  S                 ") + m.styles.value.Render("Switch active project Space (auto-pinned to this repo)"),
 		m.styles.keyHint.Render("  /                 ") + m.styles.value.Render("Search active Space (Tab toggles All Spaces) or verify nektarr1…"),
 		m.styles.keyHint.Render("  n                 ") + m.styles.value.Render("Save a private note into active Space (@space to target another)"),

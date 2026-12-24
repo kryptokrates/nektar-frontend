@@ -14,7 +14,7 @@ type SlashCommand struct {
 }
 
 // builtinSlashCommands is the single canonical command registry powering the `:` palette
-// for the pure Brain & Rules 3-view cockpit (zero crypto/wallet/sell commands).
+// for the pure Memory & Rules 3-view cockpit (zero crypto/wallet/sell commands).
 var builtinSlashCommands = []SlashCommand{
 	{Name: "now", Aliases: []string{"home", "pulse", "activity"}, Usage: ":now", Description: "Live cross-agent stream, Needs You queue & Agent pulse (1)"},
 	{Name: "brain", Aliases: []string{"memory", "notes", "files"}, Usage: ":brain", Description: "Scrollable Space notes, drift badges & Secret Doors (2)"},
@@ -34,11 +34,11 @@ var builtinSlashCommands = []SlashCommand{
 	{Name: "unfreeze", Usage: ":unfreeze", Description: "Clear active folder edit freeze"},
 	{Name: "offline", Usage: ":offline", Description: "Strict local-only mode — cut all Hub network traffic"},
 	{Name: "online", Usage: ":online", Description: "Resume free 32-byte Hub timestamping"},
-	{Name: "doctor", Aliases: []string{"health", "agents"}, Usage: ":doctor", Description: "Open merged Brain + Rules Doctor & Sync check (or press d)"},
+	{Name: "doctor", Aliases: []string{"health", "agents"}, Usage: ":doctor", Description: "Open merged Memory + Rules Doctor & Sync check (or press d)"},
 	{Name: "sync", Usage: ":sync", Description: "Trigger immediate E2E-encrypted device sync"},
 	{Name: "backup", Usage: ":backup", Description: "Create encrypted local SQLite backup now"},
 	{Name: "kill", Usage: ":kill", Description: "Toggle emergency Kill Switch (with confirmation)"},
-	{Name: "up", Aliases: []string{"start"}, Usage: ":up", Description: "Start local background Brain & Rules engines (or press s)"},
+	{Name: "up", Aliases: []string{"start"}, Usage: ":up", Description: "Start local background Memory & Rules engines (or press s)"},
 	{Name: "inline", Aliases: []string{"tui"}, Usage: ":inline", Description: "Toggle Fullscreen Alt-Screen <-> Inline scrollback (i)"},
 	{Name: "refresh", Aliases: []string{"r"}, Usage: ":refresh", Description: "Refresh all live data now (or press r)"},
 	{Name: "help", Aliases: []string{"?"}, Usage: ":help", Description: "Show keyboard shortcuts (or press ?)"},

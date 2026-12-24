@@ -10,7 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// Brain view = flat 2-pane browser auto-pinned to the active project Space (zero 3rd Spaces sidebar):
+// Memory view = flat 2-pane browser auto-pinned to the active project Space (zero 3rd Spaces sidebar):
 //   Notes, Files & Secret Doors │ Full Scrollable Markdown Reader + inline recent edits.
 
 type treeRow struct {
@@ -407,7 +407,7 @@ func (m Model) handleSpaceTree(msg spaceTreeMsg) (tea.Model, tea.Cmd) {
 		m.treeLoading = ""
 	}
 	if msg.err != nil {
-		m.treeErr[msg.space] = FriendlyEngineError(msg.err, "Brain")
+		m.treeErr[msg.space] = FriendlyEngineError(msg.err, "Memory")
 		return m, nil
 	}
 	tree := msg.tree
@@ -442,7 +442,7 @@ func (m Model) handleSpaceFile(msg spaceFileMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.err != nil {
-		m.fileErr[msg.key] = FriendlyEngineError(msg.err, "Brain")
+		m.fileErr[msg.key] = FriendlyEngineError(msg.err, "Memory")
 		return m, nil
 	}
 	m.fileCache[msg.key] = msg.text
@@ -454,7 +454,7 @@ func (m Model) handleSpaceDiff(msg spaceDiffMsg) (tea.Model, tea.Cmd) {
 		m.diffLoading = ""
 	}
 	if msg.err != nil {
-		m.diffCache[msg.key] = "Could not load changes: " + FriendlyEngineError(msg.err, "Brain")
+		m.diffCache[msg.key] = "Could not load changes: " + FriendlyEngineError(msg.err, "Memory")
 		return m, nil
 	}
 	m.diffCache[msg.key] = msg.text
@@ -465,9 +465,9 @@ func (m Model) handleSpaceDiff(msg spaceDiffMsg) (tea.Model, tea.Cmd) {
 func friendlyVaultError(err error) string {
 	low := strings.ToLower(err.Error())
 	if strings.Contains(low, "decrypt") {
-		return "sealed with a different master key than this Brain runs on"
+		return "sealed with a different master key than this Memory runs on"
 	}
-	return FriendlyEngineError(err, "Brain")
+	return FriendlyEngineError(err, "Memory")
 }
 
 func (m *Model) invalidateStaleSpaceTree() {

@@ -182,7 +182,7 @@ func (m *mockDataSource) ExportMarkdown(_ context.Context, space, outDir string)
 
 func (m *mockDataSource) StartEngines(_ context.Context) (string, error) {
 	m.startedEngines = true
-	return "Started Brain & Rules engines", nil
+	return "Started Memory & Rules engines", nil
 }
 
 func (m *mockDataSource) ConnectAgent(_ context.Context, agentID string) (string, error) {
@@ -399,7 +399,7 @@ func TestThreeFlatViewsZeroCryptoWarmStartAndCwdSpacePinning(t *testing.T) {
 	// AC1 & AC3: View 1 (Now) answers Q1-Q7 on one screen and contains ZERO crypto/sell/MAIN chrome.
 	nowOut := stripTestANSI(m.View().Content)
 	for _, want := range []string{
-		"1 Now", "2 Brain", "3 Rules",
+		"1 Now", "2 Memory", "3 Rules",
 		"nektar", "(this repo)",
 		"NEEDS YOU", "DRIFTED", "READY", "armed & ready",
 		"AGENTS", "Claude Code",
@@ -413,7 +413,7 @@ func TestThreeFlatViewsZeroCryptoWarmStartAndCwdSpacePinning(t *testing.T) {
 	}
 	assertZeroCryptoOrSellLeaks(t, "1 Now", nowOut)
 
-	// Switch to 2 Brain (`2`), load Space tree, notes, and full scrollable file.
+	// Switch to 2 Memory (`2`), load Space tree, notes, and full scrollable file.
 	m, _ = sendKey(m, "2")
 	next, _ = m.Update(spaceNotesMsg{space: "nektar", notes: ds.spaceNotes["nektar"]})
 	m = next.(Model)
@@ -428,10 +428,10 @@ func TestThreeFlatViewsZeroCryptoWarmStartAndCwdSpacePinning(t *testing.T) {
 	brainOut := stripTestANSI(m.View().Content)
 	for _, want := range []string{"[DRIFTED]", "CODE DRIFTED", "Secret Doors", "lines 1–"} {
 		if !strings.Contains(brainOut, want) {
-			t.Errorf("expected 2 Brain view to contain %q, got:\n%s", want, brainOut)
+			t.Errorf("expected 2 Memory view to contain %q, got:\n%s", want, brainOut)
 		}
 	}
-	assertZeroCryptoOrSellLeaks(t, "2 Brain", brainOut)
+	assertZeroCryptoOrSellLeaks(t, "2 Memory", brainOut)
 
 	// AC4: Full scrollable reader advances with J / PgDown (no 300-rune hard truncation).
 	m, _ = sendKey(m, "J")
@@ -554,8 +554,8 @@ func TestColdStartShowsIntroOnlyWhenBothDaemonsStopped(t *testing.T) {
 		t.Fatal("expected keypress to skip cold-start intro immediately")
 	}
 	offlineOut := stripTestANSI(m.View().Content)
-	if strings.Contains(offlineOut, "0 inline keys exposed") || !strings.Contains(offlineOut, "unknown — Brain stopped") {
-		t.Fatalf("expected stopped Brain to show unknown Secret Doors/Vault state, never '0 inline keys exposed', got:\n%s", offlineOut)
+	if strings.Contains(offlineOut, "0 inline keys exposed") || !strings.Contains(offlineOut, "unknown — Memory stopped") {
+		t.Fatalf("expected stopped Memory to show unknown Secret Doors/Vault state, never '0 inline keys exposed', got:\n%s", offlineOut)
 	}
 }
 
@@ -796,7 +796,7 @@ func TestLogoGridsAndPrintModeHeadlessOutput(t *testing.T) {
 	if err := RunPrint(context.Background(), ds, PrintOptions{Version: "1.3.0", Out: &buf}); err != nil {
 		t.Fatalf("RunPrint summary failed: %v", err)
 	}
-	if !strings.Contains(buf.String(), "1 Now · 2 Brain · 3 Rules") || !strings.Contains(buf.String(), "1 drifted") {
+	if !strings.Contains(buf.String(), "1 Now · 2 Memory · 3 Rules") || !strings.Contains(buf.String(), "1 drifted") {
 		t.Fatalf("unexpected RunPrint summary:\n%s", buf.String())
 	}
 

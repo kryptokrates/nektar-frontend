@@ -40,11 +40,11 @@ func run(args []string) error {
 	inlineMode := fs.Bool("inline", false, "Start in inline scrollback renderer instead of fullscreen alt-screen")
 	refresh := fs.Duration("refresh", 5*time.Second, "Background auto-refresh interval")
 
-	printShort := fs.Bool("p", false, "One-shot print/pipe mode (search Brain, verify nektarr1..., or `remember ...`)")
+	printShort := fs.Bool("p", false, "One-shot print/pipe mode (search Memory, verify nektarr1..., or `remember ...`)")
 	printLong := fs.Bool("print", false, "Alias for -p")
 	asJSON := fs.Bool("json", false, "Machine-readable JSON output (with -p)")
-	limit := fs.Int("limit", 10, "Maximum Brain matches to return (with -p)")
-	streamJSON := fs.Bool("stream-json", false, "Stream live Brain SSE events as newline-delimited JSON")
+	limit := fs.Int("limit", 10, "Maximum Memory matches to return (with -p)")
+	streamJSON := fs.Bool("stream-json", false, "Stream live Memory SSE events as newline-delimited JSON")
 	asLine := fs.Bool("line", false, "Print compact single-line status (for Claude Code /statusline or shell prompts)")
 	showVer := fs.Bool("version", false, "Print nektar-tui version")
 	showVerShort := fs.Bool("v", false, "Alias for --version")
@@ -111,12 +111,12 @@ func run(args []string) error {
 }
 
 func printUsage() {
-	fmt.Printf("nektar-tui v%s — 3-View terminal cockpit for Nektar (1 Now · 2 Brain · 3 Rules)\n\n", strings.TrimPrefix(Version, "v"))
+	fmt.Printf("nektar-tui v%s — 3-View terminal cockpit for Nektar (1 Now · 2 Memory · 3 Rules)\n\n", strings.TrimPrefix(Version, "v"))
 	fmt.Print(`Usage:
-  nektar-tui [flags]                 Open interactive cockpit (1 Now · 2 Brain · 3 Rules)
-  nektar-tui -p "<query>" [--json]   One-shot Brain search, receipt verify, remember note, or summary
+  nektar-tui [flags]                 Open interactive cockpit (1 Now · 2 Memory · 3 Rules)
+  nektar-tui -p "<query>" [--json]   One-shot Memory search, receipt verify, remember note, or summary
   nektar-tui --line                  Compact 1-line status for Claude Code /statusline or shell prompts
-  nektar-tui --stream-json           Stream live Brain activity as newline-delimited JSON
+  nektar-tui --stream-json           Stream live Memory activity as newline-delimited JSON
 
 Flags:
   --tab <view>       Initial view (now|brain|rules)

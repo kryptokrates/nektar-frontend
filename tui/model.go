@@ -102,7 +102,7 @@ type sseEventMsg struct {
 }
 
 // Model is the root Bubble Tea v2 state machine for Nektar's 3-view terminal cockpit
-// (1 Now · 2 Brain · 3 Rules) — zero nested sidebars, 0ms warm start, zero crypto chrome.
+// (1 Now · 2 Memory · 3 Rules) — zero nested sidebars, 0ms warm start, zero crypto chrome.
 type Model struct {
 	ctx               context.Context
 	cfg               Config
@@ -132,7 +132,7 @@ type Model struct {
 	showRawMangle bool
 	cursors       map[TabID]int
 
-	// 2 Brain: Space notes/files + full scrollable Markdown reader + inline history.
+	// 2 Memory: Space notes/files + full scrollable Markdown reader + inline history.
 	brainHistory      bool
 	brainRuledOutOnly bool
 	historyPath       string
@@ -169,7 +169,7 @@ type Model struct {
 	lastEscAt     time.Time
 	escArmed      bool
 
-	// Brain search (`/` — defaults to active Space, Tab toggles All Spaces).
+	// Memory search (`/` — defaults to active Space, Tab toggles All Spaces).
 	searchQuery     string
 	searchAllSpaces bool
 	searchResults   []RecallNote
@@ -564,7 +564,7 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 	m.readerScroll = 0
 	m.activeTab = TabBrain
 	if msg.err != nil {
-		m.searchErr = FriendlyEngineError(msg.err, "Brain")
+		m.searchErr = FriendlyEngineError(msg.err, "Memory")
 		m.searchResults = nil
 		return m, nil
 	}
@@ -576,7 +576,7 @@ func (m Model) handleRecallResult(msg recallResultMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleSharePreview(msg sharePreviewMsg) (tea.Model, tea.Cmd) {
 	m.proofPreviewLoading = false
 	if msg.err != nil {
-		m.proofPreviewErr = FriendlyEngineError(msg.err, "Brain")
+		m.proofPreviewErr = FriendlyEngineError(msg.err, "Memory")
 		m.proofPreview = nil
 		return m, nil
 	}
@@ -739,6 +739,6 @@ func (m Model) View() tea.View {
 	v := tea.NewView(body)
 	v.AltScreen = m.altScreen
 	v.MouseMode = tea.MouseModeNone
-	v.WindowTitle = "nektar · Brain & Rules"
+	v.WindowTitle = "nektar · Memory & Rules"
 	return v
 }
