@@ -39,7 +39,38 @@ const memoryState = {
   navIndex: -1,
   pinnedJump: false,
   moreOpen: false,
+  freshVerdicts: {},
+  freshInFlight: {},
+  freshFailed: {},
 };
+
+export function freshnessBadgeClass(badge) {
+  if (badge === "green") return "pill-ok";
+  if (badge === "red") return "pill-bad";
+  if (badge === "orange") return "pill-warn";
+  return "";
+}
+
+export function formatFreshnessVerdict(v) {
+  const statusLabels = {
+    CURRENT_AT_TIP: "Current",
+    LATEST_BATCH_UNSPENT: "Latest batch (unspent)",
+    SUPERSEDED: "Outdated",
+    CONTRADICTED: "Outdated",
+    FORGOTTEN: "Outdated",
+    NEW_BATCHES_UNWITNESSED: "Newer batch unverified",
+    EQUIVOCATION_DETECTED: "Fork conflict",
+    UNCHECKED_SNAPSHOT: "Snapshot",
+  };
+  const badgeFallback = { green: "Current", red: "Outdated", orange: "Newer batches", gray: "Snapshot" };
+  return {
+    label: statusLabels[v.status] || badgeFallback[v.badge] || v.status || "Snapshot",
+    badge: v.badge || "gray",
+    status: v.status || "UNCHECKED_SNAPSHOT",
+    summary: v.summary || "",
+    latestUtxo: v.latestUtxo || null,
+  };
+}
 
 const ANCESTOR_ORDER = [
   "refines",
@@ -440,6 +471,10 @@ function paintMemoryStage(root, sp) {
           ? firstLineSummary(f.previewText, `Note #${f.seq}`)
           : (f.sealReason || "Hidden from this viewer");
         const dom = f.domain && f.domain !== "default" ? `<span class="pill mono">${esc(f.domain)}</span>` : "";
+        const fv = memoryState.freshVerdicts[`${sp}#${f.seq}`];
+        const livePill = fv && fv.status !== "UNCHECKED_SNAPSHOT"
+          ? `<span class="pill ${freshnessBadgeClass(fv.badge)}" title="${esc(fv.summary || fv.status)}">${esc(fv.label)}</span>`
+          : "";
         return `<button type="button" class="frag-card ${isSel ? "selected" : ""} ${!f.visible && memoryState.viewerKind !== "owner" ? "sealed-dim" : ""}" data-frag-seq="${f.seq}">
           <div class="frag-top">
             <span class="frag-seq">#${f.seq}</span>
@@ -454,6 +489,7 @@ function paintMemoryStage(root, sp) {
             ${f.isAuthority ? `<span class="pill pill-amber">Pinned Rule</span>` : ""}
             ${f.authorityConflictSeq ? `<span class="pill pill-bad">Conflicts #${f.authorityConflictSeq}</span>` : ""}
             ${f.freshnessStatus === "drifted" || f.freshnessStatus === "stale" ? `<span class="pill pill-warn">${isRuledOut(f) ? "Re-check" : "Code changed"}</span>` : ""}
+            ${livePill}
             ${f.paused ? `<span class="pill pill-warn">Paused</span>` : ""}
             ${sigPills}
           </div>
@@ -595,10 +631,21 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
         ${domChip}
         ${sel.isAuthority ? `<span class="pill pill-amber">Pinned Rule</span>` : ""}
         ${sel.enforcedGate ? `<span class="pill pill-ok">Rule</span>` : ""}
-        ${(expRoot.leaf || sel.leaf) ? `<button id="br-check-fresh" type="button" class="pill explorer-crumb" title="Check Overlay Hubs + blinded SMT witness">${esc(memoryState.freshVerdicts && memoryState.freshVerdicts[`${sp}#${sel.seq}`] ? memoryState.freshVerdicts[`${sp}#${sel.seq}`].label : "Check live")}</button>` : ""}
+        ${(() => {
+          const leaf = expRoot.leaf || sel.leaf || "";
+          if (!leaf) return "";
+          const key = `${sp}#${sel.seq}`;
+          const fv = memoryState.freshVerdicts[key];
+          const inFlight = Boolean(memoryState.freshInFlight[key]);
+          const cls = fv ? freshnessBadgeClass(fv.badge) : "explorer-crumb";
+          const txt = inFlight ? "Checking…" : (fv ? fv.label : "Check live");
+          const tip = (fv && fv.summary) || "Click to re-check Overlay Hubs + latest on-chain UTXO";
+          return `<button id="br-check-fresh" type="button" class="pill ${cls}" title="${esc(tip)}">${esc(txt)}</button>`;
+        })()}
       </div>
     </div>
     <div class="md-preview-body">${bodyHTML}</div>
+    ${renderFreshnessUTXOPanel(memoryState.freshVerdicts && memoryState.freshVerdicts[`${sp}#${sel.seq}`])}
     <div class="spine-bar">
       <div class="section-sub">
         <strong>${esc(basisLabel((exp && exp.epistemicBasis) || sel.epistemicBasis))}</strong>${esc(decayNote)} · ${esc(driftDetail)}
@@ -613,6 +660,27 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
       </div>
     </div>
     ${explorerHTML}`;
+}
+
+export function renderFreshnessUTXOPanel(fv) {
+  if (!fv || !fv.latestUtxo) return "";
+  const u = fv.latestUtxo;
+  const shortHex = (s) => (s && s.length > 16 ? `${s.slice(0, 12)}…${s.slice(-4)}` : (s || "—"));
+  const stateLabel = u.unspent ? "UNSPENT" : "SPENT";
+  const hopNote = u.hops > 0 ? ` · ${u.hops} hop(s)` : "";
+  const extra = u.closedOrReanchored ? " · closed/reanchored" : (u.truncated ? " · truncated" : "");
+  return `
+    <details class="spine-bar" style="margin-top:8px">
+      <summary class="section-sub" style="cursor:pointer">
+        <strong>Latest on-chain output:</strong> ${esc(shortHex(u.txid))}:${Number(u.outputIndex || 0)} · ${esc(stateLabel)}${esc(hopNote)}${esc(extra)} (N=${Number(u.n || 0)}, size=${Number(u.size || 0)})
+      </summary>
+      <div class="section-sub mono" style="padding-top:6px;line-height:1.5;word-break:break-all">
+        <div>txid: ${esc(u.txid || "—")}:${Number(u.outputIndex || 0)}</div>
+        <div>owner: ${esc(shortHex(u.ownerPub))} · N=${Number(u.n || 0)} · size=${Number(u.size || 0)}</div>
+        <div>R: ${esc(shortHex(u.R))} · StateHash: ${esc(shortHex(u.stateHash))} · MmrRoot: ${esc(shortHex(u.mmrRoot))}</div>
+        <div style="font-family:inherit;margin-top:3px">Hashes &amp; counters only — no plaintext on-chain. Fragment status uses the blinded SMT proof when available.</div>
+      </div>
+    </details>`;
 }
 
 function renderExplorerNodeRow(curSpace, node, extraLabel = "") {
@@ -1082,33 +1150,49 @@ function bindBrainEvents(root, sp, sel, spPaused) {
       renderMemoryView();
     };
   }
+  const runFreshnessCheck = async (force, silent) => {
+    const expRoot = (exp && exp.root) || {};
+    const leafHex = expRoot.leaf || sel.leaf || "";
+    if (!leafHex) return;
+    const key = `${sp}#${sel.seq}`;
+    if (memoryState.freshInFlight[key]) return;
+    if (!force && (memoryState.freshVerdicts[key] || memoryState.freshFailed[key])) return;
+    delete memoryState.freshFailed[key];
+    memoryState.freshInFlight[key] = true;
+    const btnNow = root.querySelector("#br-check-fresh");
+    if (btnNow) btnNow.textContent = "Checking…";
+    let ok = false;
+    try {
+      const v = await apiFetch("/api/judge/v1/freshness/check", {
+        method: "POST",
+        body: {
+          shard: sp,
+          shardTag: expRoot.shardTag || "",
+          oldBatchN: Number(expRoot.batchN || sel.batchN || 0),
+          oldLeafHex: leafHex,
+          includeLatestUtxo: true,
+          force: Boolean(force),
+        },
+      });
+      memoryState.freshVerdicts[key] = formatFreshnessVerdict(v);
+      ok = true;
+      if (!silent) showToast(v.summary || v.status, v.badge === "red");
+    } catch (e) {
+      memoryState.freshFailed[key] = true;
+      if (btnNow) btnNow.textContent = "Check live";
+      if (!silent) showToast(e.message, true);
+    } finally {
+      delete memoryState.freshInFlight[key];
+      if (ok && memoryState.space === sp) renderMemoryView();
+    }
+  };
   const freshBtn = root.querySelector("#br-check-fresh");
   if (freshBtn) {
-    freshBtn.onclick = async () => {
-      const expRoot = (exp && exp.root) || {};
-      const leafHex = expRoot.leaf || sel.leaf || "";
-      if (!leafHex) return;
-      freshBtn.textContent = "Checking…";
-      try {
-        const v = await apiFetch("/api/judge/v1/freshness/check", {
-          method: "POST",
-          body: {
-            shard: sp,
-            shardTag: expRoot.shardTag || "",
-            oldBatchN: Number(expRoot.batchN || sel.batchN || 0),
-            oldLeafHex: leafHex,
-          },
-        });
-        const icons = { green: "Current", red: "Outdated", orange: "Newer batches", gray: "Snapshot" };
-        if (!memoryState.freshVerdicts) memoryState.freshVerdicts = {};
-        memoryState.freshVerdicts[`${sp}#${sel.seq}`] = { label: icons[v.badge] || v.status, status: v.status, summary: v.summary };
-        showToast(v.summary || v.status, v.badge === "red");
-        renderMemoryView();
-      } catch (e) {
-        freshBtn.textContent = "Check live";
-        showToast(e.message, true);
-      }
-    };
+    freshBtn.onclick = () => runFreshnessCheck(true, false);
+    const key = `${sp}#${sel.seq}`;
+    if (!memoryState.freshVerdicts[key] && !memoryState.freshInFlight[key] && !memoryState.freshFailed[key]) {
+      runFreshnessCheck(false, true);
+    }
   }
 }
 

@@ -15,6 +15,7 @@ import {
   refreshAll,
 } from "./app.js";
 import { renderQRCodeSVG } from "./qr.js";
+import { freshnessBadgeClass, formatFreshnessVerdict, renderFreshnessUTXOPanel } from "./memory_view.js";
 
 const HONESTY_NOTICE =
   "Receipts prove a note or rule check was recorded at that time and never altered — not whether external claims are true in the real world.";
@@ -192,12 +193,31 @@ export async function renderProofsView() {
   ).join("");
 
   const cr = proofsState.checkResult;
+  const freshnessEntries = cr && cr.freshness && typeof cr.freshness === "object"
+    ? Object.entries(cr.freshness)
+    : [];
+  const freshnessHTML = freshnessEntries.length
+    ? `<div style="width:100%;display:flex;flex-direction:column;gap:6px;margin-top:4px">
+        ${freshnessEntries.map(([ref, rawV]) => {
+          const fv = formatFreshnessVerdict(rawV || {});
+          return `<div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="mono section-sub">${esc(ref)}</span>
+              <span class="pill ${freshnessBadgeClass(fv.badge)}">${esc(fv.label)}</span>
+              <span class="section-sub">${esc(fv.summary)}</span>
+            </div>
+            ${renderFreshnessUTXOPanel(fv)}
+          </div>`;
+        }).join("")}
+      </div>`
+    : "";
   const checkOutHTML = cr
     ? `<div class="banner ${cr.ok ? "banner-ok" : "banner-err"}" style="align-items:flex-start;flex-direction:column;gap:8px">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="pill ${cr.ok ? "pill-ok" : "pill-bad"}">${cr.ok ? "Valid Receipt" : "Invalid or Altered"}</span>
           <span>${cr.ok ? "Signature and record hash verified offline on your machine." : "This receipt could not be verified."}</span>
         </div>
+        ${freshnessHTML}
         ${cr.detail ? `<details class="tech-details" style="width:100%"><summary>Verification details</summary><pre style="margin:6px 0 0;white-space:pre-wrap;font-size:12px">${esc(cr.detail)}</pre></details>` : ""}
       </div>`
     : `<div class="section-sub">${esc(preview?.truthNote || HONESTY_NOTICE)}</div>`;
@@ -280,9 +300,14 @@ export async function renderProofsView() {
     renderProofsView();
     try {
       const r = await apiFetch("/api/host/verify", { method: "POST", body: { input: val } });
-      proofsState.checkResult = { ok: Boolean(r.ok), detail: r.detail || "" };
+      let freshness = null;
+      if (r.ok && val.startsWith("nektarr1.")) {
+        const live = await apiFetch(`/api/judge/v1/verify/${encodeURIComponent(val)}`).catch(() => null);
+        if (live && live.freshness) freshness = live.freshness;
+      }
+      proofsState.checkResult = { ok: Boolean(r.ok), detail: r.detail || "", freshness };
     } catch (e) {
-      proofsState.checkResult = { ok: false, detail: e.message };
+      proofsState.checkResult = { ok: false, detail: e.message, freshness: null };
     } finally {
       proofsState.checking = false;
       renderProofsView();
@@ -446,7 +471,6 @@ async function renderCreatorOraclesView(root) {
           ["publish", `Publish Fragments (${sp})`],
           ["discover", "Discover & Trusted Mounts"],
           ["selling", `Active Oracles (${(state.wallet.selling || []).length})`],
-          ["pools", "3-Payer Anti-Poisoning Pools"],
           ["wallet", `Wallet & SpendGuard (${formatSats(state.judge.balanceSats || 0)})`],
         ].map(([id, lbl]) => `<button type="button" class="seg-btn ${sub === id ? "active" : ""}" data-or-tab="${id}">${esc(lbl)}</button>`).join("")}
       </div>
@@ -553,12 +577,6 @@ async function renderCreatorOraclesView(root) {
         renderCreatorOraclesView(root);
       };
     });
-  } else if (sub === "pools") {
-    const pool = await apiFetch("/api/judge/v1/pool/submissions").catch(() => ({ submissions: [] }));
-    pane.innerHTML = `<div class="stack-list">${
-      (pool.submissions || []).map((s) => `<div class="list-row"><div><strong>${esc(s.title || s.id)}</strong><div class="section-sub">Status: ${esc(s.status || "quarantined")} · Independent Payers: ${(s.endorsements || []).length}/3</div></div></div>`).join("") ||
-      `<div class="empty-quiet">No community pool submissions in local 3-payer anti-poisoning quarantine.</div>`
-    }</div>`;
   } else {
     const addr = state.judge.fundAddress || "";
     const sg = state.judge.spendGuard || {};

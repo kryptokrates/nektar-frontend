@@ -54,10 +54,6 @@ const PLAIN_PACK_COPY = {
     title: "Spend Guard",
     desc: "Protects wallet files and recovery seeds, and enforces spending caps.",
   },
-  community_md_pool: {
-    title: "Shared Pack Safety",
-    desc: "Blocks poisoned prompts and hidden secrets in shared or imported notes.",
-  },
 };
 
 function plainPackInfo(p) {
