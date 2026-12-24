@@ -150,6 +150,7 @@ function buildUnifiedEvents() {
       badge,
       cls,
       tab: "memory",
+      shard: a.shard || "",
       seq: a.seq || 0,
       source: "memory",
     });
@@ -728,9 +729,21 @@ function renderLivePulse(el, filterBarEl, cntEl) {
     const item = grouped[Number(row.dataset.pulseIdx)];
     row.onclick = () => {
       if (item.tab === "law") switchTab("law");
-      else if (["Public", "Working Memory", "Locked Vault"].includes(item.zone)) {
-        switchTab("memory", item.seq ? { selectSeq: item.seq, zone: item.zone } : { zone: item.zone });
-      } else switchTab("memory", item.seq ? { selectSeq: item.seq } : {});
+      else {
+        if (item.shard && item.shard !== "*") {
+          state.activeSpace = item.shard;
+          state.spaceUserSelected = true;
+          const spSel = document.getElementById("space-select");
+          if (spSel && Array.from(spSel.options).some((o) => o.value === item.shard)) {
+            spSel.value = item.shard;
+          }
+        }
+        if (["Public", "Working Memory", "Locked Vault"].includes(item.zone)) {
+          switchTab("memory", item.seq ? { selectSeq: item.seq, zone: item.zone } : { zone: item.zone });
+        } else {
+          switchTab("memory", item.seq ? { selectSeq: item.seq } : {});
+        }
+      }
     };
   });
 }

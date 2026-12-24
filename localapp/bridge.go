@@ -90,7 +90,6 @@ func newBridgeServer(cfg Config) (*bridgeServer, error) {
 	mux.HandleFunc("/api/host/pack", b.withSession(b.handleApplyPack))
 	mux.HandleFunc("/api/host/test-rule", b.withSession(b.handleTestRule))
 	mux.HandleFunc("/api/host/connect-agent", b.withSession(b.handleConnectAgent))
-	mux.HandleFunc("/api/host/proof", b.withSession(b.handleProofAction))
 	mux.HandleFunc("/api/host/handoff", b.withSession(b.handleHandoffAction))
 	mux.HandleFunc("/api/host/export-md", b.withSession(b.handleExportMarkdown))
 	mux.HandleFunc("/api/host/verify", b.withSession(b.handleVerifyUX))
@@ -464,37 +463,6 @@ func (b *bridgeServer) handleConnectAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	detail, err := b.cfg.ConnectAgent(r.Context(), req.AgentID)
-	if err != nil {
-		writeBridgeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
-}
-
-func (b *bridgeServer) handleProofAction(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		CopyPR bool   `json:"copyPr"`
-		Space  string `json:"space"`
-	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
-	if req.CopyPR {
-		if b.cfg.CopyPRProof == nil {
-			writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("PR proof handler unavailable"))
-			return
-		}
-		detail, err := b.cfg.CopyPRProof(r.Context(), req.Space)
-		if err != nil {
-			writeBridgeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
-		return
-	}
-	if b.cfg.OpenProofCard == nil {
-		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("proof handler unavailable"))
-		return
-	}
-	detail, err := b.cfg.OpenProofCard(r.Context())
 	if err != nil {
 		writeBridgeErr(w, http.StatusBadRequest, err)
 		return

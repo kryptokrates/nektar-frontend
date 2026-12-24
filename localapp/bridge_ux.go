@@ -20,7 +20,7 @@ func (b *bridgeServer) registerUXHostRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/host/gate-events", b.withSessionQuery(b.handleHostGateEvents))
 }
 
-// handleVerifyUX verifies nektarr1.* tokens or in-memory drag-and-drop (.proof.html, .receipt.json, .zip) payloads
+// handleVerifyUX verifies nektarr1.* tokens or in-memory drag-and-drop (.receipt.json, lawbook .json) payloads
 // without prompting the user for local filesystem paths.
 func (b *bridgeServer) handleVerifyUX(w http.ResponseWriter, r *http.Request) {
 	var req struct {

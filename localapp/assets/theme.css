@@ -1,5 +1,5 @@
 /* Nektar Espresso & Honey — Startpage-Unified Native Control Panel (1040×720)
- * 1:1 visual parity with site/site.css (nektar.run) & offline .proof.html Proof Cards.
+ * 1:1 visual parity with site/site.css (nektar.run).
  * 100% offline-bundled SIL-OFL subset WOFF2 typography (zero external font requests).
  */
 @font-face {
@@ -660,6 +660,148 @@ code, pre, .mono {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Interactive Fragment Explorer Panel */
+.explorer-panel {
+  padding: 14px 18px 16px;
+  background: var(--bg-deep);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.explorer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.explorer-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.explorer-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.explorer-crumb {
+  cursor: pointer;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+}
+.explorer-crumb.active {
+  background: var(--amber-soft);
+  border-color: var(--amber-line);
+  color: var(--amber);
+}
+.explorer-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+  padding: 11px 13px;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.explorer-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.explorer-k {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mut2);
+}
+.explorer-v {
+  font-size: 12px;
+  color: var(--ink2);
+  overflow-wrap: anywhere;
+}
+.explorer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.explorer-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.explorer-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mut);
+  letter-spacing: 0.02em;
+}
+.explorer-node-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.explorer-node-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 11px;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+.explorer-node-btn:hover:not(:disabled) {
+  border-color: var(--amber-line);
+  background: var(--surf2);
+}
+.explorer-node-btn:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.explorer-node-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.explorer-node-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.explorer-node-snippet {
+  font-size: 12px;
+  color: var(--mut);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.explorer-receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  flex-wrap: wrap;
 }
 
 /* Startpage .flow Animated Gate Stage (Rules Tab) */

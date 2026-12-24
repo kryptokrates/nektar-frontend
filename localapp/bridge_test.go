@@ -153,10 +153,10 @@ func TestBridgeSessionAuthHostGuardAndLoopbackProxy(t *testing.T) {
 	}
 
 	code, vOut := doAuth(http.MethodPost, "/api/host/verify", map[string]any{
-		"filename":      "card.proof.html",
-		"payloadBase64": base64.StdEncoding.EncodeToString([]byte("<html>proof</html>")),
+		"filename":      "verdict.receipt.json",
+		"payloadBase64": base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`)),
 	})
-	if code != http.StatusOK || vOut["ok"] != true || vOut["detail"] != "verified:card.proof.html" {
+	if code != http.StatusOK || vOut["ok"] != true || vOut["detail"] != "verified:verdict.receipt.json" {
 		t.Fatalf("expected in-memory /api/host/verify to succeed without path prompt, got code=%d out=%+v", code, vOut)
 	}
 }

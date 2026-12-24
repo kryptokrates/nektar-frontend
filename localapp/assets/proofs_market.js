@@ -212,7 +212,6 @@ export async function renderProofsView() {
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button id="pf-copy-receipt" class="primary-btn sm" type="button">${proofsState.issuing ? "Signing…" : "Copy Receipt"}</button>
-          <button id="pf-copy-pr" class="ghost-btn sm" type="button">Copy for GitHub PR</button>
         </div>
       </div>
       <div class="proof-card-body">
@@ -321,15 +320,6 @@ export async function renderProofsView() {
     } finally {
       proofsState.issuing = false;
       renderProofsView();
-    }
-  };
-
-  root.querySelector("#pf-copy-pr").onclick = async () => {
-    try {
-      const r = await apiFetch("/api/host/proof", { method: "POST", body: { copyPr: true, space: sp } });
-      showToast(r.detail || "Copied GitHub PR proof to clipboard");
-    } catch (e) {
-      showToast(e.message, true);
     }
   };
 
@@ -447,7 +437,7 @@ async function renderCreatorOraclesView(root) {
       <div class="section-head">
         <div>
           <strong>Creator Expansion · Live Pay-Per-Answer BRC-105 Oracles</strong>
-          <div class="section-sub">Zero <code>.zip</code> copy-piracy: raw fragments stay on your machine; buyers only receive matched <code>[Public]</code> answers + <code>nektarr1.*</code> receipts.</div>
+          <div class="section-sub">Raw fragments stay on your machine; buyers only receive matched <code>[Public]</code> answers + <code>nektarr1.*</code> receipts.</div>
         </div>
         <button id="or-back" class="ghost-btn sm" type="button">← Live</button>
       </div>

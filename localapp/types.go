@@ -88,8 +88,6 @@ type Config struct {
 	StopEngines      func(ctx context.Context) (string, error)
 	SetMode          func(ctx context.Context, mode RuleMode, arg string) (string, error)
 	ApplyPack        func(ctx context.Context, packID string) (string, error)
-	OpenProofCard    func(ctx context.Context) (string, error)
-	CopyPRProof      func(ctx context.Context, space string) (string, error)
 	CopyHandoffSpace func(ctx context.Context, space string) (string, error)
 	ExportMarkdown   func(ctx context.Context, space, outDir string) (string, error)
 	ConnectAgent     func(ctx context.Context, agentID string) (string, error)
