@@ -5,51 +5,18 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
-
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - name: Vet and Test
+      - name: Vet, Test, and Build localapp
         run: |
-          go vet ./...
-          go test -race -count=1 ./...
-      - name: Build cross-platform archives and SHA256SUMS
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          VER="${TAG#v}"
-          mkdir -p dist
-          build_unix() {
-            local os="$1" arch="$2"
-            local stage="dist/stage-${os}-${arch}"
-            mkdir -p "$stage"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o "${stage}/nektar-tui" ./cmd/nektar-tui
-            tar -czf "dist/nektar-tui-${os}-${arch}.tar.gz" -C "$stage" nektar-tui
-            rm -rf "$stage"
-          }
-          build_unix linux amd64
-          build_unix linux arm64
-          build_unix darwin arm64
-          build_unix darwin amd64
-
-          mkdir -p dist/stage-windows-amd64
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o dist/stage-windows-amd64/nektar-tui.exe ./cmd/nektar-tui
-          (cd dist/stage-windows-amd64 && zip -q "../nektar-tui-windows-amd64.zip" nektar-tui.exe)
-          rm -rf dist/stage-windows-amd64
-
-          (cd dist && sha256sum nektar-tui-*.tar.gz nektar-tui-*.zip > SHA256SUMS)
-          cat dist/SHA256SUMS
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" dist/nektar-tui-*.tar.gz dist/nektar-tui-*.zip dist/SHA256SUMS \
-            --title "nektar-tui ${GITHUB_REF_NAME}" \
-            --generate-notes
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./localapp
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./localapp
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./localapp
