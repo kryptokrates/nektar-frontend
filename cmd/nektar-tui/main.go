@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kryptokrates/nektar-tui/tui"
+	"github.com/kryptokrates/nektar-frontend/tui"
 )
 
 // Version is overridden at release build time via -ldflags "-X main.Version=vX.Y.Z".

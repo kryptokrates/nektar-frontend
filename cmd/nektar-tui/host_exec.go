@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/kryptokrates/nektar-tui/tui"
+	"github.com/kryptokrates/nektar-frontend/tui"
 )
 
 func detectLocalArmedClients(homeOverride string) []string {

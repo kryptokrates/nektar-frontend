@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kryptokrates/nektar-tui/tui"
+	"github.com/kryptokrates/nektar-frontend/tui"
 )
 
 func TestInteractiveRefusesNonTTYWithoutHanging(t *testing.T) {

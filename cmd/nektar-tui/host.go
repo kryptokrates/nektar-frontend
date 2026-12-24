@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kryptokrates/nektar-tui/tui"
+	"github.com/kryptokrates/nektar-frontend/tui"
 )
 
 type localDaemonInfo struct {
