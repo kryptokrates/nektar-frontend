@@ -82,17 +82,22 @@ function friendlyActionVerb(kind) {
 
 const HL_QUESTIONS = new Set(["what", "how", "why", "where", "who", "which", "does", "is", "are", "explain", "describe"]);
 const HL_AGENTS = new Set(["hermes", "openclaw", "claude", "cursor", "codex", "gemini", "cron-worker", "chat-agent", "antigravity", "copilot", "windsurf", "aider", "devin", "goose"]);
-const HL_CHAIN_CUES = new Set(["if", "when", "whenever", "while", "during", "after", "once", "then", "unless", "without", "until", "assuming", "overnight"]);
+const HL_CHAIN_CUES = new Set(["if", "when", "whenever", "while", "during", "before", "after", "once", "then", "unless", "without", "until", "assuming", "overnight"]);
 const HL_SPACE_STOPS = new Set(["all", "my", "the", "any", "public", "memory", "vault", "main", "master", "release", "branch", "approval", "funds", "background", "production"]);
 const HL_CURRENCIES = new Set(["eur", "euro", "euros", "usd", "dollar", "dollars", "buck", "bucks", "chf", "franc", "francs", "gbp", "pound", "pounds", "sat", "sats", "satoshi", "satoshis", "bsv"]);
+const HL_ACTION_VERBS = new Set([
+  "run", "runs", "running", "exec", "execs", "execute", "executes", "read", "reads", "reading", "inspect",
+  "edit", "edits", "editing", "write", "writes", "writing", "modify", "modifying", "overwrite",
+  "delete", "deletes", "deleting", "remove", "removes", "erase", "purge", "unlock", "unlocking", "decrypt",
+  "visit", "visits", "visiting", "browse", "browses", "browsing", "connect", "connects", "spend", "spending",
+  "access", "accesses", "accessing", "open", "opens", "opening", "touch", "touches", "touching", "contact", "contacts", "look", "looks", "looking",
+]);
+const HL_DETERMINERS = new Set(["the", "a", "an", "any", "my", "our", "your", "this", "that", "folder", "file", "directory"]);
 const HL_VERBS = new Set([
   "block", "blocks", "blocking", "forbid", "forbids", "forbidden", "never", "ban", "bans", "prevent", "prevents",
   "stop", "stops", "disallow", "deny", "prohibit", "prohibited", "disable", "freeze", "protect", "protects",
   "lock", "locks", "cap", "caps", "limit", "limits", "airgap", "offline", "read-only", "readonly", "append-only",
-  "run", "runs", "running", "exec", "execs", "execute", "executes", "read", "reads", "reading", "inspect",
-  "edit", "edits", "editing", "write", "writes", "writing", "modify", "modifying", "overwrite",
-  "delete", "deletes", "deleting", "remove", "removes", "erase", "purge", "unlock", "unlocking", "decrypt",
-  "visit", "visits", "visiting", "browse", "browses", "browsing", "connect", "connects", "spend", "spending", "internet",
+  "internet", ...HL_ACTION_VERBS,
 ]);
 const HL_TLDS = new Set(["site", "com", "org", "io", "net", "dev", "app", "ai", "cloud", "xyz", "uk", "finance", "local", "onion"]);
 const HL_EXTS = new Set(["md", "env", "json", "yaml", "yml", "key", "sh", "py", "go", "pem", "sqlite", "sql", "lock", "toml", "tf", "tfvars", "tfstate", "sum", "mod"]);
@@ -190,7 +195,12 @@ function computeLocalHighlights(raw, serverHighlights) {
     const n2 = toks[i + 2];
 
     if (HL_AGENTS.has(t.lower)) {
-      spans.push({ start: t.start, end: t.end, role: "who" });
+      let prevIdx = i - 1;
+      while (prevIdx >= 0 && HL_DETERMINERS.has(toks[prevIdx].lower)) prevIdx--;
+      const prevTok = prevIdx >= 0 ? toks[prevIdx] : null;
+      const afterPatientPrep = prevTok && (prevTok.lower === "to" || prevTok.lower === "into" || prevTok.lower === "from") && prevIdx > 0 && HL_ACTION_VERBS.has(toks[prevIdx - 1].lower);
+      const isPatient = Boolean((prevTok && HL_ACTION_VERBS.has(prevTok.lower)) || afterPatientPrep);
+      spans.push({ start: t.start, end: t.end, role: isPatient ? "what" : "who" });
       continue;
     }
     if (t.lower.startsWith("@") && t.lower.length > 1) {
