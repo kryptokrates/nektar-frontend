@@ -1886,3 +1886,87 @@ button.ta-g-scope:hover { color: var(--ink); }
   color: var(--mut2);
   font-weight: 400;
 }
+
+/* Quiet Monitored Agents Chip, Popover & Guided Suggestion Chips */
+.ta-backends-mount { position: relative; display: inline-flex; align-items: center; }
+.ta-agents-wrap { position: relative; display: inline-flex; align-items: center; }
+.ta-agents-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-deep);
+  color: var(--mut);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 130ms var(--ease), color 130ms var(--ease);
+}
+.ta-agents-chip:hover,
+.ta-agents-chip.is-open { border-color: var(--line2); color: var(--ink); }
+.ta-agents-chip.is-muted { cursor: default; opacity: 0.7; }
+.ta-agent-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 320px;
+  max-width: 390px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  background: var(--surf);
+  border: 1px solid var(--line2);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ta-agent-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.ta-agent-list { display: flex; flex-direction: column; gap: 6px; }
+.ta-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.ta-agent-name { font-weight: 500; color: var(--ink); white-space: nowrap; }
+.ta-agent-state { color: var(--mut); font-size: 11.5px; margin-left: auto; text-align: right; }
+
+.ta-suggest-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ta-suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--mut);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 130ms var(--ease), color 130ms var(--ease);
+}
+.ta-suggest-chip:hover { color: var(--ink); border-color: var(--line2); }
+.ta-suggest-chip.is-who:hover { border-color: var(--role-who); }
+.ta-suggest-chip.is-cond:hover { border-color: var(--role-cond); }
+.ta-suggest-chip.is-what:hover { border-color: var(--role-what); }
+.ta-suggest-chip.is-where:hover { border-color: var(--role-where); }
