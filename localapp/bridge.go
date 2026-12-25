@@ -435,10 +435,20 @@ func (b *bridgeServer) handleApplyPack(w http.ResponseWriter, r *http.Request) {
 func (b *bridgeServer) handleTestRule(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Space string `json:"space"`
+		Tool  string `json:"tool"`
 		Input string `json:"input"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
 		writeBridgeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if b.cfg.TestRuleWithTool != nil {
+		res, err := b.cfg.TestRuleWithTool(r.Context(), req.Space, req.Tool, req.Input)
+		if err != nil {
+			writeBridgeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
 		return
 	}
 	if b.cfg.TestRule == nil {

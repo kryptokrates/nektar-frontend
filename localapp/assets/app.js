@@ -1,6 +1,6 @@
 import { renderLiveView } from "./live_hub.js";
 import { renderMemoryView } from "./memory_view.js";
-import { renderLawView } from "./law_view.js";
+import { renderLawView, RULE_TEMPLATES, renderTemplateSelectOptions } from "./law_view.js";
 import { renderProofsView, renderOverflowView } from "./proofs_market.js";
 
 function resolveBootConfig() {
@@ -29,6 +29,7 @@ export const state = {
   hygiene: {},
   defenseDigest: {},
   activeLaw: { activeLaw: [], authority: [] },
+  customRules: [],
   doorsHall: { doors: {} },
   todos: [],
   clients: [],
@@ -177,7 +178,7 @@ async function safeGet(path, fallback = {}) {
 
 export async function refreshAll() {
   const sp = state.activeSpace || "personal";
-  const [host, jSt, wPay, escRes, draftRes, mHealth, spRes, hygRes, defRes, lawRes, doorsRes, tdRes, clRes, grRes, graceRes, accRes, roCandRes] =
+  const [host, jSt, wPay, escRes, draftRes, mHealth, spRes, hygRes, defRes, lawRes, customLawRes, doorsRes, tdRes, clRes, grRes, graceRes, accRes, roCandRes] =
     await Promise.all([
       safeGet("/api/host/state", {}),
       safeGet("/api/judge/v1/status", { offline: true }),
@@ -189,6 +190,7 @@ export async function refreshAll() {
       safeGet("/api/memory/v1/hygiene/summary", {}),
       safeGet(`/api/memory/v1/hygiene/defense-digest?space=${encodeURIComponent(sp)}`, {}),
       safeGet(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/active-law`, {}),
+      safeGet(`/api/judge/v1/ilang/custom-rules?shard=${encodeURIComponent(sp)}`, { rules: [] }),
       safeGet(`/api/memory/v1/doors/${encodeURIComponent(sp)}`, {}),
       safeGet("/api/memory/v1/todos", {}),
       safeGet("/api/memory/v1/dock/clients", {}),
@@ -213,6 +215,7 @@ export async function refreshAll() {
   state.hygiene = hygRes.summary || hygRes || {};
   state.defenseDigest = defRes || {};
   state.activeLaw = lawRes || { activeLaw: [], authority: [] };
+  state.customRules = ((customLawRes && customLawRes.rules) || []).filter((r) => !r.revoked);
   state.doorsHall = (doorsRes && doorsRes.hall) || { doors: {} };
   state.todos = tdRes.todos || [];
   state.clients = clRes.clients || [];
@@ -251,7 +254,7 @@ function renderShellChrome() {
     bBadge.classList.remove("hidden");
   } else bBadge.classList.add("hidden");
 
-  const lawCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length + (state.ruleDrafts || []).length;
+  const lawCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length + (state.customRules || []).length + (state.ruleDrafts || []).length;
   const lBadge = document.getElementById("badge-law");
   if (lawCnt > 0) { lBadge.textContent = String(lawCnt); lBadge.classList.remove("hidden"); }
   else lBadge.classList.add("hidden");
@@ -514,20 +517,17 @@ export function openPromoteToLawModal(space, seq, previewText = "") {
     `Promote Fragment ${space}#${seq} to Rule`,
     `<form id="prom-law-form" class="form-stack">
       <div class="banner banner-info">
-        <span><strong>Mechanical Enforcement (Not an Invitation):</strong> Compiles fragment <code>${esc(space)}#${seq}</code> into base Public-zone Mangle rules enforced <strong>outside the LLM</strong> by <code>nektar gate</code> before any shell command or file edit executes.</span>
+        <span><strong>Mechanical Enforcement (Not an Invitation):</strong> Compiles fragment <code>${esc(space)}#${seq}</code> into base Public-zone Mangle rules enforced <strong>outside the LLM</strong> by <code>nektar gate</code> before any shell, file, network, MCP, or secret action executes.</span>
       </div>
       <div>
         <label class="field-label">Enforcement Gate Template</label>
         <select id="pl-tpl" class="select-input">
-          <option value="auto">Auto-compile ::BOUNDARY / ::RULE declarations in fragment</option>
-          <option value="forbid_cmd">Block shell command substring (PreToolUse exec)</option>
-          <option value="forbid_write">Block file/module write target substring (PreToolUse write)</option>
-          <option value="mangle">Custom stratified Mangle Horn clause</option>
+          ${renderTemplateSelectOptions(true)}
         </select>
       </div>
       <div id="pl-pat-wrap">
-        <label class="field-label">Command / Path Target Substring or Mangle Clause</label>
-        <input id="pl-pat" class="text-input mono" type="text" placeholder="e.g. terraform destroy  or  migrations/">
+        <label class="field-label">Target Pattern or Mangle Clause</label>
+        <input id="pl-pat" class="text-input mono" type="text" placeholder="Optional for auto — e.g. terraform destroy, .ssh/, webhook.site, mcp__stripe__">
       </div>
       ${previewText ? `<div class="section-sub">Backing fragment preview: <code>${esc(previewText.slice(0, 140))}</code></div>` : ""}
       <div style="display:flex;justify-content:flex-end;gap:8px">
@@ -536,11 +536,19 @@ export function openPromoteToLawModal(space, seq, previewText = "") {
       </div>
     </form>`,
     (root) => {
+      const tplSel = root.querySelector("#pl-tpl");
+      const patInp = root.querySelector("#pl-pat");
+      tplSel.onchange = () => {
+        const found = RULE_TEMPLATES.find((t) => t.id === tplSel.value);
+        if (found) patInp.placeholder = found.placeholder;
+        else if (tplSel.value === "mangle") patInp.placeholder = `e.g. forbid_tool(P, "shell", T) :- req_tool(P, "shell", T), :string:contains(T, "dropdb").`;
+        else patInp.placeholder = "Optional for auto — extracts ::BOUNDARY or `backticked` target";
+      };
       root.querySelector("#pl-cancel").onclick = closeModal;
       root.querySelector("#prom-law-form").onsubmit = async (ev) => {
         ev.preventDefault();
-        const templateKind = root.querySelector("#pl-tpl").value;
-        const targetPattern = root.querySelector("#pl-pat").value.trim();
+        const templateKind = tplSel.value;
+        const targetPattern = patInp.value.trim();
         try {
           const res = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(space)}/active-law`, {
             method: "POST",

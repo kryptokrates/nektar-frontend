@@ -51,6 +51,7 @@ type DisciplineInfo struct {
 // RuleTestResult captures a dry-run check of a command or query against active Rules.
 type RuleTestResult struct {
 	Input     string `json:"input"`
+	Tool      string `json:"tool,omitempty"`
 	Space     string `json:"space"`
 	Verdict   string `json:"verdict"`
 	Reason    string `json:"reason"`
@@ -92,6 +93,7 @@ type Config struct {
 	ExportMarkdown   func(ctx context.Context, space, outDir string) (string, error)
 	ConnectAgent     func(ctx context.Context, agentID string) (string, error)
 	TestRule         func(ctx context.Context, space, input string) (RuleTestResult, error)
+	TestRuleWithTool func(ctx context.Context, space, tool, input string) (RuleTestResult, error)
 	VerifyToken      func(ctx context.Context, token string) (string, error)
 	VerifyPayload    func(ctx context.Context, filename string, rawBytes []byte, textInput string) (string, error)
 	GlassWall        *GlassWallHost

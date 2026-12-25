@@ -160,3 +160,86 @@ func TestBridgeSessionAuthHostGuardAndLoopbackProxy(t *testing.T) {
 		t.Fatalf("expected in-memory /api/host/verify to succeed without path prompt, got code=%d out=%+v", code, vOut)
 	}
 }
+
+func TestBridgeTestRuleWithToolAndEmbeddedEightTemplates(t *testing.T) {
+	var gotTool, gotInput, gotSpace string
+	b, err := newBridgeServer(Config{
+		Version: "1.3.0-test",
+		Network: "main",
+		DataDir: t.TempDir(),
+		CWD:     t.TempDir(),
+		TestRuleWithTool: func(_ context.Context, space, tool, input string) (RuleTestResult, error) {
+			gotSpace, gotTool, gotInput = space, tool, input
+			return RuleTestResult{
+				Input:   input,
+				Tool:    tool,
+				Space:   space,
+				Verdict: "DENIED",
+				Reason:  "Blocked MCP server stripe",
+				Receipt: "nektarr1.test",
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("newBridgeServer: %v", err)
+	}
+	defer b.close()
+
+	cli := &http.Client{}
+	respJS, err := cli.Get(b.baseURL + "/law_view.js")
+	if err != nil {
+		t.Fatalf("GET /law_view.js: %v", err)
+	}
+	rawJS, _ := io.ReadAll(respJS.Body)
+	_ = respJS.Body.Close()
+	jsText := string(rawJS)
+	for _, want := range []string{
+		"forbid_cmd", "forbid_write", "forbid_read", "forbid_delete",
+		"forbid_network", "forbid_mcp", "forbid_door", "forbid_untrusted_memory",
+		"/api/judge/v1/ilang/custom-rules",
+	} {
+		if !strings.Contains(jsText, want) {
+			t.Fatalf("embedded law_view.js missing %q", want)
+		}
+	}
+	if strings.Contains(jsText, "action:${action}") {
+		t.Fatal("regression: law_view.js still emits broken action:${action} in buildTemplateILang")
+	}
+
+	var buf bytes.Buffer
+	_ = json.NewEncoder(&buf).Encode(map[string]any{
+		"space": "project/nektar",
+		"tool":  "mcp",
+		"input": "mcp__stripe__create_refund",
+	})
+	req, _ := http.NewRequest(http.MethodPost, b.baseURL+"/api/host/test-rule", &buf)
+	req.Header.Set(sessionHeaderName, b.sessionTok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/host/test-rule: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK || gotTool != "mcp" || gotInput != "mcp__stripe__create_refund" || gotSpace != "project/nektar" {
+		t.Fatalf("unexpected TestRuleWithTool dispatch: code=%d space=%q tool=%q input=%q", resp.StatusCode, gotSpace, gotTool, gotInput)
+	}
+
+	// Verify simplified 2-part Proofs tab is embedded cleanly (no legacy Proof Card or duplicate Memory Activity).
+	respProofs, err := cli.Get(b.baseURL + "/proofs_market.js")
+	if err != nil {
+		t.Fatalf("GET /proofs_market.js: %v", err)
+	}
+	rawProofs, _ := io.ReadAll(respProofs.Body)
+	_ = respProofs.Body.Close()
+	proofsJS := string(rawProofs)
+	for _, want := range []string{"Verify a receipt", "Your receipts", "/view-as", "payloadBase64", "humanizeRuleSummary"} {
+		if !strings.Contains(proofsJS, want) {
+			t.Fatalf("embedded proofs_market.js missing %q", want)
+		}
+	}
+	for _, legacy := range []string{"Proof Card ·", "Recent Memory Activity", "Kept Private on Your Machine"} {
+		if strings.Contains(proofsJS, legacy) {
+			t.Fatalf("regression: embedded proofs_market.js still contains legacy %q", legacy)
+		}
+	}
+}
