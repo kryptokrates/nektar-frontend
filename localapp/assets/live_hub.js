@@ -107,6 +107,12 @@ function collectConnectedAgents(nowMs) {
   return list;
 }
 
+function isInternalSystemMeta(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  return s.startsWith("__") || s.startsWith("shard:__") || /(?:^|[\s:/|#])__[a-z0-9_]+__/i.test(s);
+}
+
 function buildUnifiedEvents() {
   const events = [];
   const seenGate = new Set();
@@ -114,6 +120,7 @@ function buildUnifiedEvents() {
   for (const g of state.host.gate || []) {
     const blocked = String(g.decision || "").toUpperCase() === "BLOCKED";
     const why = String(g.why || g.ruleSpace || g.category || "Rules");
+    if (isInternalSystemMeta(why) || isInternalSystemMeta(g.ruleSpace)) continue;
     const ts = Number(g.atUnix || 0) * 1000;
     const ag = normAgentID(g.agent || "gate");
     const badge = blocked ? "DENIED" : "PROVEN";
@@ -133,7 +140,8 @@ function buildUnifiedEvents() {
   }
 
   for (const a of state.accessLog || []) {
-    const fragRef = a.seq ? `${a.shard}#${a.seq}` : (a.shard || "brain");
+    if (isInternalSystemMeta(a.shard)) continue;
+    const fragRef = a.seq ? `${a.shard}#${a.seq}` : (a.shard || "memory");
     const op = String(a.op || "recall").toLowerCase();
     let zone = "Working Memory";
     let badge = op.toUpperCase();
@@ -157,8 +165,10 @@ function buildUnifiedEvents() {
   }
 
   for (const ev of state.liveEvents || []) {
+    if (isInternalSystemMeta(ev.label) || isInternalSystemMeta(ev.topic)) continue;
     if (ev.source === "gate" && seenGate.has(`${ev.ts}|${ev.agent}|${ev.label}`)) continue;
     const badge = String(ev.badge || "EVENT").toUpperCase();
+    if (badge === "FRAGMENT_COMMITTED" && (ev.agent === "judge" || ev.source === "judge")) continue;
     let cls = "";
     if (badge === "DENIED" || badge === "BLOCKED") cls = "pill-bad";
     else if (badge === "PROVEN" || badge === "SAVED") cls = "pill-ok";
@@ -193,7 +203,7 @@ export function renderLiveView() {
   const lockedCnt = Number(h.lockedVaultNotes || 0);
   const totalFrags = publicCnt + workingCnt + lockedCnt;
   const doorsCnt = Object.keys((state.doorsHall && state.doorsHall.doors) || {}).length;
-  const lawCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length;
+  const lawCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length + (state.customRules || []).length;
 
   const dig = state.defenseDigest || {};
   const gateBlocked24h = (state.host.gate || []).filter(
@@ -242,7 +252,7 @@ export function renderLiveView() {
   ];
 
   const rowStep = 64;
-  const topPad = 62;
+  const topPad = 28;
   const bottomPad = 24;
   const maxRows = Math.max(Math.max(1, leftNodes.length), rightNodes.length);
   const innerH = Math.max(226, (maxRows - 1) * rowStep + 56);
@@ -282,24 +292,10 @@ export function renderLiveView() {
     return centerY - span / 2 + idx * 70 - 26;
   };
 
-  const onlineLabel = state.judge.online && state.memory.online
-    ? "Protected · Memory & Rules"
-    : state.host.booting ? "Starting engines…" : "Stopped";
-
   root.innerHTML = `
     <section class="stage">
-      <div class="stage-head">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="pill ${state.judge.online && state.memory.online ? "pill-ok" : "pill-warn"}">${esc(onlineLabel)}</span>
-          <span class="section-sub mono">${esc(sp)} · ${agents.length} agent(s) · ${totalFrags} fragment(s) · ${lawCnt} rule(s)</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px">
-          <span class="section-sub">${state.host.offline ? "Offline mode" : "Live SSE (Memory + Rules)"} · v${esc(state.host.version || "")}</span>
-        </div>
-      </div>
-
       <div class="dia-wrap" aria-label="Interactive Nektar Hub">
-        <svg class="dia" viewBox="0 16 1000 ${vbHeight}" role="img">
+        <svg class="dia" viewBox="0 12 1000 ${vbHeight}" role="img">
           <defs>
             <radialGradient id="liveHubGlow" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stop-color="${glowColor}" stop-opacity="${lawHot ? "0.34" : "0.24"}" />
@@ -321,11 +317,7 @@ export function renderLiveView() {
             </clipPath>
           </defs>
 
-          <text class="dia-group" x="147" y="38" text-anchor="middle">Connected agents (${agents.length}) · click for View-As</text>
-          <text class="dia-group" x="500" y="38" text-anchor="middle">Outside the AI · click for Rules</text>
-          <text class="dia-group" x="853" y="38" text-anchor="middle">3 Access Zones · ${totalFrags} fragment(s)</text>
-
-          <line x1="500" y1="${topPad - 10}" x2="500" y2="${vbHeight - 4}" stroke="url(#glassDividerFade)" stroke-width="1.5" stroke-dasharray="4 4" />
+          <line x1="500" y1="${topPad - 6}" x2="500" y2="${vbHeight - 4}" stroke="url(#glassDividerFade)" stroke-width="1.5" stroke-dasharray="4 4" />
 
           ${leftNodes.length
             ? leftNodes.map((a, idx) => {
@@ -469,11 +461,12 @@ function renderNeedsYouAndDefenseDigest(container) {
       const tc = String(e.toolClass || "shell").trim();
       const pref = String(e.prefix || "").trim();
       const sp = String(e.space || e.shard || state.activeSpace).trim();
+      const heldSummary = String(e.destSummary || (pref ? `${ag} · ${tc}: ${pref}` : `${ag} · ${tc}`) || e.id).replace(/:\s*$/, "");
       rows.push(`<div class="alert-row" data-esc-row="${esc(e.id)}">
         <div style="flex:1;min-width:0">
-          <div><strong>Strict Glass Wall Held:</strong> ${esc(e.destSummary || `${ag} · ${tc}: ${pref}` || e.id)}</div>
+          <div><strong>Strict Glass Wall Held:</strong> ${esc(heldSummary)}</div>
           <label class="section-sub" style="display:inline-flex;gap:4px;align-items:center;margin-top:2px">
-            <input type="checkbox" data-esc-allproj="${esc(e.id)}"> All my projects (base safety shard)
+            <input type="checkbox" data-esc-allproj="${esc(e.id)}"> All my projects
           </label>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">

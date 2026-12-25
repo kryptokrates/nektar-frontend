@@ -848,7 +848,7 @@ function renderFragmentExplorerHTML(sp, sel, exp) {
 
   const receipts = (exp && exp.receipts) || [];
   const receiptsHTML = `<div class="explorer-section">
-    <div class="section-title">Linked Receipts <span class="mono">(${receipts.length})</span></div>
+    <div class="section-title">Linked Proofs <span class="mono">(${receipts.length})</span></div>
     ${receipts.length
       ? `<div class="explorer-node-list">${receipts.map((rc) => {
           const tok = String(rc.token || "").trim();
@@ -863,7 +863,7 @@ function renderFragmentExplorerHTML(sp, sel, exp) {
             ${tok ? `<button type="button" class="ghost-btn sm" data-copy-receipt="${esc(tok)}">Copy</button>` : ""}
           </div>`;
         }).join("")}</div>`
-      : `<div class="empty-quiet">No linked <code>nektarr1.*</code> receipts recorded for this fragment.</div>`}
+      : `<div class="empty-quiet">No linked <code>nektarr1.*</code> proofs recorded for this fragment.</div>`}
   </div>`;
 
   const errHTML = memoryState.exploreError
@@ -1048,7 +1048,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(tok);
         }
-        showToast("Copied nektarr1 receipt token");
+        showToast("Copied proof token");
       } catch {
         showToast("Copy failed — select token manually", true);
       }

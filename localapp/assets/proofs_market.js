@@ -3,7 +3,6 @@ import {
   esc,
   formatSats,
   formatAge,
-  renderMarkdownSafe,
   apiFetch,
   showToast,
   openModal,
@@ -18,38 +17,19 @@ import { renderQRCodeSVG } from "./qr.js";
 import { freshnessBadgeClass, formatFreshnessVerdict, renderFreshnessUTXOPanel } from "./memory_view.js";
 
 const HONESTY_NOTICE =
-  "Receipts prove a note or rule check was recorded at that time and never altered — not whether external claims are true in the real world.";
+  "Proofs show a note or rule check was recorded at that time and never altered — not whether external claims are true in the real world.";
 
 const proofsState = {
   space: "",
-  lastReceiptBySpace: {},
+  scope: "space",   // "space" | "all"
+  kind: "all",      // "all" | "notes" | "rules"
+  noteReceipts: {}, // `${space}#${seq}` -> "nektarr1...."
+  mintingKey: "",
   checkInput: "",
+  checkLabel: "",
   checkResult: null,
   checking: false,
-  issuing: false,
 };
-
-function friendlyActor(raw) {
-  const s = String(raw || "").toLowerCase().trim().replace(/^(mcp|dock|hook|local|cli)[:/]+/, "");
-  if (!s || s === "owner" || s === "cli" || s === "local") return "You";
-  if (s.includes("claude")) return "Claude";
-  if (s.includes("cursor")) return "Cursor";
-  if (s.includes("codex")) return "Codex";
-  if (s.includes("gemini")) return "Gemini";
-  if (s.includes("antigravity") || s === "agy") return "Antigravity";
-  if (s.includes("hermes")) return "Hermes";
-  if (s.includes("openclaw") || s.includes("openbot")) return "OpenClaw";
-  return raw;
-}
-
-function friendlyOp(raw) {
-  const op = String(raw || "").toLowerCase();
-  if (op === "write" || op === "remember") return "saved";
-  if (op === "read" || op === "recall") return "read";
-  if (op === "unseal" || op === "unlock") return "revealed";
-  if (op === "export" || op === "share") return "shared";
-  return op || "accessed";
-}
 
 function firstCleanLine(text, fallback) {
   const line = String(text || "")
@@ -57,6 +37,81 @@ function firstCleanLine(text, fallback) {
     .map((l) => l.replace(/^[#>*\-\s]+/, "").trim())
     .find((l) => l.length > 0);
   return line ? line.slice(0, 120) : fallback;
+}
+
+function firstVerbatimLine(text, fallback) {
+  const line = String(text || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length >= 4);
+  return line ? line.slice(0, 200) : fallback;
+}
+
+function normalizeSpaceSlug(sp) {
+  return String(sp || "").trim().toLowerCase().replace(/\//g, "-");
+}
+
+function sameSpaceName(a, b) {
+  const la = String(a || "").trim().toLowerCase();
+  const lb = String(b || "").trim().toLowerCase();
+  if (!la || !lb) return false;
+  return la === lb || normalizeSpaceSlug(la) === normalizeSpaceSlug(lb);
+}
+
+function extractRuleSpace(g, fallbackSpace = "") {
+  const direct = String(g.ruleSpace || g.space || g.shard || "").trim();
+  if (direct) return direct;
+  const why = String(g.why || "");
+  const m = why.match(/\bon\s+([a-z0-9._/-]+)\)?\s*$/i);
+  if (m && m[1]) return m[1];
+  return fallbackSpace;
+}
+
+function humanizeRuleSummary(raw, verdictLabel, toolClass) {
+  const s = String(raw || "").trim();
+  if (!s) return verdictLabel === "Blocked" ? "Action blocked by rule" : "Action checked and allowed";
+
+  // "PROVEN (shell on eval-safety)" -> "Shell command allowed"
+  const mProven = s.match(/^(PROVEN|DENIED|UNPROVABLE)\s*\(\s*([a-z0-9_-]+)\s+on\s+[^)]+\)$/i);
+  if (mProven) {
+    const tool = mProven[2].toLowerCase();
+    const noun = tool === "shell" || tool === "cmd" ? "Shell command" : tool === "write" ? "File edit" : tool === "read" ? "File read" : tool === "mcp" ? "MCP tool call" : `${tool} action`;
+    return verdictLabel === "Blocked" ? `${noun} blocked` : `${noun} allowed`;
+  }
+
+  // "self-protection fence blocked access to protected credential/hook path (.claude/settings.json)"
+  const mFence = s.match(/self-protection fence blocked access to .*?\(([^)]+)\)/i);
+  if (mFence && mFence[1]) {
+    return `Protected file blocked: ${mFence[1]}`;
+  }
+
+  // Ground Mangle atom e.g. allow_cmd("git status") or forbid_write(".env")
+  const mAtom = s.match(/^([a-z0-9_]+)\((.+)\)$/i);
+  if (mAtom) {
+    const rawPred = mAtom[1].toLowerCase();
+    const arg = mAtom[2].replace(/^"+|"+$/g, "");
+    const predMap = {
+      allow_cmd: "Command",
+      forbid_cmd: "Command",
+      allow_write: "File edit",
+      forbid_write: "File edit",
+      allow_read: "File read",
+      forbid_read: "File read",
+      allow_mcp: "MCP tool",
+      forbid_mcp: "MCP tool",
+    };
+    const label = predMap[rawPred] || rawPred.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+    return `${label}: ${arg}`;
+  }
+
+  if (toolClass && s.length < 4) return `${toolClass} check`;
+  return s;
+}
+
+function shortToken(tok) {
+  const s = String(tok || "");
+  if (s.length <= 28) return s;
+  return `${s.slice(0, 18)}…${s.slice(-6)}`;
 }
 
 async function copyTextSafe(txt) {
@@ -78,7 +133,53 @@ async function copyTextSafe(txt) {
   return ok;
 }
 
-/* ---------------- 4. PROOFS TAB (IN-APP PROOF CARD & SINGLE RECEIPT FLOW) ---------------- */
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadSpaceNotesForProofs(sp) {
+  const viewRes = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/view-as`, {
+    method: "POST",
+    body: { space: sp, viewerKind: "owner", limit: 60 },
+  }).catch(() => null);
+  const rawFrags = (viewRes && Array.isArray(viewRes.fragments)) ? viewRes.fragments : [];
+  if (rawFrags.length > 0) {
+    const shareable = rawFrags.filter((f) => f.accessZone !== "Locked Vault");
+    const lockedCount = rawFrags.filter((f) => f.accessZone === "Locked Vault").length;
+    return { notes: shareable, lockedCount };
+  }
+
+  // Fallback to recall if view-as returned empty (e.g. older daemon or unindexed space).
+  const rec = await apiFetch("/api/memory/v1/recall", {
+    method: "POST",
+    body: { space: sp, limit: 40, ownerView: true, allowUnanchoredDraft: true },
+  }).catch(() => null);
+  const recNotes = (rec && Array.isArray(rec.notes)) ? rec.notes : [];
+  const mapped = recNotes
+    .filter((n) => Number(n.level || 0) < 80)
+    .map((n) => ({
+      seq: n.seq,
+      accessZone: n.public ? "Public" : "Working Memory",
+      previewText: n.text || "",
+      anchorTxid: n.anchorTxid || "",
+      anchored: Boolean(n.anchorTxid),
+      createdAt: n.createdAt || 0,
+      visible: true,
+    }));
+  const lockedCount = recNotes.filter((n) => Number(n.level || 0) >= 80).length;
+  return { notes: mapped, lockedCount };
+}
+
+/* ---------------- 4. PROOFS TAB (DEAD-SIMPLE 2-PART: VERIFY BAR + YOUR PROOFS) ---------------- */
 export async function renderProofsView() {
   const root = document.getElementById("view-proofs");
   if (!root) return;
@@ -86,111 +187,82 @@ export async function renderProofsView() {
   if (proofsState.space !== sp) {
     proofsState.space = sp;
   }
-  const shard = sp.replace(/\//g, "-").toLowerCase();
+  const shard = normalizeSpaceSlug(sp);
 
-  const [preview, fragsRes, transitions] = await Promise.all([
-    apiFetch("/api/memory/v1/share/preview", {
-      method: "POST",
-      body: { space: sp, wholeSpace: true, allowDraft: true },
-    }).catch(() => null),
-    apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/fragments?limit=20`).catch(() => ({ fragments: [] })),
+  const [notesData, transitions] = await Promise.all([
+    loadSpaceNotesForProofs(sp),
     apiFetch(`/api/judge/v1/ledger/${encodeURIComponent(shard)}/transitions`).catch(() => ({ transitions: [] })),
   ]);
 
-  const frags = (fragsRes && fragsRes.fragments) || [];
-  const visibleFrags = frags.filter((f) => f.visible && f.accessZone !== "Locked Vault");
-  const lockedFragsCnt = frags.filter((f) => f.accessZone === "Locked Vault").length;
-  const lawsCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length;
+  const spaceNotes = notesData.notes || [];
+  const lockedCount = Number(notesData.lockedCount || 0);
 
-  // Collect unified rule receipts (from live gate events + signed transitions).
-  const ruleItems = [];
+  // Collect rule checks (from live gate events + signed transitions for current space) and deduplicate.
+  const allRuleItems = [];
+  const seenRuleKey = new Set();
   for (const g of state.host.gate || []) {
     const blocked = String(g.decision || "").toUpperCase() === "BLOCKED";
-    ruleItems.push({
-      verdict: blocked ? "Blocked" : "Allowed",
+    const verdict = blocked ? "Blocked" : "Allowed";
+    const rSpace = extractRuleSpace(g, "");
+    const receipt = String(g.receipt || g.receiptToken || "");
+    const ts = Number(g.atUnix || 0);
+    const dedup = receipt || `${verdict}|${rSpace}|${g.why || g.target || ""}|${ts}`;
+    if (seenRuleKey.has(dedup)) continue;
+    seenRuleKey.add(dedup);
+    allRuleItems.push({
+      kind: "rule",
+      verdict,
       cls: blocked ? "pill-bad" : "pill-ok",
-      summary: String(g.why || g.target || g.category || "Rule check"),
-      receipt: String(g.receipt || g.receiptToken || ""),
-      ts: Number(g.atUnix || 0),
+      title: humanizeRuleSummary(g.why || g.target || g.category, verdict, g.toolClass),
+      space: rSpace,
+      receipt,
+      ts,
     });
   }
-  for (const tr of (transitions.transitions || []).slice(-14).reverse()) {
+  for (const tr of (transitions.transitions || []).slice(-20).reverse()) {
     const v = String(tr.verdict || "").toUpperCase();
-    const label = v === "DENIED" ? "Blocked" : v === "PROVEN" ? "Allowed" : "Unproven";
+    const verdict = v === "DENIED" ? "Blocked" : v === "PROVEN" ? "Allowed" : "Unproven";
     const cls = v === "DENIED" ? "pill-bad" : v === "PROVEN" ? "pill-ok" : "pill-warn";
-    ruleItems.push({
-      verdict: label,
+    const receipt = String(tr.receiptToken || "");
+    const ts = Number(tr.timestamp || tr.createdAt || 0);
+    const dedup = receipt || `${verdict}|${sp}|${tr.queryAtom || ""}|${ts}`;
+    if (seenRuleKey.has(dedup)) continue;
+    seenRuleKey.add(dedup);
+    allRuleItems.push({
+      kind: "rule",
+      verdict,
       cls,
-      summary: String(tr.queryAtom || "Rule check"),
-      receipt: String(tr.receiptToken || ""),
-      ts: Number(tr.timestamp || tr.createdAt || 0),
+      title: humanizeRuleSummary(tr.queryAtom, verdict, ""),
+      space: sp,
+      receipt,
+      ts,
     });
   }
 
-  let activeReceipt = proofsState.lastReceiptBySpace[sp] || (preview && preview.receiptToken) || "";
-  if (!activeReceipt) {
-    const withTok = ruleItems.find((r) => r.receipt && r.receipt.startsWith("nektarr1."));
-    if (withTok) activeReceipt = withTok.receipt;
-  }
+  const spaceRuleItems = allRuleItems.filter((r) => sameSpaceName(r.space, sp));
+  const visibleRuleItems = proofsState.scope === "all" ? allRuleItems : spaceRuleItems;
 
-  // Auto-mint a genuine nektarr1.* receipt for the space's latest visible note if none cached yet.
-  if (!activeReceipt && visibleFrags.length > 0) {
-    const top = visibleFrags[0];
-    const claimTxt = firstCleanLine(top.previewText, `Note #${top.seq}`);
-    const gr = await apiFetch("/api/memory/v1/ground", {
-      method: "POST",
-      body: {
-        claims: [{ text: claimTxt, cites: [{ shard: sp, seq: top.seq }] }],
-        allowUnanchoredDraft: true,
-      },
-    }).catch(() => null);
-    if (gr && gr.receiptToken && String(gr.receiptToken).startsWith("nektarr1.")) {
-      activeReceipt = gr.receiptToken;
-      proofsState.lastReceiptBySpace[sp] = activeReceipt;
-    }
-  }
-
-  const cardBodyMD = preview && preview.sanitizedMarkdown && preview.sanitizedMarkdown.trim()
-    ? preview.sanitizedMarkdown
-    : visibleFrags.map((f) => `- **#${f.seq}**: ${firstCleanLine(f.previewText, `Note #${f.seq}`)}`).join("\n");
-
-  const keptBullets = [];
-  const lockedKept = Math.max(Number(preview?.lockedBlocksKept || 0), lockedFragsCnt);
-  const secretsScrubbed = Number(preview?.secretsScrubbed || 0);
-  const privKept = Number(preview?.privateNotesKept || 0);
-  keptBullets.push(`${lockedKept} Locked Vault [!LOCK] secret(s) kept strictly on your machine`);
-  if (secretsScrubbed > 0) keptBullets.push(`${secretsScrubbed} inline API key(s) automatically scrubbed`);
-  if (privKept > 0) keptBullets.push(`${privKept} private workspace note(s) excluded from sharing`);
-  keptBullets.push(`${lawsCnt} active rule(s) enforced outside the AI`);
-
-  const ruleRowsHTML = ruleItems.slice(0, 12).map((it) => `
-    <div class="list-row">
-      <div style="min-width:0;flex:1">
-        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-          <span class="pill ${it.cls}">${esc(it.verdict)}</span>
-          <span class="mono" style="font-size:12.5px;overflow-wrap:anywhere">${esc(it.summary)}</span>
-        </div>
-        ${it.receipt ? `<div class="section-sub mono" style="margin-top:3px">${esc(it.receipt.slice(0, 32))}…</div>` : ""}
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-        ${it.ts ? `<span class="section-sub">${formatAge(it.ts)}</span>` : ""}
-        ${it.receipt ? `<button type="button" class="ghost-btn sm" data-check-rcpt="${esc(it.receipt)}">Check</button>` : ""}
-        ${it.receipt ? `<button type="button" class="ghost-btn sm" data-copy-rcpt="${esc(it.receipt)}">Copy</button>` : ""}
-      </div>
-    </div>`).join("");
-
-  const cleanAccess = (state.accessLog || []).filter((a) => {
-    const cl = String(a.client || "").toLowerCase();
-    const sh = String(a.shard || "");
-    if (cl === "http" && (sh === "*" || !a.seq)) return false;
-    return true;
+  const noteItems = spaceNotes.map((f) => {
+    const key = `${sp}#${f.seq}`;
+    const receipt = proofsState.noteReceipts[key] || "";
+    const anchored = Boolean(f.anchored || f.anchorTxid);
+    return {
+      kind: "note",
+      seq: f.seq,
+      key,
+      space: sp,
+      title: firstCleanLine(f.previewText, `Note #${f.seq}`),
+      rawText: f.previewText || "",
+      zone: f.accessZone || "Working Memory",
+      anchored,
+      receipt,
+      ts: Number(f.createdAt || 0),
+    };
   });
-  const accessHTML = cleanAccess.slice(0, 14).map((a) =>
-    `<div class="list-row">
-      <span><strong>${esc(friendlyActor(a.client))}</strong> ${esc(friendlyOp(a.op))} <code class="mono">${esc(a.shard)}${a.seq ? `#${a.seq}` : ""}</code></span>
-      <span class="section-sub">${formatAge(a.ts)}</span>
-    </div>`
-  ).join("");
+
+  const shownNotes = proofsState.kind === "rules" ? [] : noteItems;
+  const shownRules = proofsState.kind === "notes" ? [] : visibleRuleItems;
+  const combined = [...shownNotes, ...shownRules].sort((a, b) => (b.ts || 0) - (a.ts || 0));
 
   const cr = proofsState.checkResult;
   const freshnessEntries = cr && cr.freshness && typeof cr.freshness === "object"
@@ -211,91 +283,133 @@ export async function renderProofsView() {
         }).join("")}
       </div>`
     : "";
-  const checkOutHTML = cr
-    ? `<div class="banner ${cr.ok ? "banner-ok" : "banner-err"}" style="align-items:flex-start;flex-direction:column;gap:8px">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="pill ${cr.ok ? "pill-ok" : "pill-bad"}">${cr.ok ? "Valid Receipt" : "Invalid or Altered"}</span>
-          <span>${cr.ok ? "Signature and record hash verified offline on your machine." : "This receipt could not be verified."}</span>
+
+  const verdictHTML = cr
+    ? `<div class="banner verify-verdict ${cr.ok ? "banner-ok" : "banner-err"}">
+        <div class="verify-verdict-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="pill ${cr.ok ? "pill-ok" : "pill-bad"}">${cr.ok ? "Valid proof" : "Invalid or tampered"}</span>
+            <span>${cr.ok ? "Signature and record hash verified offline on this machine." : "This proof failed verification."}</span>
+            ${proofsState.checkLabel ? `<span class="proof-space-tag">${esc(proofsState.checkLabel)}</span>` : ""}
+          </div>
+          <button id="pf-clear-verify" type="button" class="ghost-btn sm">Clear</button>
         </div>
         ${freshnessHTML}
-        ${cr.detail ? `<details class="tech-details" style="width:100%"><summary>Verification details</summary><pre style="margin:6px 0 0;white-space:pre-wrap;font-size:12px">${esc(cr.detail)}</pre></details>` : ""}
+        ${cr.detail ? `<details class="tech-details" style="width:100%"><summary>Technical details</summary><pre style="margin:6px 0 0;white-space:pre-wrap;font-size:12px">${esc(cr.detail)}</pre></details>` : ""}
       </div>`
-    : `<div class="section-sub">${esc(preview?.truthNote || HONESTY_NOTICE)}</div>`;
+    : "";
+
+  const rowsHTML = combined.map((it) => {
+    if (it.kind === "note") {
+      const isMinting = proofsState.mintingKey === it.key;
+      const statusPill = it.anchored
+        ? `<span class="pill pill-ok">Anchored</span>`
+        : `<span class="pill">Note #${it.seq}</span>`;
+      const actions = it.receipt
+        ? `<button type="button" class="ghost-btn sm" data-check-rcpt="${esc(it.receipt)}" data-check-label="${esc(it.key)}">Verify</button>
+           <button type="button" class="ghost-btn sm" data-copy-rcpt="${esc(it.receipt)}">Copy</button>`
+        : `<button type="button" class="ghost-btn sm" data-mint-seq="${it.seq}" ${isMinting ? "disabled" : ""}>${isMinting ? "Signing…" : "Get proof"}</button>`;
+      return `
+        <div class="proof-row">
+          <div class="proof-row-main">
+            <div class="proof-row-top">
+              ${statusPill}
+              <button type="button" class="proof-title-link" data-jump-seq="${it.seq}">${esc(it.title)}</button>
+            </div>
+            <div class="proof-row-meta">
+              <span>${esc(it.zone)}</span>
+              ${it.ts ? `<span>· ${formatAge(it.ts)} ago</span>` : ""}
+              ${it.receipt ? `<span>·</span><span class="proof-token-chip">${esc(shortToken(it.receipt))}</span>` : ""}
+            </div>
+          </div>
+          <div class="proof-row-actions">${actions}</div>
+        </div>`;
+    }
+
+    const showSpace = proofsState.scope === "all" && it.space;
+    return `
+      <div class="proof-row">
+        <div class="proof-row-main">
+          <div class="proof-row-top">
+            <span class="pill ${it.cls}">${esc(it.verdict)}</span>
+            <span class="proof-row-title">${esc(it.title)}</span>
+            ${showSpace ? `<span class="proof-space-tag">${esc(it.space)}</span>` : ""}
+          </div>
+          <div class="proof-row-meta">
+            <span>Rule check</span>
+            ${it.ts ? `<span>· ${formatAge(it.ts)} ago</span>` : ""}
+            ${it.receipt ? `<span>·</span><span class="proof-token-chip">${esc(shortToken(it.receipt))}</span>` : `<span>· Local gate log</span>`}
+          </div>
+        </div>
+        <div class="proof-row-actions">
+          ${it.receipt ? `<button type="button" class="ghost-btn sm" data-check-rcpt="${esc(it.receipt)}" data-check-label="${esc(it.title)}">Verify</button>` : ""}
+          ${it.receipt ? `<button type="button" class="ghost-btn sm" data-copy-rcpt="${esc(it.receipt)}">Copy</button>` : ""}
+        </div>
+      </div>`;
+  }).join("");
+
+  let emptyHTML = "";
+  if (combined.length === 0) {
+    if (proofsState.kind === "rules" && proofsState.scope === "space" && allRuleItems.length > 0) {
+      emptyHTML = `<div class="empty-quiet">No rule checks in <code>${esc(sp)}</code> yet. <button type="button" class="link-inline-btn" id="pf-show-all-inline">Show ${allRuleItems.length} across all spaces</button></div>`;
+    } else if (proofsState.kind === "notes") {
+      emptyHTML = `<div class="empty-quiet">No shareable notes in <code>${esc(sp)}</code> yet. Save a note in <strong>Memory</strong> to create a proof for it.</div>`;
+    } else {
+      emptyHTML = `<div class="empty-quiet">Nothing in <code>${esc(sp)}</code> yet.${allRuleItems.length > 0 && proofsState.scope === "space" ? ` <button type="button" class="link-inline-btn" id="pf-show-all-inline">Show ${allRuleItems.length} rule check(s) from other spaces</button>` : ""}</div>`;
+    }
+  }
 
   root.innerHTML = `
-    <!-- 1. IN-APP PROOF CARD -->
-    <section class="stage">
-      <div class="stage-head">
+    <!-- 1. COMPACT VERIFY BAR (PASTE TOKEN OR DROP FILE) -->
+    <section id="pf-verify-card" class="card verify-card">
+      <div class="section-head" style="margin-bottom:10px">
         <div>
-          <strong>Proof Card · ${esc(sp)}</strong>
-          <span class="section-sub"> · Live in-app summary of what's proven vs. kept private</span>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button id="pf-copy-receipt" class="primary-btn sm" type="button">${proofsState.issuing ? "Signing…" : "Copy Receipt"}</button>
+          <h2 class="section-title">Verify a proof</h2>
+          <div class="section-sub" style="margin-top:2px">Paste a <code>nektarr1.…</code> proof or drop a proof file (<code>.json</code> / <code>.zip</code>) to verify it offline</div>
         </div>
       </div>
-      <div class="proof-card-body">
-        <div class="mid-grid">
-          <div class="proof-pane proof-pane-shared">
-            <div class="section-title" style="color:var(--ok);margin-bottom:8px">Proven in ${esc(sp)} (${visibleFrags.length} note${visibleFrags.length === 1 ? "" : "s"})</div>
-            ${cardBodyMD
-              ? `<div class="md-body">${renderMarkdownSafe(cardBodyMD)}</div>`
-              : `<div class="empty-quiet">No notes saved in <code>${esc(sp)}</code> yet. Save a note in Memory to generate a signed receipt.</div>`}
-          </div>
-          <div class="proof-pane proof-pane-private">
-            <div class="section-title" style="color:var(--vault);margin-bottom:8px">Kept Private on Your Machine</div>
-            <ul class="proof-private-list">
-              ${keptBullets.map((b) => `<li>${esc(b)}</li>`).join("")}
-            </ul>
-          </div>
-        </div>
-
-        <div class="proof-receipt-bar">
-          <div style="min-width:0;flex:1">
-            <span class="section-title" style="margin-right:8px">Receipt</span>
-            ${activeReceipt
-              ? `<code class="mono" style="font-size:12.5px;color:var(--amber-hi);overflow-wrap:anywhere">${esc(activeReceipt)}</code>`
-              : `<span class="section-sub">Save a note or run a rule check to mint your first <code>nektarr1.…</code> receipt.</span>`}
-          </div>
-          ${activeReceipt ? `<div style="display:flex;gap:6px;flex-shrink:0">
-            <button type="button" class="ghost-btn sm" data-check-rcpt="${esc(activeReceipt)}">Check</button>
-            <button type="button" class="ghost-btn sm" data-copy-rcpt="${esc(activeReceipt)}">Copy</button>
-          </div>` : ""}
-        </div>
-      </div>
-    </section>
-
-    <!-- 2. SINGLE RECEIPT CHECKER -->
-    <section class="card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">Check a Receipt</h2>
-          <div class="section-sub" style="margin-top:2px">Paste any <code>nektarr1.…</code> receipt to verify offline that it hasn't been tampered with</div>
-        </div>
-      </div>
-      <form id="pf-token-form" class="inline-form" style="margin-bottom:10px">
-        <input id="pf-token-in" class="text-input mono" type="text" value="${esc(proofsState.checkInput)}" placeholder="Paste a nektarr1.… receipt…">
-        <button class="primary-btn sm" type="submit">${proofsState.checking ? "Checking…" : "Check Receipt"}</button>
+      <form id="pf-token-form" class="verify-row">
+        <input id="pf-token-in" class="text-input mono" type="text" value="${esc(proofsState.checkInput)}" placeholder="Paste nektarr1.… proof or drop a proof file here…">
+        <input id="pf-file-in" type="file" accept=".json,.zip,.txt,.md,.html" class="hidden">
+        <button id="pf-upload-btn" class="ghost-btn sm" type="button">Upload file</button>
+        <button class="primary-btn sm" type="submit" ${proofsState.checking ? "disabled" : ""}>${proofsState.checking ? "Verifying…" : "Verify"}</button>
       </form>
-      <div id="pf-verify-out">${checkOutHTML}</div>
+      <div id="pf-verify-out">${verdictHTML}</div>
     </section>
 
-    <!-- 3. RECENT RECEIPTS & ACTIVITY -->
-    <div class="mid-grid">
-      <section class="card">
-        <div class="section-head"><h2 class="section-title">Recent Rule Receipts (${ruleItems.length})</h2></div>
-        <div class="stack-list">${ruleRowsHTML || `<div class="empty-quiet">No rule checks in <code>${esc(sp)}</code> yet. Test a command in <strong>Rules</strong> to get a signed receipt.</div>`}</div>
-      </section>
-      <section class="card">
-        <div class="section-head"><h2 class="section-title">Recent Memory Activity</h2></div>
-        <div class="stack-list">${accessHTML || `<div class="empty-quiet">No recent note saves or reads yet.</div>`}</div>
-      </section>
-    </div>`;
+    <!-- 2. YOUR PROOFS (NOTES + RULE CHECKS IN PLAIN ENGLISH) -->
+    <section class="card">
+      <div class="proof-toolbar">
+        <div>
+          <h2 class="section-title">Your proofs</h2>
+          <div class="section-sub" style="margin-top:2px">Create a tamper-proof proof for a saved note, or inspect past rule checks</div>
+        </div>
+        <div class="proof-controls">
+          <div class="seg-control" role="group" aria-label="Space scope">
+            <button type="button" class="seg-btn ${proofsState.scope === "space" ? "active" : ""}" data-scope="space">${esc(sp)}</button>
+            <button type="button" class="seg-btn ${proofsState.scope === "all" ? "active" : ""}" data-scope="all">All spaces</button>
+          </div>
+          <div class="seg-control" role="group" aria-label="Proof type">
+            <button type="button" class="seg-btn ${proofsState.kind === "all" ? "active" : ""}" data-kind="all">All (${noteItems.length + visibleRuleItems.length})</button>
+            <button type="button" class="seg-btn ${proofsState.kind === "notes" ? "active" : ""}" data-kind="notes">Notes (${noteItems.length})</button>
+            <button type="button" class="seg-btn ${proofsState.kind === "rules" ? "active" : ""}" data-kind="rules">Rules (${visibleRuleItems.length})</button>
+          </div>
+        </div>
+      </div>
 
-  const runCheck = async (tok) => {
+      <div class="stack-list">${rowsHTML || emptyHTML}</div>
+
+      <div class="proof-footer-note">
+        <span>${esc(HONESTY_NOTICE)}</span>
+        ${lockedCount > 0 ? `<span style="color:var(--vault)">🔒 ${lockedCount} Locked Vault secret${lockedCount === 1 ? "" : "s"} stay private on this machine</span>` : ""}
+      </div>
+    </section>`;
+
+  const runCheckToken = async (tok, label = "") => {
     const val = String(tok || "").trim();
     if (!val) return;
     proofsState.checkInput = val;
+    proofsState.checkLabel = label;
     proofsState.checking = true;
     renderProofsView();
     try {
@@ -310,58 +424,126 @@ export async function renderProofsView() {
       proofsState.checkResult = { ok: false, detail: e.message, freshness: null };
     } finally {
       proofsState.checking = false;
-      renderProofsView();
+      await renderProofsView();
+      const card = document.getElementById("pf-verify-card");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   };
 
-  root.querySelector("#pf-copy-receipt").onclick = async () => {
-    if (activeReceipt) {
-      await copyTextSafe(activeReceipt);
-      showToast("Copied signed receipt to clipboard");
-      return;
-    }
-    if (!visibleFrags.length) {
-      showToast(`Save a note in ${sp} first to mint a receipt`, true);
-      return;
-    }
-    proofsState.issuing = true;
+  const runCheckFile = async (file) => {
+    if (!file) return;
+    proofsState.checkLabel = file.name;
+    proofsState.checking = true;
     renderProofsView();
     try {
-      const top = visibleFrags[0];
-      const claimTxt = firstCleanLine(top.previewText, `Note #${top.seq}`);
-      const gr = await apiFetch("/api/memory/v1/ground", {
+      const b64 = await readFileAsBase64(file);
+      const r = await apiFetch("/api/host/verify", {
         method: "POST",
-        body: {
-          claims: [{ text: claimTxt, cites: [{ shard: sp, seq: top.seq }] }],
-          allowUnanchoredDraft: true,
-        },
+        body: { filename: file.name, payloadBase64: b64 },
       });
-      if (!gr || !gr.receiptToken) throw new Error("Could not sign receipt for this note");
-      proofsState.lastReceiptBySpace[sp] = gr.receiptToken;
-      await copyTextSafe(gr.receiptToken);
-      showToast("Copied signed receipt to clipboard");
+      proofsState.checkResult = { ok: Boolean(r.ok), detail: r.detail || "", freshness: null };
     } catch (e) {
-      showToast(e.message, true);
+      proofsState.checkResult = { ok: false, detail: e.message, freshness: null };
     } finally {
-      proofsState.issuing = false;
+      proofsState.checking = false;
       renderProofsView();
     }
   };
 
+  const verifyCard = root.querySelector("#pf-verify-card");
+  const fileIn = root.querySelector("#pf-file-in");
+  root.querySelector("#pf-upload-btn").onclick = () => fileIn.click();
+  fileIn.onchange = () => {
+    if (fileIn.files && fileIn.files[0]) runCheckFile(fileIn.files[0]);
+  };
+  verifyCard.ondragover = (ev) => {
+    ev.preventDefault();
+    verifyCard.classList.add("drag-over");
+  };
+  verifyCard.ondragleave = () => verifyCard.classList.remove("drag-over");
+  verifyCard.ondrop = (ev) => {
+    ev.preventDefault();
+    verifyCard.classList.remove("drag-over");
+    const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if (file) runCheckFile(file);
+  };
+
+  root.querySelector("#pf-token-form").onsubmit = (ev) => {
+    ev.preventDefault();
+    runCheckToken(root.querySelector("#pf-token-in").value, "");
+  };
+  const clearBtn = root.querySelector("#pf-clear-verify");
+  if (clearBtn) {
+    clearBtn.onclick = () => {
+      proofsState.checkResult = null;
+      proofsState.checkInput = "";
+      proofsState.checkLabel = "";
+      renderProofsView();
+    };
+  }
+
+  root.querySelectorAll("[data-scope]").forEach((b) => {
+    b.onclick = () => {
+      proofsState.scope = b.dataset.scope;
+      renderProofsView();
+    };
+  });
+  root.querySelectorAll("[data-kind]").forEach((b) => {
+    b.onclick = () => {
+      proofsState.kind = b.dataset.kind;
+      renderProofsView();
+    };
+  });
+  const showAllInline = root.querySelector("#pf-show-all-inline");
+  if (showAllInline) {
+    showAllInline.onclick = () => {
+      proofsState.scope = "all";
+      renderProofsView();
+    };
+  }
+
+  root.querySelectorAll("[data-jump-seq]").forEach((b) => {
+    b.onclick = () => switchTab("memory", { seq: Number(b.dataset.jumpSeq) });
+  });
+
+  root.querySelectorAll("[data-mint-seq]").forEach((b) => {
+    b.onclick = async () => {
+      const seq = Number(b.dataset.mintSeq);
+      const item = noteItems.find((n) => n.seq === seq);
+      if (!item) return;
+      proofsState.mintingKey = item.key;
+      renderProofsView();
+      try {
+        const claimTxt = firstVerbatimLine(item.rawText, item.title);
+        const gr = await apiFetch("/api/memory/v1/ground", {
+          method: "POST",
+          body: {
+            claims: [{ text: claimTxt, cites: [{ shard: sp, seq }] }],
+            allowUnanchoredDraft: true,
+          },
+        });
+        if (!gr || !gr.receiptToken) throw new Error("Could not sign proof for this note");
+        proofsState.noteReceipts[item.key] = gr.receiptToken;
+        await copyTextSafe(gr.receiptToken);
+        showToast(`Signed & copied proof for #${seq}`);
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        proofsState.mintingKey = "";
+        renderProofsView();
+      }
+    };
+  });
+
   root.querySelectorAll("[data-check-rcpt]").forEach((b) => {
-    b.onclick = () => runCheck(b.dataset.checkRcpt);
+    b.onclick = () => runCheckToken(b.dataset.checkRcpt, b.dataset.checkLabel || "");
   });
   root.querySelectorAll("[data-copy-rcpt]").forEach((b) => {
     b.onclick = async () => {
       await copyTextSafe(b.dataset.copyRcpt);
-      showToast("Copied receipt to clipboard");
+      showToast("Copied proof to clipboard");
     };
   });
-
-  root.querySelector("#pf-token-form").onsubmit = (ev) => {
-    ev.preventDefault();
-    runCheck(root.querySelector("#pf-token-in").value);
-  };
 }
 
 /* ---------------- OVERFLOW VIEWS: AGENTS · CREATOR ORACLES (#SEQ-BASED) · SETTINGS ---------------- */
@@ -462,7 +644,7 @@ async function renderCreatorOraclesView(root) {
       <div class="section-head">
         <div>
           <strong>Creator Expansion · Live Pay-Per-Answer BRC-105 Oracles</strong>
-          <div class="section-sub">Raw fragments stay on your machine; buyers only receive matched <code>[Public]</code> answers + <code>nektarr1.*</code> receipts.</div>
+          <div class="section-sub">Raw fragments stay on your machine; buyers only receive matched <code>[Public]</code> answers + <code>nektarr1.*</code> proofs.</div>
         </div>
         <button id="or-back" class="ghost-btn sm" type="button">← Live</button>
       </div>

@@ -232,14 +232,34 @@ func TestBridgeTestRuleWithToolAndEmbeddedEightTemplates(t *testing.T) {
 	rawProofs, _ := io.ReadAll(respProofs.Body)
 	_ = respProofs.Body.Close()
 	proofsJS := string(rawProofs)
-	for _, want := range []string{"Verify a receipt", "Your receipts", "/view-as", "payloadBase64", "humanizeRuleSummary"} {
+	for _, want := range []string{"Verify a proof", "Your proofs", "Get proof", "/view-as", "payloadBase64", "humanizeRuleSummary"} {
 		if !strings.Contains(proofsJS, want) {
 			t.Fatalf("embedded proofs_market.js missing %q", want)
 		}
 	}
-	for _, legacy := range []string{"Proof Card ·", "Recent Memory Activity", "Kept Private on Your Machine"} {
+	for _, legacy := range []string{"Proof Card ·", "Recent Memory Activity", "Kept Private on Your Machine", "Verify a receipt", "Your receipts", "Get receipt", "Valid receipt"} {
 		if strings.Contains(proofsJS, legacy) {
 			t.Fatalf("regression: embedded proofs_market.js still contains legacy %q", legacy)
+		}
+	}
+
+	// Verify zero user-facing "receipt" labels remain across all embedded desktop UI assets.
+	for _, asset := range []string{"/app.js", "/live_hub.js", "/law_view.js", "/memory_view.js", "/proofs_market.js"} {
+		r, err := cli.Get(b.baseURL + asset)
+		if err != nil {
+			t.Fatalf("GET %s: %v", asset, err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		body := string(raw)
+		for _, legacy := range []string{
+			"Check Receipt", "Copy Receipt", "Linked Receipts", "Verified receipt",
+			"Copied receipt", "Verify a receipt", "Your receipts", "Get receipt",
+			"Valid receipt", "Invalid receipt", "nektarr1.* receipts",
+		} {
+			if strings.Contains(body, legacy) {
+				t.Fatalf("regression: %s still contains user-facing legacy string %q", asset, legacy)
+			}
 		}
 	}
 }

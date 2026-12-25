@@ -603,7 +603,7 @@ function openCommandPalette() {
     { label: "Go to Live Hub", hint: "Alt+1", run: () => switchTab("live") },
     { label: "Browse Memory Fragments (Memory)", hint: "Alt+2", run: () => switchTab("memory") },
     { label: "Test Command Against Rules", hint: "Alt+3", run: () => switchTab("law", { focusTest: true }) },
-    { label: "Open Proof Card & Check Receipt", hint: "Alt+4", run: () => switchTab("proofs") },
+    { label: "Open Proofs & Verify", hint: "Alt+4", run: () => switchTab("proofs") },
     { label: "+ Commit New Memory Fragment", hint: "New", run: () => openNewFragmentModal() },
     { label: "Simulate 'View as Untrusted Webpage/DM'", hint: "Memory", run: () => switchTab("memory", { viewer: "untrusted" }) },
     { label: "Manage Connected Agents & Health", hint: "Agents", run: () => openOverflowView("agents") },
@@ -694,6 +694,15 @@ function recordIncomingLiveEvent(source, raw) {
   const topic = String(raw.topic || source || "");
   if (topic === "connected" || topic === "keepalive") return false;
   const p = (raw.payload && typeof raw.payload === "object") ? raw.payload : raw;
+  const shardCandidate = String(p.shard || p.ruleSpace || p.space || "");
+  if (
+    shardCandidate.startsWith("__") ||
+    topic.startsWith("shard:__") ||
+    /(?:^|[\s:/|#])__[a-z0-9_]+__/i.test(shardCandidate) ||
+    /(?:^|[\s:/|#])__[a-z0-9_]+__/i.test(topic)
+  ) {
+    return false;
+  }
   const now = Date.now();
   const ts = Number(p.atUnix || raw.atUnix || 0) > 0
     ? Number(p.atUnix || raw.atUnix) * 1000
