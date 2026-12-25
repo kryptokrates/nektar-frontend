@@ -976,7 +976,7 @@ code, pre, .mono {
 .banner-err { background: var(--bad-soft); border-color: var(--bad-line); }
 .banner-info { background: var(--surf2); border-color: var(--line2); }
 
-/* Proofs View (2-part: Compact Verify Bar + Plain-English Receipts List) */
+/* Proofs View (2-part: Compact Verify Bar + Plain-English Proofs List) */
 .verify-card {
   transition: border-color 150ms var(--ease), background 150ms var(--ease);
 }
@@ -1206,7 +1206,7 @@ code, pre, .mono {
 .tester-form { gap: 10px; }
 .tester-select { width: 132px; flex-shrink: 0; }
 .flow-kicker { font-size: 11px; font-weight: 600; letter-spacing: 0.03em; color: var(--mut2); text-transform: uppercase; }
-.receipt-chip {
+.proof-chip, .receipt-chip {
   align-self: flex-start;
   margin-top: 4px;
   padding: 2px 8px;
@@ -1267,3 +1267,62 @@ code, pre, .mono {
 .rule-meta { font-size: 12px; color: var(--mut2); }
 .rule-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .link-inline { background: none; border: 0; padding: 0; color: var(--amber); cursor: pointer; text-decoration: underline; }
+
+/* Scope Bar, Agent Posture Strip & Rule Scope Chips */
+.scope-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--amber-hi);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
+}
+.scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.scope-select { width: auto; min-width: 158px; flex: 1; padding: 5px 10px; font-size: 12.5px; }
+.scope-agent-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-deep);
+  color: var(--mut);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), color 140ms var(--ease), background 140ms var(--ease);
+}
+.agent-pill:hover { border-color: var(--line2); color: var(--ink); }
+.agent-pill.is-picked { border-color: var(--amber); background: var(--amber-soft); color: var(--ink); }
+.agent-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.dot-strict { background: var(--amber); box-shadow: 0 0 6px rgba(247, 153, 27, 0.55); }
+.dot-guard { background: var(--mut2); }
+.rule-scopes { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 3px; }
+.scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--mut);
+  background: var(--surf2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.scope-chip.is-space { color: var(--amber-hi); border-color: var(--amber-line); background: var(--amber-soft); }

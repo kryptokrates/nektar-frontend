@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -415,21 +416,90 @@ func (b *bridgeServer) handleSetMode(w http.ResponseWriter, r *http.Request) {
 func (b *bridgeServer) handleApplyPack(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PackID string `json:"packId"`
+		Space  string `json:"space,omitempty"`
+		Agent  string `json:"agent,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
 		writeBridgeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if b.cfg.ApplyPack == nil {
-		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("pack handler unavailable"))
+	packID := strings.TrimSpace(req.PackID)
+	space := strings.TrimSpace(req.Space)
+	agent := strings.TrimSpace(req.Agent)
+	if strings.EqualFold(space, "all") {
+		space = ""
+	}
+	if strings.EqualFold(agent, "all") {
+		agent = ""
+	}
+	// Global scope: arm pack rules + global --strict hooks across all agents & spaces.
+	if space == "" && agent == "" {
+		if b.cfg.ApplyPack == nil {
+			writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("pack handler unavailable"))
+			return
+		}
+		detail, err := b.cfg.ApplyPack(r.Context(), packID)
+		if err != nil {
+			writeBridgeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
 		return
 	}
-	detail, err := b.cfg.ApplyPack(r.Context(), strings.TrimSpace(req.PackID))
-	if err != nil {
-		writeBridgeErr(w, http.StatusBadRequest, err)
-		return
+	// Scoped apply: never overwrite unrelated agents/spaces; lock only the selected target to strict.
+	var agents []string
+	if agent != "" {
+		agents = []string{agent}
+	} else {
+		var cfgResp struct {
+			Agents []map[string]any `json:"agents"`
+		}
+		if _, err := b.judgeJSON(r.Context(), http.MethodGet, "/v1/glass-wall/config?space="+url.QueryEscape(space), nil, &cfgResp); err == nil {
+			for _, row := range cfgResp.Agents {
+				if id, ok := row["agent"].(string); ok && strings.TrimSpace(id) != "" {
+					agents = append(agents, strings.TrimSpace(id))
+				}
+			}
+		}
+		if len(agents) == 0 {
+			agents = []string{"claude", "cursor", "codex", "gemini", "antigravity", "hermes", "openclaw"}
+		}
 	}
-	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
+	// Ensure the pack's rule clauses are registered on :18420 without mutating unrelated hook modes.
+	_, _ = b.judgeJSON(r.Context(), http.MethodPost, "/v1/ilang/packs/"+url.PathEscape(packID)+"/apply", map[string]any{
+		"shard":            firstNonEmptyStr(space, "safety"),
+		"seedStarterRules": true,
+		"runSelfTests":     false,
+	}, nil)
+	for _, ag := range agents {
+		if code, err := b.judgeJSON(r.Context(), http.MethodPost, "/v1/glass-wall/config", map[string]any{
+			"action": "mode", "agent": ag, "space": space, "mode": "strict",
+		}, nil); err != nil {
+			writeBridgeErr(w, code, err)
+			return
+		}
+	}
+	whereLabel := "all spaces"
+	if space != "" {
+		whereLabel = space
+	}
+	whoLabel := "all agents"
+	if agent != "" {
+		whoLabel = agent
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"detail": fmt.Sprintf("Turned on %s (Strict) for %s in %s", packID, whoLabel, whereLabel),
+	})
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func (b *bridgeServer) handleTestRule(w http.ResponseWriter, r *http.Request) {

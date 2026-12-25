@@ -16,6 +16,8 @@ const lawState = {
   lastResult: null,
   testing: false,
   animSeq: 0,
+  scopeSpace: "all", // "all" | "space"
+  scopeAgent: "all", // "all" | agent id
 };
 
 export const RULE_TEMPLATES = [
@@ -89,10 +91,12 @@ function ruleDisplay(r) {
   const tpl = RULE_TEMPLATES.find((t) => t.id === r.templateKind);
   const label = tpl ? tpl.short : "Block action";
   const target = r.targetPattern || r.templateKind || r.ruleId || "rule";
-  const scopeLabel = r.scope === "system" || r.shard === "safety" ? "All agents" : r.shard;
+  const isAllSpaces = !r.shard || r.scope === "system" || r.shard === "safety";
+  const spaceScope = isAllSpaces ? "All spaces" : r.shard;
+  const agentScope = r.agent ? String(r.agent) : "All agents";
   const sampleTool = tpl ? tpl.testTool : "auto";
   const sampleVal = (tpl && tpl.samplePrefix ? tpl.samplePrefix : "") + (r.targetPattern || "test");
-  return { label, target, scopeLabel, sampleTool, sampleVal, detail: r.plainSummary || "" };
+  return { label, target, spaceScope, agentScope, isAllSpaces, sampleTool, sampleVal, detail: r.plainSummary || "" };
 }
 
 export function renderTemplateSelectOptions(includeAutoAndMangle = false) {
@@ -143,11 +147,18 @@ export async function renderLawView(opts = {}) {
   const verdictLabel = !res ? "READY" : isBlocked ? "BLOCKED" : "ALLOWED";
   const friendlyReason = res ? friendlyVerdictReason(res.reason || res.verdict, isBlocked) : "Pick a preset or type an action to preview your rules.";
 
+  const targetSpaceVal = lawState.scopeSpace === "space" ? sp : "";
+  const targetAgentVal = lawState.scopeAgent !== "all" ? lawState.scopeAgent : "";
+  const scopeSummary = `${targetAgentVal || "All agents"} · ${targetSpaceVal || "All spaces"}`;
+  const agentOptions = [`<option value="all"${lawState.scopeAgent === "all" ? " selected" : ""}>All agents</option>`,
+    ...gwAgents.map((a) => `<option value="${esc(a.agent)}"${lawState.scopeAgent === a.agent ? " selected" : ""}>${esc(a.agent)} (${a.effectiveMode === "strict" ? "Strict" : "Guardrail"})</option>`)].join("");
+  const agentStrip = gwAgents.length ? `<div class="scope-agent-strip">${gwAgents.map((a) => {
+    const isStrict = a.effectiveMode === "strict";
+    return `<button type="button" class="agent-pill${lawState.scopeAgent === a.agent ? " is-picked" : ""}" data-pick-agent="${esc(a.agent)}" title="${esc(a.agent)}: ${isStrict ? "Strict (deny all)" : "Guardrail"}"><span class="agent-dot ${isStrict ? "dot-strict" : "dot-guard"}"></span><span>${esc(a.agent)}</span></button>`;
+  }).join("")}</div>` : "";
   const orderedPacks = [...packs].sort((a, b) => {
-    const order = ["soul_baseline", "web_chat_shield", "overnight_autopilot", "wallet_spend_guard"];
-    const ai = order.indexOf(a.id);
-    const bi = order.indexOf(b.id);
-    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+    const o = ["soul_baseline", "web_chat_shield", "overnight_autopilot", "wallet_spend_guard"];
+    return (o.indexOf(a.id) === -1 ? 99 : o.indexOf(a.id)) - (o.indexOf(b.id) === -1 ? 99 : o.indexOf(b.id));
   });
 
   root.innerHTML = `
@@ -201,7 +212,7 @@ export async function renderLawView(opts = {}) {
           <div class="flow-node ${!res ? "" : isBlocked ? "tone-bad" : "tone-ok"}">
             <span class="flow-name">${!res ? "Waiting" : isBlocked ? "Blocked" : "Allowed"}</span>
             <span class="flow-line">${esc(friendlyReason)}</span>
-            ${res && res.receipt ? `<span class="receipt-chip mono">Verified receipt</span>` : ""}
+            ${res && res.receipt ? `<span class="proof-chip mono">Verified proof</span>` : ""}
           </div>
         </div>
       </div>
@@ -215,7 +226,18 @@ export async function renderLawView(opts = {}) {
             <h2 class="section-title">Ready-Made Protection</h2>
             <div class="section-sub">Blocks everything by default — allows only what you pick.</div>
           </div>
+          <span class="scope-badge">${esc(scopeSummary)}</span>
         </div>
+        <div class="scope-bar">
+          <div class="seg-control" role="group" aria-label="Space scope">
+            <button type="button" class="seg-btn${lawState.scopeSpace === "all" ? " active" : ""}" data-scope-space="all">All spaces</button>
+            <button type="button" class="seg-btn${lawState.scopeSpace === "space" ? " active" : ""}" data-scope-space="space">${esc(sp)}</button>
+          </div>
+          <select id="law-scope-agent" class="select-input scope-select" aria-label="Agent scope">
+            ${agentOptions}
+          </select>
+        </div>
+        ${agentStrip}
         <div class="stack-list">${
           orderedPacks.length
             ? orderedPacks.map((p) => {
@@ -256,7 +278,10 @@ export async function renderLawView(opts = {}) {
                         <strong>${esc(d.label)}:</strong>
                         <code class="rule-target">${esc(d.target)}</code>
                       </div>
-                      <div class="rule-meta">${esc(d.scopeLabel)}</div>
+                      <div class="rule-scopes">
+                        <span class="scope-chip${d.isAllSpaces ? "" : " is-space"}">${esc(d.spaceScope)}</span>
+                        <span class="scope-chip">${esc(d.agentScope)}</span>
+                      </div>
                     </div>
                     <div class="rule-actions">
                       <button type="button" class="ghost-btn sm" data-test-rule-tool="${esc(d.sampleTool)}" data-test-rule-val="${esc(d.sampleVal)}">Try</button>
@@ -272,7 +297,10 @@ export async function renderLawView(opts = {}) {
                         <strong>${esc(d.label)}:</strong>
                         <code class="rule-target">${esc(d.target)}</code>
                       </div>
-                      <div class="rule-meta">From note <button type="button" class="link-inline mono" data-open-frag="${g.seq}">#${g.seq}</button></div>
+                      <div class="rule-scopes">
+                        <span class="scope-chip is-space">${esc(d.spaceScope)}</span>
+                        <span class="scope-chip">Note <button type="button" class="link-inline mono" data-open-frag="${g.seq}">#${g.seq}</button></span>
+                      </div>
                     </div>
                     <button type="button" class="ghost-btn sm" data-test-rule-tool="${esc(d.sampleTool)}" data-test-rule-val="${esc(d.sampleVal)}">Try</button>
                   </div>`;
@@ -421,13 +449,20 @@ function bindLawHandlers(root, sp, gwLearned) {
   root.querySelectorAll("[data-open-frag]").forEach((b) => {
     b.onclick = () => switchTab("memory", { selectSeq: Number(b.dataset.openFrag) });
   });
+  root.querySelectorAll("[data-scope-space]").forEach((b) => { b.onclick = () => { lawState.scopeSpace = b.dataset.scopeSpace; renderLawView(); }; });
+  const agSel = root.querySelector("#law-scope-agent");
+  if (agSel) agSel.onchange = (ev) => { lawState.scopeAgent = ev.target.value || "all"; renderLawView(); };
+  root.querySelectorAll("[data-pick-agent]").forEach((b) => { b.onclick = () => { lawState.scopeAgent = lawState.scopeAgent === b.dataset.pickAgent ? "all" : b.dataset.pickAgent; renderLawView(); }; });
   root.querySelectorAll("[data-arm-pack]").forEach((b) => {
     b.onclick = async () => {
       try {
         const info = PACK_COPY[b.dataset.armPack];
-        showToast(`Turning on ${info ? info.title : b.dataset.armPack}…`);
-        const r = await apiFetch("/api/host/pack", { method: "POST", body: { packId: b.dataset.armPack } });
-        showToast(r.detail || "Protection enabled");
+        const targetSpace = lawState.scopeSpace === "space" ? sp : "";
+        const targetAgent = lawState.scopeAgent !== "all" ? lawState.scopeAgent : "";
+        const targetDesc = `${targetAgent || "all agents"} · ${targetSpace || "all spaces"}`;
+        showToast(`Turning on ${info ? info.title : b.dataset.armPack} (${targetDesc})…`);
+        const r = await apiFetch("/api/host/pack", { method: "POST", body: { packId: b.dataset.armPack, space: targetSpace, agent: targetAgent } });
+        showToast(r.detail || `Protection enabled (${targetDesc})`);
         await refreshAll();
         renderLawView();
       } catch (e) { showToast(e.message, true); }
@@ -589,8 +624,8 @@ function openNewRuleModal(space) {
       <div class="inline-form">
         <label class="section-sub" style="min-width:56px">Where</label>
         <select id="nr-scope" class="select-input" style="flex:1">
-          <option value="system">All agents</option>
-          <option value="space">Only ${esc(space)}</option>
+          <option value="system"${lawState.scopeSpace !== "space" ? " selected" : ""}>All spaces &amp; all agents</option>
+          <option value="space"${lawState.scopeSpace === "space" ? " selected" : ""}>Only space: ${esc(space)}</option>
         </select>
       </div>
       <div id="nr-tpl-pane" class="form-stack">
