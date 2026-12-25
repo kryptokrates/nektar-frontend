@@ -153,8 +153,9 @@ async function loadSpaceNotesForProofs(sp) {
   }).catch(() => null);
   const rawFrags = (viewRes && Array.isArray(viewRes.fragments)) ? viewRes.fragments : [];
   if (rawFrags.length > 0) {
-    const shareable = rawFrags.filter((f) => f.accessZone !== "Locked Vault");
-    const lockedCount = rawFrags.filter((f) => f.accessZone === "Locked Vault").length;
+    const isVaultZone = (z) => String(z || "").toLowerCase().includes("vault");
+    const shareable = rawFrags.filter((f) => !isVaultZone(f.accessZone));
+    const lockedCount = rawFrags.filter((f) => isVaultZone(f.accessZone)).length;
     return { notes: shareable, lockedCount };
   }
 
@@ -168,7 +169,7 @@ async function loadSpaceNotesForProofs(sp) {
     .filter((n) => Number(n.level || 0) < 80)
     .map((n) => ({
       seq: n.seq,
-      accessZone: n.public ? "Public" : "Working Memory",
+      accessZone: n.public ? "Public" : "Context",
       previewText: n.text || "",
       anchorTxid: n.anchorTxid || "",
       anchored: Boolean(n.anchorTxid),
@@ -253,7 +254,7 @@ export async function renderProofsView() {
       space: sp,
       title: firstCleanLine(f.previewText, `Note #${f.seq}`),
       rawText: f.previewText || "",
-      zone: f.accessZone || "Working Memory",
+      zone: f.accessZone || "Context",
       anchored,
       receipt,
       ts: Number(f.createdAt || 0),
@@ -401,7 +402,7 @@ export async function renderProofsView() {
 
       <div class="proof-footer-note">
         <span>${esc(HONESTY_NOTICE)}</span>
-        ${lockedCount > 0 ? `<span style="color:var(--vault)">🔒 ${lockedCount} Locked Vault secret${lockedCount === 1 ? "" : "s"} stay private on this machine</span>` : ""}
+        ${lockedCount > 0 ? `<span style="color:var(--vault)">🔒 ${lockedCount} Vault secret${lockedCount === 1 ? "" : "s"} stay private on this machine</span>` : ""}
       </div>
     </section>`;
 
@@ -572,7 +573,7 @@ async function renderAgentsView(root) {
         <div class="stack-list">${
           (state.clients || []).map((c) => {
             const g = state.grants[c.id];
-            const scope = g?.spaces?.length ? g.spaces.join(", ") : "All active Spaces (Locked Vault excluded)";
+            const scope = g?.spaces?.length ? g.spaces.join(", ") : "All active Spaces (Vault excluded)";
             return `<div class="list-row">
               <div style="flex:1">
                 <strong>${esc(c.label || c.id)}</strong> ${c.docked ? `<span class="pill pill-ok">Connected</span>` : `<span class="pill">Unwired</span>`}
@@ -615,7 +616,7 @@ async function renderAgentsView(root) {
       openModal(
         `Space Scope · ${b.dataset.grantLbl}`,
         `<form id="grant-form" class="form-stack">
-          <div class="section-sub">Tick specific Spaces to isolate this agent, or leave unchecked to grant all non-paused working Spaces (Locked Vault stays isolated).</div>
+          <div class="section-sub">Tick specific Spaces to isolate this agent, or leave unchecked to grant all non-paused working Spaces (Vault stays isolated).</div>
           <div class="stack-list">${workingSpaces.map((s) => `<label class="todo-item"><input type="checkbox" class="gr-cb" value="${esc(s)}" ${cur.has(s) ? "checked" : ""}><span>${esc(s)}</span></label>`).join("")}</div>
           <div style="display:flex;justify-content:flex-end;gap:8px"><button class="primary-btn sm" type="submit">Save Scope</button></div>
         </form>`,
@@ -667,9 +668,9 @@ async function renderCreatorOraclesView(root) {
   const pane = root.querySelector("#or-pane");
   if (sub === "publish") {
     const vr = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/fragments?limit=100`).catch(() => ({ fragments: [] }));
-    const eligible = (vr.fragments || []).filter((f) => f.accessZone !== "Locked Vault" && f.visible);
+    const eligible = (vr.fragments || []).filter((f) => !String(f.accessZone || "").toLowerCase().includes("vault") && f.visible);
     pane.innerHTML = `<form id="or-pub-form" class="form-stack">
-      <label class="field-label">1. Select Memory Fragments by <code>#seq</code> to secret-scan &amp; promote to [Public] (Locked Vault fragments are excluded)</label>
+      <label class="field-label">1. Select Memory Fragments by <code>#seq</code> to secret-scan &amp; promote to [Public] (Vault secrets are excluded)</label>
       <div class="stack-list" style="max-height:210px;overflow-y:auto">${
         eligible.length
           ? eligible.map((f) => `<label class="list-row" style="cursor:pointer">

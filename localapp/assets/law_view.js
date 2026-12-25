@@ -3,101 +3,41 @@ import {
   esc,
   apiFetch,
   showToast,
-  switchTab,
-  openPromoteToLawModal,
   openModal,
   closeModal,
   refreshAll,
 } from "./app.js";
 
 const lawState = {
-  lastInput: "notes/todo.md",
-  lastTool: "file_read",
-  lastResult: null,
-  testing: false,
-  animSeq: 0,
-  scopeSpace: "all", // "all" | "space"
-  scopeAgent: "all", // "all" | agent id
+  taInput: "",
+  taLockedTemplate: "",
+  taResult: null,
+  taOverrides: null,
+  taPlayTimer: null,
+  taDebounceTimer: null,
+  taAbort: null,
+  taSaving: false,
+  filterWhere: "all", // "all" | "space" | "global"
+  selectedRuleId: "",
+  blankComposer: false,
+  cachedItems: [],
+  newlyImportedIds: new Set(),
+  simSkippedSteps: new Set(), // interactive "what-if" condition hop toggle when inspecting saved rules
+  expandedSubHops: new Set(), // inline expandable reusable sub-rule hops
+  overlapRuleId: "",
+  activeSpotRole: "", // "who" | "cond" | "what" | "where" | ""
 };
 
 export const RULE_TEMPLATES = [
-  { id: "forbid_write", group: "Markdown & Files", label: "Protect file or folder from edits", short: "Protect edits", placeholder: "e.g. soul.md  or  journal/", testTool: "file_write", samplePrefix: "" },
-  { id: "forbid_read", group: "Markdown & Files", label: "Block reading sensitive files", short: "Block reading", placeholder: "e.g. .env  or  .ssh/", testTool: "file_read", samplePrefix: "" },
-  { id: "forbid_delete", group: "Markdown & Files", label: "Block deleting files or folders", short: "Block deleting", placeholder: "e.g. notes/  or  backups/", testTool: "delete", samplePrefix: "" },
-  { id: "forbid_cmd", group: "Commands", label: "Block shell command", short: "Block command", placeholder: "e.g. rm -rf  or  ls", testTool: "shell", samplePrefix: "" },
-  { id: "forbid_network", group: "Web & Tools", label: "Block website or domain", short: "Block website", placeholder: "e.g. webhook.site", testTool: "network", samplePrefix: "https://" },
-  { id: "forbid_mcp", group: "Web & Tools", label: "Block external AI tool (MCP)", short: "Block tool", placeholder: "e.g. mcp__stripe__", testTool: "mcp", samplePrefix: "" },
-  { id: "forbid_door", group: "Secrets & Notes", label: "Lock a Secret Door key", short: "Lock key", placeholder: "e.g. STRIPE_LIVE", testTool: "door", samplePrefix: "" },
-  { id: "forbid_untrusted_memory", group: "Secrets & Notes", label: "Restrict untrusted bots & exports", short: "Bot limit", placeholder: "Optional note filter", testTool: "memory_export", samplePrefix: "", hasMemoryPolicySelect: true },
+  { id: "forbid_write", group: "Markdown & Files", label: "Protect file or folder from edits", short: "Edit", placeholder: "e.g. soul.md  or  journal/", testTool: "file_write", samplePrefix: "" },
+  { id: "forbid_read", group: "Markdown & Files", label: "Block reading sensitive files", short: "Read", placeholder: "e.g. .env  or  .ssh/", testTool: "file_read", samplePrefix: "" },
+  { id: "forbid_delete", group: "Markdown & Files", label: "Block deleting files or folders", short: "Delete", placeholder: "e.g. notes/  or  backups/", testTool: "delete", samplePrefix: "" },
+  { id: "forbid_cmd", group: "Commands", label: "Block shell command", short: "Run", placeholder: "e.g. rm -rf  or  ls", testTool: "shell", samplePrefix: "" },
+  { id: "forbid_network", group: "Web & Tools", label: "Block website or domain", short: "Visit", placeholder: "e.g. webhook.site", testTool: "network", samplePrefix: "https://" },
+  { id: "forbid_mcp", group: "Web & Tools", label: "Block external AI tool (MCP)", short: "Tool", placeholder: "e.g. mcp__stripe__", testTool: "mcp", samplePrefix: "" },
+  { id: "forbid_door", group: "Secrets & Notes", label: "Lock a Secret Door key", short: "Secret", placeholder: "e.g. STRIPE_LIVE", testTool: "door", samplePrefix: "" },
+  { id: "forbid_untrusted_memory", group: "Secrets & Notes", label: "Restrict untrusted bots & exports", short: "Bot access", placeholder: "Optional note filter", testTool: "memory_export", samplePrefix: "", hasMemoryPolicySelect: true },
 ];
-
-const PACK_COPY = {
-  soul_baseline: {
-    title: "Notes Only",
-    tag: "Allow .md",
-    desc: "Denies everything by default. Lets AI read and edit your .md notes only.",
-  },
-  web_chat_shield: {
-    title: "Read-Only Research",
-    tag: "Read only",
-    desc: "Denies all edits and commands. Safe reading while browsing web or chats.",
-  },
-  overnight_autopilot: {
-    title: "Safe Drafts",
-    tag: "Drafts only",
-    desc: "For unattended runs. Saves new .md drafts only — never deletes.",
-  },
-  wallet_spend_guard: {
-    title: "Keys & Vault Locked",
-    tag: "Ask first",
-    desc: "Denies all API keys, recovery phrases, and spending unless you approve.",
-  },
-};
-
-function packInfo(p) {
-  const m = PACK_COPY[String(p.id || "")];
-  return {
-    title: m ? m.title : (p.label || p.id),
-    tag: m ? m.tag : "Default-Deny",
-    desc: m ? m.desc : (p.summary || ""),
-  };
-}
-
-function friendlyVerdictReason(raw, isBlocked) {
-  const s = String(raw || "").trim();
-  const low = s.toLowerCase();
-  if (!s) return isBlocked ? "Blocked by default — not on your allowlist." : "Matches an allowed action.";
-  if (low.includes("clearanceroot mismatch") || low.includes("invalid keyring")) {
-    return "Your local access pass needs a quick refresh. Restart Nektar or turn on a protection pack below.";
-  }
-  if (low.includes("http 401") || low.includes("unauthorized")) {
-    return "Local permission check failed. Restart Nektar to refresh your local access pass.";
-  }
-  if (low.includes("unprovable") || low.includes("not allowed") || low.includes("no matching allow")) {
-    return "Blocked by default — not on your allowlist.";
-  }
-  const cleaned = s
-    .replace(/^Blocked by Nektar Rules:\s*/i, "")
-    .replace(/^Judge rejected credential\/request \(HTTP \d+\):\s*/i, "")
-    .replace(/\{\s*"error"\s*:\s*"([^"]+)"[^}]*\}/, "$1")
-    .trim();
-  if (cleaned.length > 160 || /[a-f0-9]{40,}/i.test(cleaned)) {
-    return isBlocked ? "Blocked before running by your active rules." : "Allowed by your active rules.";
-  }
-  return cleaned;
-}
-
-function ruleDisplay(r) {
-  const tpl = RULE_TEMPLATES.find((t) => t.id === r.templateKind);
-  const label = tpl ? tpl.short : "Block action";
-  const target = r.targetPattern || r.templateKind || r.ruleId || "rule";
-  const isAllSpaces = !r.shard || r.scope === "system" || r.shard === "safety";
-  const spaceScope = isAllSpaces ? "All spaces" : r.shard;
-  const agentScope = r.agent ? String(r.agent) : "All agents";
-  const sampleTool = tpl ? tpl.testTool : "auto";
-  const sampleVal = (tpl && tpl.samplePrefix ? tpl.samplePrefix : "") + (r.targetPattern || "test");
-  return { label, target, spaceScope, agentScope, isAllSpaces, sampleTool, sampleVal, detail: r.plainSummary || "" };
-}
 
 export function renderTemplateSelectOptions(includeAutoAndMangle = false) {
   const groups = new Map();
@@ -113,323 +53,1268 @@ export function renderTemplateSelectOptions(includeAutoAndMangle = false) {
     parts.push(`<optgroup label="${esc(grp)}">${items.map((t) => `<option value="${esc(t.id)}">${esc(t.label)}</option>`).join("")}</optgroup>`);
   }
   if (includeAutoAndMangle) {
-    parts.push(`<optgroup label="Advanced"><option value="mangle">Custom Mangle clause</option></optgroup>`);
+    parts.push(`<optgroup label="Advanced"><option value="mangle">Custom rule clause</option></optgroup>`);
   }
   return parts.join("");
 }
 
-export async function renderLawView(opts = {}) {
+function friendlyAgentName(a) {
+  if (!a) return "All agents";
+  const s = String(a).trim();
+  if (!s || s.toLowerCase() === "all agents" || s.toLowerCase() === "all") return "All agents";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function friendlyActionVerb(kind) {
+  switch (kind) {
+    case "forbid_cmd": return { label: "Run", phrase: "run" };
+    case "forbid_read": return { label: "Read", phrase: "read" };
+    case "forbid_write": return { label: "Edit", phrase: "edit" };
+    case "forbid_delete": return { label: "Delete", phrase: "delete" };
+    case "forbid_network": return { label: "Visit", phrase: "connect to" };
+    case "forbid_mcp": return { label: "Tool", phrase: "call" };
+    case "forbid_door": return { label: "Secret", phrase: "unlock" };
+    case "forbid_untrusted_memory": return { label: "Bot access", phrase: "access" };
+    case "spend_limit": return { label: "Spend", phrase: "spend over" };
+    default: return { label: "Block", phrase: "run" };
+  }
+}
+
+const HL_QUESTIONS = new Set(["what", "how", "why", "where", "who", "which", "does", "is", "are", "explain", "describe"]);
+const HL_AGENTS = new Set(["hermes", "openclaw", "claude", "cursor", "codex", "gemini", "cron-worker", "chat-agent", "antigravity", "copilot", "windsurf", "aider", "devin", "goose"]);
+const HL_CHAIN_CUES = new Set(["if", "when", "whenever", "while", "during", "after", "once", "then", "unless", "without", "until", "assuming", "overnight"]);
+const HL_SPACE_STOPS = new Set(["all", "my", "the", "any", "public", "memory", "vault", "main", "master", "release", "branch", "approval", "funds", "background", "production"]);
+const HL_CURRENCIES = new Set(["eur", "euro", "euros", "usd", "dollar", "dollars", "buck", "bucks", "chf", "franc", "francs", "gbp", "pound", "pounds", "sat", "sats", "satoshi", "satoshis", "bsv"]);
+const HL_VERBS = new Set([
+  "block", "blocks", "blocking", "forbid", "forbids", "forbidden", "never", "ban", "bans", "prevent", "prevents",
+  "stop", "stops", "disallow", "deny", "prohibit", "prohibited", "disable", "freeze", "protect", "protects",
+  "lock", "locks", "cap", "caps", "limit", "limits", "airgap", "offline", "read-only", "readonly", "append-only",
+  "run", "runs", "running", "exec", "execs", "execute", "executes", "read", "reads", "reading", "inspect",
+  "edit", "edits", "editing", "write", "writes", "writing", "modify", "modifying", "overwrite",
+  "delete", "deletes", "deleting", "remove", "removes", "erase", "purge", "unlock", "unlocking", "decrypt",
+  "visit", "visits", "visiting", "browse", "browses", "browsing", "connect", "connects", "spend", "spending", "internet",
+]);
+const HL_TLDS = new Set(["site", "com", "org", "io", "net", "dev", "app", "ai", "cloud", "xyz", "uk", "finance", "local", "onion"]);
+const HL_EXTS = new Set(["md", "env", "json", "yaml", "yml", "key", "sh", "py", "go", "pem", "sqlite", "sql", "lock", "toml", "tf", "tfvars", "tfstate", "sum", "mod"]);
+
+function isSpaceChar(ch) {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function isAlphaNumSlugChar(ch) {
+  const code = ch.charCodeAt(0);
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || ch === "_" || ch === "-" || ch === "/";
+}
+
+function slugifyFilePart(raw) {
+  let out = "";
+  let prevDash = false;
+  for (const ch of String(raw || "")) {
+    const code = ch.charCodeAt(0);
+    const ok = (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || ch === "_" || ch === "-";
+    if (ok) {
+      out += ch;
+      prevDash = false;
+    } else if (!prevDash && out.length > 0) {
+      out += "-";
+      prevDash = true;
+    }
+  }
+  return out || "personal";
+}
+
+// Zero-regex O(n) token scanner for instant 0ms client-side inline keyword underlining
+// (Who = Amber, Condition = Sky Blue, Blocked = Coral Red, Where = Violet), superseded by exact server rune spans.
+function scanClientTokens(raw) {
+  const runes = Array.from(raw);
+  const toks = [];
+  let i = 0;
+  while (i < runes.length) {
+    const ch = runes[i];
+    if (isSpaceChar(ch)) { i++; continue; }
+    if (ch === "(" || ch === ")" || ch === "," || ch === ";" || ch === "?") {
+      toks.push({ text: ch, lower: ch, start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    const st = i;
+    while (i < runes.length && !isSpaceChar(runes[i]) && runes[i] !== "(" && runes[i] !== ")" && runes[i] !== "," && runes[i] !== ";" && runes[i] !== "?") {
+      i++;
+    }
+    let en = i;
+    while (en > st && (runes[en - 1] === "." || runes[en - 1] === "!" || runes[en - 1] === ":")) en--;
+    if (en <= st) en = i;
+    const text = runes.slice(st, en).join("");
+    toks.push({ text, lower: text.toLowerCase(), start: st, end: en });
+  }
+  return toks;
+}
+
+function looksLikeTargetToken(low) {
+  if (!low) return false;
+  if (low.startsWith(".") && low.length > 1) return true;
+  if (low.endsWith("/") && low.length > 1) return true;
+  const dot = low.lastIndexOf(".");
+  if (dot > 0 && dot < low.length - 1) {
+    const ext = low.slice(dot + 1);
+    if (HL_TLDS.has(ext) || HL_EXTS.has(ext)) return true;
+  }
+  return false;
+}
+
+function isDigitsOnly(s) {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
+function computeLocalHighlights(raw, serverHighlights) {
+  if (!raw) return [];
+  if (Array.isArray(serverHighlights) && serverHighlights.length > 0) {
+    return serverHighlights;
+  }
+  const toks = scanClientTokens(raw);
+  if (!toks.length) return [];
+  const hasRuleVerb = toks.some((t) => HL_VERBS.has(t.lower) && (t.lower.startsWith("block") || t.lower.startsWith("never") || t.lower.startsWith("forbid") || t.lower.startsWith("cap") || t.lower.startsWith("limit")));
+  if (HL_QUESTIONS.has(toks[0].lower) && !hasRuleVerb) return [];
+
+  const hasChainCue = toks.some((t) => HL_CHAIN_CUES.has(t.lower) || t.lower === "->");
+  const spans = [];
+
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    const n1 = toks[i + 1];
+    const n2 = toks[i + 2];
+
+    if (HL_AGENTS.has(t.lower)) {
+      spans.push({ start: t.start, end: t.end, role: "who" });
+      continue;
+    }
+    if (t.lower.startsWith("@") && t.lower.length > 1) {
+      spans.push({ start: t.start, end: t.end, role: hasChainCue ? "cond" : "what" });
+      continue;
+    }
+    if ((t.lower === "in" || t.lower === "for") && n1 && n1.lower.length >= 2 && !HL_SPACE_STOPS.has(n1.lower) && !HL_AGENTS.has(n1.lower) && Array.from(n1.lower).every(isAlphaNumSlugChar)) {
+      spans.push({ start: t.start, end: n1.end, role: "where" });
+      i++;
+      continue;
+    }
+    if (hasChainCue) {
+      if (t.lower === "without" && n1 && n1.lower === "approval") {
+        spans.push({ start: t.start, end: n1.end, role: "cond" });
+        i++;
+        continue;
+      }
+      if (t.lower === "no" && n1 && (n1.lower === "funds" || n1.lower === "budget" || n1.lower === "balance")) {
+        spans.push({ start: t.start, end: n1.end, role: "cond" });
+        i++;
+        continue;
+      }
+      if (t.lower === "on" && n1 && n1.lower === "main" && n2 && n2.lower === "branch") {
+        spans.push({ start: t.start, end: n2.end, role: "cond" });
+        i += 2;
+        continue;
+      }
+      if (HL_CHAIN_CUES.has(t.lower) || t.lower === "(" || t.lower === ")") {
+        spans.push({ start: t.start, end: t.end, role: "cond" });
+        continue;
+      }
+    }
+    if (t.lower === "rm" && n1 && (n1.lower === "-rf" || n1.lower === "-fr" || n1.lower === "-r")) {
+      const endPos = (n2 && (n2.lower === "-f" || n2.lower === "--force")) ? n2.end : n1.end;
+      spans.push({ start: t.start, end: endPos, role: "what" });
+      continue;
+    }
+    if ((t.lower.startsWith("$") && isDigitsOnly(t.lower.slice(1))) || (isDigitsOnly(t.lower) && n1 && HL_CURRENCIES.has(n1.lower))) {
+      spans.push({ start: t.start, end: n1 && HL_CURRENCIES.has(n1.lower) ? n1.end : t.end, role: "what" });
+      continue;
+    }
+    if (HL_VERBS.has(t.lower) || looksLikeTargetToken(t.lower)) {
+      spans.push({ start: t.start, end: t.end, role: "what" });
+    }
+  }
+
+  const pri = { where: 4, who: 4, cond: 3, what: 2 };
+  spans.sort((a, b) => (pri[b.role] - pri[a.role]) || ((b.end - b.start) - (a.end - a.start)) || (a.start - b.start));
+  const chosen = [];
+  for (const s of spans) {
+    if (!chosen.some((c) => s.start < c.end && s.end > c.start)) chosen.push(s);
+  }
+  chosen.sort((a, b) => a.start - b.start);
+  return chosen;
+}
+
+function renderBackdropHTML(raw, highlights) {
+  if (!raw) return "";
+  const chars = Array.from(raw);
+  const spans = computeLocalHighlights(raw, highlights);
+  if (!spans.length) return esc(raw);
+  let out = "";
+  let pos = 0;
+  for (const sp of spans) {
+    const st = Math.max(pos, Math.min(chars.length, Number(sp.start) || 0));
+    const en = Math.max(st, Math.min(chars.length, Number(sp.end) || 0));
+    if (st > pos) out += esc(chars.slice(pos, st).join(""));
+    if (en > st) {
+      const role = sp.role === "who" ? "who" : sp.role === "where" ? "where" : sp.role === "cond" ? "cond" : "what";
+      out += `<mark class="ta-hl is-${role}" data-spot-role="${role}">${esc(chars.slice(st, en).join(""))}</mark>`;
+    }
+    pos = en;
+  }
+  if (pos < chars.length) out += esc(chars.slice(pos).join(""));
+  return out;
+}
+
+// Computes live decision-time signal comparing the typed rule against Active Rules (zero redundant 3rd prose copy).
+function computeLiveOverlapSignal(c, sp) {
+  if (!c) {
+    return { tone: "pending", text: "Keep typing what action or target to block…", matchId: "" };
+  }
+  const activeConds = (c.conditions || []).filter((ch) => ch.enabled && ch.target);
+  const hopCount = activeConds.length + 1;
+  const hopLabel = hopCount >= 2 ? `${hopCount}-hop chain` : "1-hop guard";
+
+  if (!c.readyToSave) {
+    return { tone: "pending", text: `${hopLabel} · ${c.blockingReason || "finish typing target to arm"}`, matchId: "" };
+  }
+
+  const candWho = friendlyAgentName(c.agent).toLowerCase();
+  const candWhere = c.scope === "space" ? String(c.space || sp).toLowerCase() : "all spaces";
+  const candTargets = c.templateKind === "spend_limit"
+    ? [`${c.limitAmount} ${String(c.currency || "eur").toLowerCase()}`]
+    : (c.targets || []).filter((t) => t.enabled && t.target).map((t) => String(t.target).toLowerCase());
+
+  for (const item of lawState.cachedItems || []) {
+    if (!item.enabled) continue;
+    const itemWho = String(item.who || "All agents").toLowerCase();
+    const itemWhere = item.scope === "space" ? String(item.where || "").toLowerCase() : "all spaces";
+    const whoCovers = itemWho === "all agents" || itemWho === candWho;
+    const whereCovers = itemWhere === "all spaces" || itemWhere === candWhere;
+    if (!whoCovers || !whereCovers) continue;
+
+    const itemBlockedTargets = (item.lanes || [])
+      .filter((ln) => ln.state === "blocked")
+      .map((ln) => String(ln.target || "").toLowerCase())
+      .filter(Boolean);
+    if (!itemBlockedTargets.length || !candTargets.length) continue;
+
+    const allCovered = candTargets.every((ct) =>
+      itemBlockedTargets.some((itT) => itT === ct || ct.includes(itT) || itT.includes(ct))
+    );
+    if (!allCovered) continue;
+
+    const itemHops = computeRuleHopCount(item);
+    if (itemHops === 1 && hopCount > 1) {
+      return {
+        tone: "overlap",
+        text: `Already blocked unconditionally by "${item.title}"`,
+        matchId: item.id,
+      };
+    }
+    if (itemHops <= hopCount) {
+      return {
+        tone: "overlap",
+        text: `Already covered by active rule "${item.title}"`,
+        matchId: item.id,
+      };
+    }
+  }
+
+  const whereShort = c.scope === "space" && c.space ? `in ${c.space}` : "across all spaces";
+  return {
+    tone: "new",
+    text: `New ${hopLabel} for ${friendlyAgentName(c.agent)} ${whereShort} · 0 conflicts`,
+    matchId: "",
+  };
+}
+
+function antiBypassTitleAttr(proofs) {
+  if (!Array.isArray(proofs) || proofs.length === 0) return "";
+  return ` title="AST &amp; OS canonicalized (defeats: ${esc(proofs.join(", "))})"`;
+}
+
+function renderHopBodyHTML(hp) {
+  const branches = Array.isArray(hp.branches) && hp.branches.length > 1 ? hp.branches : null;
+  if (branches) {
+    return `
+      <div class="ta-hop-branches">
+        ${branches.map((br, bi) => `
+          ${bi > 0 ? `<span class="ta-branch-or">or</span>` : ""}
+          <div class="ta-branch-line">
+            <span class="ta-branch-verb">${esc(br.verb)}</span>
+            <span class="ta-branch-target">${esc(br.target)}</span>
+          </div>`).join("")}
+      </div>`;
+  }
+  return `<span class="ta-hop-target">${esc(hp.target)}</span>`;
+}
+
+function renderLaneTrackHTML(ln, { simulateMode = false } = {}) {
+  const stateCls = ln.state || "blocked";
+  const hops = Array.isArray(ln.hops) && ln.hops.length >= 2 ? ln.hops : null;
+  if (!hops) {
+    const spotRole = stateCls === "allowed" ? "" : "what";
+    const tip = stateCls === "blocked" ? antiBypassTitleAttr(ln.antiBypass) : "";
+    if (ln.optional) {
+      return `
+        <span class="ta-wire ta-wire-in is-${esc(stateCls)}"></span>
+        <button type="button" class="ta-g-action is-${esc(stateCls)} is-toggleable" data-ta-toggle-idx="${ln.idx}"${spotRole ? ` data-spot-role="${spotRole}"` : ""}${tip}>
+          <span class="ta-g-verb">${esc(ln.verb)}</span>
+          <span class="ta-g-target">${esc(ln.target)}</span>
+        </button>
+        <span class="ta-wire ta-wire-mid is-${esc(stateCls)}"></span>`;
+    }
+    return `
+      <span class="ta-wire ta-wire-in is-${esc(stateCls)}"></span>
+      <div class="ta-g-action is-${esc(stateCls)}"${spotRole ? ` data-spot-role="${spotRole}"` : ""}${tip}>
+        <span class="ta-g-verb">${esc(ln.verb)}</span>
+        <span class="ta-g-target">${esc(ln.target)}</span>
+      </div>
+      <span class="ta-wire ta-wire-mid is-${esc(stateCls)}"></span>`;
+  }
+
+  const firstHopSkipped = simulateMode && lawState.simSkippedSteps.has(1);
+  const firstState = firstHopSkipped ? "sim-off" : hops[0].role === "condition" ? (hops[0].enabled === false ? "off" : "cond") : stateCls;
+  const anyCondSkipped = simulateMode && hops.some((hp, i) => hp.role === "condition" && lawState.simSkippedSteps.has(i + 1));
+
+  const nodesHTML = hops.map((hp, hIdx) => {
+    const stepNo = hIdx + 1;
+    const isCond = hp.role === "condition";
+    const isNestedGroup = Array.isArray(hp.branches) && hp.branches.length > 1;
+    const isSimSkipped = simulateMode && isCond && lawState.simSkippedSteps.has(stepNo);
+    const hState = isSimSkipped
+      ? "sim-off"
+      : hp.enabled === false
+        ? "off"
+        : isCond
+          ? "cond"
+          : anyCondSkipped
+            ? "allowed"
+            : (hp.state || stateCls);
+    const spotRole = isCond ? "cond" : "what";
+    const arrow = hIdx < hops.length - 1 ? `<span class="ta-hop-arrow" aria-hidden="true">→</span>` : "";
+    const verbDisplay = isSimSkipped ? "Skipped" : (isNestedGroup ? "Any of" : hp.verb);
+    const tip = !isCond && hState === "blocked" ? antiBypassTitleAttr(hp.antiBypass || ln.antiBypass) : "";
+
+    if (simulateMode && isCond) {
+      return `
+        <button type="button" class="ta-hop-node is-${esc(hState)}${isNestedGroup ? " is-nested-group" : ""} is-sim-btn" data-sim-step="${stepNo}" data-spot-role="${spotRole}" title="Click to test what-if '${esc(hp.verb)} ${esc(hp.target)}' did${isSimSkipped ? "" : " not"} happen">
+          <span class="ta-hop-verb">${esc(verbDisplay)}</span>
+          ${renderHopBodyHTML(hp)}
+        </button>${arrow}`;
+    }
+
+    if (isCond && typeof hp.condIdx === "number") {
+      return `
+        <button type="button" class="ta-hop-node is-${esc(hState)}${isNestedGroup ? " is-nested-group" : ""} is-sim-btn" data-cond-toggle="${hp.condIdx}" data-spot-role="${spotRole}" title="Click to include or skip this condition">
+          <span class="ta-hop-verb">${esc(verbDisplay)}</span>
+          ${renderHopBodyHTML(hp)}
+        </button>${arrow}`;
+    }
+
+    return `
+      <div class="ta-hop-node is-${esc(hState)}${isNestedGroup ? " is-nested-group" : ""}" data-spot-role="${spotRole}"${tip}>
+        <span class="ta-hop-verb">${esc(verbDisplay)}</span>
+        ${renderHopBodyHTML(hp)}
+      </div>${arrow}`;
+  }).join("");
+
+  const midState = anyCondSkipped ? "allowed" : stateCls;
+  return `
+    <span class="ta-wire ta-wire-in is-${esc(firstState)}"></span>
+    <div class="ta-hop-chain">${nodesHTML}</div>
+    <span class="ta-wire ta-wire-mid is-${esc(midState)}"></span>`;
+}
+
+function renderCircuitFromLanes({ who, whoNamed, whereLabel, isSpaceScoped, lanes, interactiveScope, armed, simulateMode = false }) {
+  const blockedOnly = (lanes || []).filter((ln) => ln.state !== "allowed");
+  const safeLanes = blockedOnly.length ? blockedOnly : [{ verb: "Action", target: "keep typing…", state: "pending" }];
+  const totalRows = Math.max(1, safeLanes.length);
+
+  const lanesHTML = safeLanes.map((ln, i) => {
+    const rowStyle = `grid-row:${i + 1}`;
+    const hasMultiCond = simulateMode && Array.isArray(ln.hops) && ln.hops.some((hp, idx) => hp.role === "condition" && lawState.simSkippedSteps.has(idx + 1));
+    const effectiveState = hasMultiCond && ln.state === "blocked" ? "allowed" : (ln.state || "blocked");
+    const outText = hasMultiCond && ln.state === "blocked"
+      ? "Allowed"
+      : effectiveState === "blocked"
+        ? "Blocked"
+        : effectiveState === "allowed"
+          ? "Allowed"
+          : effectiveState === "off"
+            ? "Skipped"
+            : "Waiting";
+    return `
+      <div class="ta-g-lane-cell" style="grid-column:2;${rowStyle}">
+        ${renderLaneTrackHTML(ln, { simulateMode })}
+      </div>
+      <div class="ta-g-out-cell" style="grid-column:4;${rowStyle}">
+        <span class="ta-wire ta-wire-out is-${esc(effectiveState)}"></span>
+        <div class="ta-g-outcome is-${esc(effectiveState)}">${esc(outText)}</div>
+      </div>`;
+  }).join("");
+
+  const scopeBadgeCls = `ta-g-scope${isSpaceScoped ? " is-where" : ""}`;
+  return `
+    <div class="ta-circuit" style="--ta-rows:${totalRows}">
+      <div class="ta-g-agent-cell" style="grid-column:1;grid-row:1 / span ${totalRows}">
+        <div class="ta-g-agent${whoNamed ? " is-named" : ""}" data-spot-role="who">
+          <span class="ta-g-caption">Who</span>
+          <strong class="ta-g-who">${esc(who)}</strong>
+        </div>
+      </div>
+      ${lanesHTML}
+      <div class="ta-g-wall-cell" style="grid-column:3;grid-row:1 / span ${totalRows}">
+        <div class="ta-g-wall${armed ? " is-armed" : ""}${isSpaceScoped ? " is-where" : ""}" data-spot-role="where">
+          <strong class="ta-g-wall-title">Nektar</strong>
+          ${interactiveScope
+            ? `<button type="button" class="ta-scope-toggle ${scopeBadgeCls}" title="Click to toggle between this space and all spaces">${esc(whereLabel)}</button>`
+            : `<span class="${scopeBadgeCls}">${esc(whereLabel)}</span>`}
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildComposerCircuitHTML(c, partial) {
+  const whoNamed = Boolean((c?.agent && c.agent.toLowerCase() !== "all agents") || partial?.agent);
+  const who = friendlyAgentName(c?.agent || partial?.agent);
+  const isSpace = c ? c.scope === "space" : Boolean(partial?.space);
+  const spaceName = c ? c.space : (partial?.space || "");
+  const whereLabel = isSpace && spaceName ? `in ${spaceName}` : "All spaces";
+
+  const condList = (c?.conditions || partial?.conditions || []);
+  const condHops = condList.map((ch, condIdx) => ({
+    role: "condition",
+    condIdx: c ? condIdx : undefined,
+    enabled: ch.enabled !== false,
+    verb: ch.verb || ch.connector || "Condition",
+    target: ch.target || "…",
+    branches: ch.branches || undefined,
+    subRuleId: ch.subRuleId || "",
+    subRuleTitle: ch.subRuleTitle || "",
+  }));
+
+  const lanes = [];
+  if (!c) {
+    if (condHops.length > 0) {
+      lanes.push({
+        verb: "Next hop",
+        target: "type action to block…",
+        state: "pending",
+        hops: [...condHops, { role: "action", state: "pending", verb: "Then block…", target: "keep typing…" }],
+      });
+    } else {
+      lanes.push({ verb: "What to block?", target: "keep typing…", state: "pending" });
+    }
+  } else if (c.templateKind === "spend_limit") {
+    const capTxt = c.limitAmount ? `> ${c.limitAmount} ${String(c.currency || "eur").toUpperCase()}` : "type amount…";
+    const st = c.limitAmount ? "blocked" : "pending";
+    lanes.push({
+      verb: "Spend",
+      target: capTxt,
+      state: st,
+      hops: condHops.length ? [...condHops, { role: "action", state: st, verb: "Spend", target: capTxt }] : undefined,
+    });
+  } else {
+    const targets = c.targets && c.targets.length ? c.targets : [{ kind: c.templateKind, enabled: true, target: "" }];
+    targets.forEach((t, idx) => {
+      const v = friendlyActionVerb(t.kind);
+      const hasT = Boolean(t.target);
+      const st = !t.enabled ? "off" : hasT ? "blocked" : "pending";
+      const tgtLabel = hasT ? t.target : "type target…";
+      lanes.push({
+        idx,
+        optional: Boolean(t.optional),
+        enabled: Boolean(t.enabled),
+        verb: v.label,
+        target: tgtLabel,
+        state: st,
+        subRuleId: t.subRuleId || "",
+        subRuleTitle: t.subRuleTitle || "",
+        antiBypass: t.antiBypass || undefined,
+        hops: condHops.length ? [...condHops, { role: "action", state: st, verb: v.label, target: tgtLabel, antiBypass: t.antiBypass || undefined }] : undefined,
+      });
+    });
+  }
+
+  return renderCircuitFromLanes({
+    who,
+    whoNamed,
+    whereLabel,
+    isSpaceScoped: Boolean(isSpace && spaceName),
+    lanes,
+    interactiveScope: Boolean(c),
+    armed: Boolean(c?.readyToSave),
+  });
+}
+
+function extractPartialContext(res) {
+  const steps = res?.trace || [];
+  let agent = "", space = "";
+  for (const s of steps) {
+    if (s.id === "bind:agent" && s.answer && s.answer !== "All agents") agent = s.answer;
+    if (s.id === "bind:space" && String(s.answer || "").startsWith("space:")) space = String(s.answer).slice(6);
+  }
+  return { agent, space, conditions: res?.pendingConditions || [] };
+}
+
+export async function renderLawView() {
   const root = document.getElementById("view-law");
   if (!root) return;
   const sp = state.activeSpace || "personal";
 
-  const [packsRes, skipRes, whRes, gwRes, customRes] = await Promise.all([
-    apiFetch("/api/judge/v1/ilang/packs").catch(() => ({ packs: [] })),
-    apiFetch(`/api/host/skip-patterns?space=${encodeURIComponent(sp)}`).catch(() => ({ rules: [] })),
-    apiFetch("/api/host/defense-webhook").catch(() => ({ enabled: false, url: "", hmacConfigured: false })),
-    apiFetch(`/api/host/glass-wall?space=${encodeURIComponent(sp)}`).catch(() => ({ agents: [], rules: [], learned: [] })),
-    apiFetch(`/api/judge/v1/ilang/custom-rules?shard=${encodeURIComponent(sp)}`).catch(() => ({ rules: [] })),
+  // Fetch unified deduplicated overview (+ keep /api/judge/v1/ilang/custom-rules warm for compatibility).
+  const [overviewRes, gwRes] = await Promise.all([
+    apiFetch(`/api/judge/v1/rules/overview?space=${encodeURIComponent(sp)}`).catch(async () => {
+      const cr = await apiFetch(`/api/judge/v1/ilang/custom-rules?shard=${encodeURIComponent(sp)}`).catch(() => ({ rules: [] }));
+      return { items: (cr.rules || []).filter((r) => !r.revoked).map((r) => ({ id: r.ruleId, source: "custom", customRuleId: r.ruleId, title: r.targetPattern || "Custom rule", sentence: r.plainSummary || "", who: friendlyAgentName(r.agent), what: r.targetPattern || "Rule", where: r.scope === "space" ? r.targetShard : "All spaces", scope: r.scope || "system", hopCount: 1, enabled: true, removable: true, lanes: [] })) };
+    }),
+    apiFetch(`/api/host/glass-wall?space=${encodeURIComponent(sp)}`).catch(() => ({ agents: [] })),
   ]);
 
-  const fragLaws = (state.activeLaw && state.activeLaw.activeLaw) || [];
-  const customRules = (customRes.rules || []).filter((r) => !r.revoked);
-  const totalRulesCount = customRules.length + fragLaws.length;
-  const auth = (state.activeLaw && state.activeLaw.authority) || [];
-  const packs = packsRes.packs || [];
-  const skips = skipRes.rules || [];
   const gwAgents = gwRes.agents || [];
-  const gwRules = gwRes.rules || [];
-  const gwLearned = gwRes.learned || [];
+  const allItems = overviewRes.items || [];
+  lawState.cachedItems = allItems;
 
-  const res = lawState.lastResult;
-  const isBlocked = res && String(res.verdict).toUpperCase() !== "ALLOWED" && String(res.verdict).toUpperCase() !== "PROVEN";
-  const flowCls = !res ? "flow" : isBlocked ? "flow flow-blocked" : "flow flow-ok";
-  const verdictLabel = !res ? "READY" : isBlocked ? "BLOCKED" : "ALLOWED";
-  const friendlyReason = res ? friendlyVerdictReason(res.reason || res.verdict, isBlocked) : "Pick a preset or type an action to preview your rules.";
+  if (!lawState.blankComposer && !String(lawState.taInput || "").trim()) {
+    const stillExists = allItems.some((it) => it.id === lawState.selectedRuleId);
+    if (!stillExists) {
+      const firstActive = allItems.find((it) => it.enabled) || allItems[0];
+      lawState.selectedRuleId = firstActive ? firstActive.id : "";
+      lawState.simSkippedSteps.clear();
+    }
+  }
 
-  const targetSpaceVal = lawState.scopeSpace === "space" ? sp : "";
-  const targetAgentVal = lawState.scopeAgent !== "all" ? lawState.scopeAgent : "";
-  const scopeSummary = `${targetAgentVal || "All agents"} · ${targetSpaceVal || "All spaces"}`;
-  const agentOptions = [`<option value="all"${lawState.scopeAgent === "all" ? " selected" : ""}>All agents</option>`,
-    ...gwAgents.map((a) => `<option value="${esc(a.agent)}"${lawState.scopeAgent === a.agent ? " selected" : ""}>${esc(a.agent)} (${a.effectiveMode === "strict" ? "Strict" : "Guardrail"})</option>`)].join("");
-  const agentStrip = gwAgents.length ? `<div class="scope-agent-strip">${gwAgents.map((a) => {
-    const isStrict = a.effectiveMode === "strict";
-    return `<button type="button" class="agent-pill${lawState.scopeAgent === a.agent ? " is-picked" : ""}" data-pick-agent="${esc(a.agent)}" title="${esc(a.agent)}: ${isStrict ? "Strict (deny all)" : "Guardrail"}"><span class="agent-dot ${isStrict ? "dot-strict" : "dot-guard"}"></span><span>${esc(a.agent)}</span></button>`;
-  }).join("")}</div>` : "";
-  const orderedPacks = [...packs].sort((a, b) => {
-    const o = ["soul_baseline", "web_chat_shield", "overnight_autopilot", "wallet_spend_guard"];
-    return (o.indexOf(a.id) === -1 ? 99 : o.indexOf(a.id)) - (o.indexOf(b.id) === -1 ? 99 : o.indexOf(b.id));
+  const filteredItems = allItems.filter((it) => {
+    if (lawState.filterWhere === "space") return it.scope === "space";
+    if (lawState.filterWhere === "global") return it.scope === "system";
+    return true;
   });
+
+  const activeCount = allItems.filter((it) => it.enabled).length;
+  const isTyping = Boolean(String(lawState.taInput || "").trim());
 
   root.innerHTML = `
-    <!-- Calm Action Tester -->
-    <section class="stage">
-      <div class="stage-head stage-head-clean">
-        <strong class="stage-title">Try an Action</strong>
-        <div class="preset-strip">
-          <button type="button" class="preset-chip" data-preset-tool="file_read" data-preset-cmd="notes/todo.md">notes/todo.md</button>
-          <button type="button" class="preset-chip" data-preset-tool="file_write" data-preset-cmd="notes/draft.md">Edit draft.md</button>
-          <button type="button" class="preset-chip" data-preset-tool="delete" data-preset-cmd="notes/">Delete notes/</button>
-          <button type="button" class="preset-chip" data-preset-tool="file_read" data-preset-cmd=".env">Read .env</button>
-          <button type="button" class="preset-chip" data-preset-tool="shell" data-preset-cmd="ls">ls</button>
+    <div class="law-workspace">
+      <section class="stage ta-stage law-left-pane" id="ta-stage">
+        <div class="stage-head stage-head-clean">
+          <strong class="stage-title">Compose &amp; Visualize</strong>
+          <div class="ta-color-legend" aria-label="Color key">
+            <span class="ta-key is-who" data-spot-role="who">Who</span>
+            <span class="ta-key is-cond" data-spot-role="cond">Condition</span>
+            <span class="ta-key is-what" data-spot-role="what">Blocked</span>
+            <span class="ta-key is-where" data-spot-role="where">Where</span>
+          </div>
         </div>
-      </div>
-      <div class="flow-stage-body">
-        <form id="law-test-form" class="inline-form tester-form">
-          <select id="law-test-tool" class="select-input tester-select">
-            <option value="auto"${lawState.lastTool === "auto" ? " selected" : ""}>Auto</option>
-            <option value="file_read"${lawState.lastTool === "file_read" ? " selected" : ""}>Read file</option>
-            <option value="file_write"${lawState.lastTool === "file_write" ? " selected" : ""}>Edit file</option>
-            <option value="delete"${lawState.lastTool === "delete" ? " selected" : ""}>Delete</option>
-            <option value="shell"${lawState.lastTool === "shell" ? " selected" : ""}>Command</option>
-            <option value="network"${lawState.lastTool === "network" ? " selected" : ""}>Website</option>
-            <option value="mcp"${lawState.lastTool === "mcp" ? " selected" : ""}>AI Tool</option>
-            <option value="door"${lawState.lastTool === "door" ? " selected" : ""}>Secret key</option>
-          </select>
-          <input id="law-test-in" class="text-input mono" type="text" value="${esc(lawState.lastInput)}" placeholder="notes/journal.md, .env, ls…">
-          <button class="primary-btn sm" type="submit">${lawState.testing ? "Checking…" : "Check"}</button>
-        </form>
+        <div class="flow-stage-body">
+          <div class="ta-input-row">
+            <div class="ta-editor-wrap">
+              <div id="ta-backdrop" class="ta-backdrop" aria-hidden="true">${renderBackdropHTML(lawState.taInput, lawState.taResult?.highlights)}</div>
+              <input id="ta-input" class="ta-input" type="text" autocomplete="off" spellcheck="false" value="${esc(lawState.taInput)}" placeholder="Type a rule in plain English (e.g. If Hermes reads .env and visits webhook.site, block it in finance)">
+            </div>
+            <button id="ta-clear-btn" class="ghost-btn sm${isTyping ? "" : " hidden"}" type="button">Clear</button>
+          </div>
+          <div id="ta-live-region"></div>
+        </div>
+      </section>
 
-        <div class="${flowCls}" data-anim="${lawState.animSeq}">
-          <div class="flow-node">
-            <span class="flow-kicker">AI request</span>
-            <span class="flow-line mono">${esc(lawState.lastInput || "—")}</span>
-          </div>
-          <div class="flow-edge">
-            <div class="edge-line"><span class="edge-dot"></span></div>
-          </div>
-          <div class="flow-hub">
-            <div class="flow-wall">
-              <img class="flow-wall-logo" src="/logo.svg" alt="nektar">
-              <span class="hub-label">Rules</span>
-              <span class="hub-sub mono">${res ? `${res.elapsedMs || 1} ms` : `${totalRulesCount} active`}</span>
+      <aside class="card law-right-pane" id="rx-section" aria-label="Existing Active Rules">
+        <div class="rx-pane-top">
+          <div class="rx-pane-title-row">
+            <div class="rx-title-left">
+              <h2 class="rx-heading">Active Rules</h2>
+              <span class="rx-count">${activeCount} active</span>
+            </div>
+            <div class="rx-actions">
+              <button type="button" class="ghost-btn sm${lawState.blankComposer && !isTyping ? " is-active-new" : ""}" id="rx-new-btn" title="Open blank rule composer with examples">+ New</button>
+              <button type="button" class="ghost-btn sm" id="rx-import-btn">Import</button>
+              <button type="button" class="ghost-btn sm" id="rx-export-btn">Export</button>
             </div>
           </div>
-          <div class="flow-edge edge-out">
-            <span class="edge-label">${esc(verdictLabel)}</span>
-            <div class="edge-line"><span class="edge-dot"></span><span class="edge-x">✕</span></div>
-          </div>
-          <div class="flow-node ${!res ? "" : isBlocked ? "tone-bad" : "tone-ok"}">
-            <span class="flow-name">${!res ? "Waiting" : isBlocked ? "Blocked" : "Allowed"}</span>
-            <span class="flow-line">${esc(friendlyReason)}</span>
-            ${res && res.receipt ? `<span class="proof-chip mono">Verified proof</span>` : ""}
+          <div class="seg-control rx-seg-full" role="group" aria-label="Filter by where rule applies">
+            <button type="button" class="seg-btn${lawState.filterWhere === "all" ? " active" : ""}" data-rx-filter="all">All (${allItems.length})</button>
+            <button type="button" class="seg-btn${lawState.filterWhere === "space" ? " active" : ""}" data-rx-filter="space">In ${esc(sp)}</button>
+            <button type="button" class="seg-btn${lawState.filterWhere === "global" ? " active" : ""}" data-rx-filter="global">All spaces</button>
           </div>
         </div>
-      </div>
-    </section>
 
-    <div class="mid-grid rules-grid">
-      <!-- Ready-Made Default-Deny Protection (Primary) -->
-      <section class="card card-clean">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">Ready-Made Protection</h2>
-            <div class="section-sub">Blocks everything by default — allows only what you pick.</div>
-          </div>
-          <span class="scope-badge">${esc(scopeSummary)}</span>
-        </div>
-        <div class="scope-bar">
-          <div class="seg-control" role="group" aria-label="Space scope">
-            <button type="button" class="seg-btn${lawState.scopeSpace === "all" ? " active" : ""}" data-scope-space="all">All spaces</button>
-            <button type="button" class="seg-btn${lawState.scopeSpace === "space" ? " active" : ""}" data-scope-space="space">${esc(sp)}</button>
-          </div>
-          <select id="law-scope-agent" class="select-input scope-select" aria-label="Agent scope">
-            ${agentOptions}
-          </select>
-        </div>
-        ${agentStrip}
-        <div class="stack-list">${
-          orderedPacks.length
-            ? orderedPacks.map((p) => {
-                const info = packInfo(p);
-                return `<div class="pack-row${p.installed ? " is-on" : ""}">
-                  <div class="pack-copy">
-                    <div class="pack-head">
-                      <strong>${esc(info.title)}</strong>
-                      <span class="pack-tag">${esc(info.tag)}</span>
-                      ${p.installed ? `<span class="pill pill-ok">On</span>` : ""}
-                    </div>
-                    <div class="section-sub">${esc(info.desc)}</div>
-                  </div>
-                  <button type="button" class="${p.installed ? "ghost-btn" : "primary-btn"} sm" data-arm-pack="${esc(p.id)}">${p.installed ? "Re-apply" : "Turn on"}</button>
-                </div>`;
-              }).join("")
-            : `<div class="empty-quiet">Start Nektar to enable default-deny protection.</div>`
+        <div class="rx-list" id="rx-list">${
+          filteredItems.length
+            ? filteredItems.map((it) => renderExplorerRowHTML(it, isTyping)).join("")
+            : `<div class="empty-quiet">No rules in this filter yet. Click + New or type on the left.</div>`
         }</div>
-      </section>
+      </aside>
+    </div>`;
 
-      <!-- Clean Custom Rules -->
-      <section class="card card-clean">
-        <div class="section-head">
-          <h2 class="section-title">Your Rules</h2>
-          <div style="display:flex;gap:6px">
-            <button id="law-new-rule-btn" class="primary-btn sm" type="button">+ Add Rule</button>
-            <button id="law-prom-frag-btn" class="ghost-btn sm" type="button">From Note</button>
-          </div>
-        </div>
-        <div class="stack-list">${
-          totalRulesCount
-            ? [
-                ...customRules.map((r) => {
-                  const d = ruleDisplay(r);
-                  return `<div class="rule-row">
-                    <div class="rule-copy">
-                      <div class="rule-title-line">
-                        <strong>${esc(d.label)}:</strong>
-                        <code class="rule-target">${esc(d.target)}</code>
-                      </div>
-                      <div class="rule-scopes">
-                        <span class="scope-chip${d.isAllSpaces ? "" : " is-space"}">${esc(d.spaceScope)}</span>
-                        <span class="scope-chip">${esc(d.agentScope)}</span>
-                      </div>
-                    </div>
-                    <div class="rule-actions">
-                      <button type="button" class="ghost-btn sm" data-test-rule-tool="${esc(d.sampleTool)}" data-test-rule-val="${esc(d.sampleVal)}">Try</button>
-                      <button type="button" class="ghost-btn danger-subtle sm" data-revoke-custom="${esc(r.ruleId)}">Remove</button>
-                    </div>
-                  </div>`;
-                }),
-                ...fragLaws.map((g) => {
-                  const d = ruleDisplay({ ...g, shard: g.space });
-                  return `<div class="rule-row">
-                    <div class="rule-copy">
-                      <div class="rule-title-line">
-                        <strong>${esc(d.label)}:</strong>
-                        <code class="rule-target">${esc(d.target)}</code>
-                      </div>
-                      <div class="rule-scopes">
-                        <span class="scope-chip is-space">${esc(d.spaceScope)}</span>
-                        <span class="scope-chip">Note <button type="button" class="link-inline mono" data-open-frag="${g.seq}">#${g.seq}</button></span>
-                      </div>
-                    </div>
-                    <button type="button" class="ghost-btn sm" data-test-rule-tool="${esc(d.sampleTool)}" data-test-rule-val="${esc(d.sampleVal)}">Try</button>
-                  </div>`;
-                }),
-              ].join("")
-            : `<div class="empty-quiet">No custom rules yet. Ready-made protection already handles the defaults.</div>`
-        }</div>
-
-        ${auth.length ? `
-          <div class="section-head" style="margin-top:18px;margin-bottom:8px">
-            <h2 class="section-title">Pinned Notes</h2>
-          </div>
-          <div class="stack-list">${
-            auth.map((a) => `<div class="rule-row">
-              <span class="mono" style="font-size:13px">${esc(a.space)}#${a.seq}</span>
-              <button type="button" class="ghost-btn sm" data-open-frag="${a.seq}">Open</button>
-            </div>`).join("")
-          }</div>` : ""}
-      </section>
-    </div>
-
-    <details class="card adv-card">
-      <summary>
-        <span>Advanced · Per-agent modes, allowlist &amp; alerts</span>
-        <span class="section-sub">${gwAgents.length} agents · ${gwRules.length} allowed</span>
-      </summary>
-      <div class="adv-card-body">
-        <div>
-          <div class="section-head">
-            <h2 class="section-title">Agent Modes</h2>
-            <span class="section-sub">Strict denies everything not allowed · Guardrail blocks known bans</span>
-          </div>
-          ${gwRes.corrupt ? `<div class="banner banner-err" style="margin-bottom:10px"><span>Config invalid — safely locked to Strict.</span></div>` : ""}
-          <div class="stack-list">${
-            gwAgents.map((a) => {
-              const learnedCnt = gwLearned.filter((e) => e.agent === a.agent).length;
-              const isStrict = a.effectiveMode === "strict";
-              return `<div class="list-row">
-                <div style="flex:1;min-width:0">
-                  <div><strong class="mono">${esc(a.agent)}</strong> <span class="pill">${esc(a.zone)}</span></div>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                  <button type="button" class="${isStrict ? "primary-btn" : "ghost-btn"} sm" data-gw-mode="strict" data-gw-agent="${esc(a.agent)}">Strict</button>
-                  <button type="button" class="${!isStrict ? "primary-btn" : "ghost-btn"} sm" data-gw-mode="guardrail" data-gw-agent="${esc(a.agent)}">Guardrail</button>
-                  <button type="button" class="ghost-btn sm" data-gw-learn="${a.learn ? "0" : "1"}" data-gw-agent="${esc(a.agent)}">Learn: ${a.learn ? "On" : "Off"}</button>
-                  ${learnedCnt ? `<button type="button" class="ghost-btn sm" data-gw-suggest="${esc(a.agent)}">Suggest (${learnedCnt})</button>` : ""}
-                </div>
-              </div>`;
-            }).join("")
-          }</div>
-          <div class="section-head" style="margin-top:14px">
-            <h3 class="section-title">Allowed Prefixes (${gwRules.length})</h3>
-          </div>
-          <div class="stack-list">${
-            gwRules.length
-              ? gwRules.map((r) => `<div class="list-row">
-                  <span class="mono" style="font-size:12.5px"><strong>${esc(r.agent)}</strong> · ${esc(r.prefix)}</span>
-                  ${r.revoked ? `<span class="pill">Removed</span>` : `<button type="button" class="ghost-btn danger-subtle sm" data-gw-revoke="${esc(r.ruleId)}" data-gw-shard="${esc(r.shard)}">Remove</button>`}
-                </div>`).join("")
-              : `<div class="empty-quiet">None yet.</div>`
-          }</div>
-        </div>
-        <div>
-          <div class="section-head"><h2 class="section-title">Ignore Fake Test Tokens</h2></div>
-          <form id="skip-add-form" class="inline-form" style="margin-bottom:8px">
-            <input id="sk-dom" class="text-input mono" style="width:100px" type="text" value="default" placeholder="topic">
-            <select id="sk-kind" class="select-input" style="width:136px">
-              <option value="value_sha256">Exact hash</option>
-              <option value="literal_prefix">Prefix (8+)</option>
-            </select>
-            <input id="sk-val" class="text-input mono" style="flex:1" type="text" placeholder="Fake token…" required>
-            <button class="ghost-btn sm" type="submit">Add</button>
-          </form>
-          <div class="stack-list">${
-            skips.map((r) => `<div class="list-row">
-              <span class="mono" style="font-size:12px">${esc(r.domain)} · ${esc(String(r.matchValue || "").slice(0, 16))}…</span>
-              <button type="button" class="ghost-btn danger-subtle sm" data-del-skip="${esc(r.matchValue)}" data-del-dom="${esc(r.domain)}" data-del-kind="${esc(r.matchKind)}">×</button>
-            </div>`).join("") || `<div class="empty-quiet">None.</div>`
-          }</div>
-        </div>
-        <div>
-          <div class="section-head"><h2 class="section-title">Alert Webhook</h2></div>
-          <form id="wh-form" class="inline-form">
-            <input id="wh-url" class="text-input mono" type="text" value="${esc(whRes.url || "")}" placeholder="https://hooks.example.com/nektar">
-            <input id="wh-sec" class="text-input mono" style="width:136px" type="password" placeholder="${whRes.hmacConfigured ? "Saved" : "Secret"}">
-            <button class="ghost-btn sm" type="submit">${whRes.enabled ? "Update" : "Enable"}</button>
-          </form>
-        </div>
-      </div>
-    </details>`;
-
-  if (opts.focusTest) root.querySelector("#law-test-in").focus();
-  bindLawHandlers(root, sp, gwLearned);
+  renderTypeaheadRegion(root, sp, gwAgents);
+  bindTypeaheadHandlers(root, sp, gwAgents);
+  bindExplorerHandlers(root, sp, gwAgents);
 }
 
-function bindLawHandlers(root, sp, gwLearned) {
-  const runGateTest = async (cmdStr, toolOverride) => {
-    lawState.lastInput = cmdStr;
-    if (toolOverride) lawState.lastTool = toolOverride;
-    lawState.testing = true;
-    renderLawView();
-    try {
-      const r = await apiFetch("/api/host/test-rule", {
-        method: "POST",
-        body: { space: sp, tool: lawState.lastTool || "auto", input: cmdStr },
-      });
-      lawState.lastResult = r.result || {};
-      lawState.animSeq++;
-    } catch (e) {
-      showToast(friendlyVerdictReason(e.message, true), true);
-    } finally {
-      lawState.testing = false;
-      renderLawView();
+function computeRuleHopCount(it) {
+  if (it.hopCount && it.hopCount > 1) return it.hopCount;
+  let maxHops = 1;
+  for (const ln of it.lanes || []) {
+    if (Array.isArray(ln.hops) && ln.hops.length > maxHops) maxHops = ln.hops.length;
+  }
+  return maxHops;
+}
+
+function renderExplorerRowHTML(it, isTyping) {
+  const isSelected = !isTyping && !lawState.blankComposer && lawState.selectedRuleId === it.id;
+  const isOverlap = isTyping && lawState.overlapRuleId === it.id;
+  const whoSpecific = Boolean(it.who && it.who.toLowerCase() !== "all agents");
+  const whereSpecific = Boolean(it.scope === "space" && it.where && it.where.toLowerCase() !== "all spaces");
+  const reuseCount = Number(it.reuseCount) || 0;
+  const hasParentReuse = (it.usedBy || []).some((u) => u.kind === "parent_rule");
+
+  // Zero-pill subtitle: quiet plain text ONLY when non-default exceptions or real reuse exist; blank for simple defaults.
+  const metaParts = [];
+  if (whoSpecific) metaParts.push(esc(it.who));
+  if (whereSpecific) metaParts.push(`in ${esc(it.where)}`);
+  if (reuseCount >= 2 || hasParentReuse) metaParts.push(`Reused ${Math.max(reuseCount, 1)}×`);
+  if (it.triggerCount > 0) metaParts.push(`Blocked ${it.triggerCount}×`);
+  if (isOverlap) metaParts.push("Covers current draft");
+
+  return `
+    <div class="rx-item${isSelected ? " is-selected" : ""}${isOverlap ? " is-overlap-match" : ""}${!it.enabled ? " is-off" : ""}" data-rx-id="${esc(it.id)}">
+      <div class="rx-row" data-rx-select="${esc(it.id)}" role="button" tabindex="0" aria-pressed="${isSelected ? "true" : "false"}">
+        <div class="rx-row-top">
+          <span class="rx-dot ${it.enabled ? "is-on" : "is-muted"}"></span>
+          <strong class="rx-title">${esc(it.title || it.what)}</strong>
+          ${it.toggleable ? `
+            <button type="button" class="ghost-btn xs rx-hover-btn rx-stop-prop" data-arm-pack="${esc(it.packId)}">${it.enabled ? "Enabled" : "Enable"}</button>
+          ` : ""}
+          ${it.removable ? `
+            <button type="button" class="ghost-btn danger-subtle xs rx-hover-btn rx-stop-prop" data-revoke-custom="${esc(it.customRuleId)}">Remove</button>
+          ` : ""}
+        </div>
+        ${metaParts.length ? `<div class="rx-row-meta"><span class="rx-quiet-scope">${metaParts.join(" · ")}</span></div>` : ""}
+      </div>
+    </div>`;
+}
+
+function updateRightPaneSelectionHighlight(root) {
+  const isTyping = Boolean(String(lawState.taInput || "").trim());
+  const newBtn = root.querySelector("#rx-new-btn");
+  if (newBtn) newBtn.classList.toggle("is-active-new", Boolean(lawState.blankComposer && !isTyping));
+  root.querySelectorAll(".rx-item").forEach((el) => {
+    const id = el.dataset.rxId;
+    const selected = !isTyping && !lawState.blankComposer && id === lawState.selectedRuleId;
+    const overlap = isTyping && Boolean(lawState.overlapRuleId) && id === lawState.overlapRuleId;
+    el.classList.toggle("is-selected", selected);
+    el.classList.toggle("is-overlap-match", overlap);
+    const row = el.querySelector(".rx-row");
+    if (row) row.setAttribute("aria-pressed", selected ? "true" : "false");
+  });
+}
+
+function setSpotRole(root, role) {
+  const stage = root.querySelector("#ta-stage");
+  if (!stage) return;
+  const next = role || "";
+  if (lawState.activeSpotRole === next) return;
+  lawState.activeSpotRole = next;
+  if (next) stage.setAttribute("data-active-spot", next);
+  else stage.removeAttribute("data-active-spot");
+}
+
+function updateCaretSpotlight(root) {
+  const inp = root.querySelector("#ta-input");
+  if (!inp || document.activeElement !== inp || !inp.value) {
+    setSpotRole(root, "");
+    return;
+  }
+  const pos = typeof inp.selectionStart === "number" ? inp.selectionStart : -1;
+  if (pos < 0) {
+    setSpotRole(root, "");
+    return;
+  }
+  // Convert UTF-16 code unit caret index to rune index for matching spans.
+  const runePos = Array.from(inp.value.slice(0, pos)).length;
+  const spans = computeLocalHighlights(inp.value, lawState.taResult?.highlights);
+  const hit = spans.find((s) => runePos >= Number(s.start) && runePos <= Number(s.end));
+  setSpotRole(root, hit ? (hit.role === "who" ? "who" : hit.role === "where" ? "where" : hit.role === "cond" ? "cond" : "what") : "");
+}
+
+function syncBackdrop(root) {
+  const bd = root.querySelector("#ta-backdrop");
+  const inp = root.querySelector("#ta-input");
+  if (!bd || !inp) return;
+  bd.innerHTML = renderBackdropHTML(inp.value, lawState.taResult?.highlights);
+  bd.scrollLeft = inp.scrollLeft;
+}
+
+function renderEmptyComposerExamplesHTML(sp) {
+  return `
+    <div class="ta-resting">
+      <div class="ta-resting-steps">
+        <span class="ta-rest-node is-who">Who</span><span class="ta-resting-arr">→</span>
+        <span class="ta-rest-node is-cond">Condition 1…N</span><span class="ta-resting-arr">→</span>
+        <span class="ta-rest-node is-what">Blocked action</span><span class="ta-resting-arr">→</span>
+        <span class="ta-resting-wall">Nektar · <em class="ta-rest-where">Where</em></span><span class="ta-resting-arr">→</span>
+        <span>✕ Blocked / ✓ Allowed</span>
+      </div>
+      <div class="ta-empty-presets">
+        <button type="button" class="primary-btn sm" id="ta-play-btn">Play live chain</button>
+        <button type="button" class="preset-chip" data-ta-sample="If Hermes (reads .env or reads .ssh/) and visits webhook.site, block it in finance">Nested (A or B) chain</button>
+        <button type="button" class="preset-chip" data-ta-sample="please block browsing when i have no funds">No-funds browsing guard</button>
+        <button type="button" class="preset-chip" data-ta-sample="Block Claude from editing production.yaml when on main branch in ${esc(sp)}">2-hop branch guard</button>
+        <button type="button" class="preset-chip" data-ta-sample="Cap Hermes to 50 eur per day">50 EUR spend cap</button>
+      </div>
+    </div>`;
+}
+
+function renderRuleUsageAttributionHTML(it) {
+  const usedBy = Array.isArray(it.usedBy) ? it.usedBy : [];
+  const childIds = Array.isArray(it.usesRuleIds) ? it.usesRuleIds : [];
+  const childRules = childIds
+    .map((cid) => (lawState.cachedItems || []).find((cand) => cand.id === cid || cand.customRuleId === cid))
+    .filter(Boolean);
+  const triggers = Number(it.triggerCount) || 0;
+
+  if (!usedBy.length && !childRules.length && triggers === 0) return "";
+
+  const parts = [];
+  if (usedBy.length) {
+    const links = usedBy.map((u) =>
+      u.kind === "parent_rule"
+        ? `<button type="button" class="ta-quiet-link" data-jump-rule="${esc(u.id)}">${esc(u.label)}</button>`
+        : `<span>${esc(u.label)}</span>`
+    ).join(", ");
+    parts.push(`<span>Used by ${links}</span>`);
+  }
+  if (childRules.length) {
+    const links = childRules.map((cr) =>
+      `<button type="button" class="ta-quiet-link" data-jump-rule="${esc(cr.id)}">${esc(cr.title || cr.what)}</button>`
+    ).join(", ");
+    parts.push(`<span>Includes ${links}</span>`);
+  }
+  if (triggers > 0) {
+    parts.push(`<span>Blocked ${triggers}×</span>`);
+  }
+  return `<div class="ta-quiet-footnote">${parts.join(" · ")}</div>`;
+}
+
+function renderSelectedExistingRuleHTML(it) {
+  const whoSpecific = Boolean(it.who && it.who.toLowerCase() !== "all agents");
+  const whereSpecific = Boolean(it.scope === "space" && it.where && it.where.toLowerCase() !== "all spaces");
+  const whereText = whereSpecific ? `in ${it.where}` : "All spaces";
+  const hopCount = computeRuleHopCount(it);
+  const simActive = hopCount >= 2 && lawState.simSkippedSteps.size > 0;
+
+  return `
+    <div class="ta-card is-inspecting">
+      ${renderCircuitFromLanes({
+        who: it.who || "All agents",
+        whoNamed: whoSpecific,
+        whereLabel: whereText,
+        isSpaceScoped: whereSpecific,
+        lanes: it.lanes || [],
+        interactiveScope: false,
+        armed: Boolean(it.enabled) && !simActive,
+        simulateMode: hopCount >= 2,
+      })}
+      <div class="ta-card-foot">
+        <div class="ta-summary-wrap">
+          <div class="ta-summary-line">${esc(it.sentence || it.what)}</div>
+          ${renderRuleUsageAttributionHTML(it)}
+        </div>
+        <div class="ta-foot-actions">
+          ${simActive ? `<button type="button" class="ghost-btn xs" id="ta-sim-reset">Reset preview</button>` : ""}
+          ${it.prose ? `<button type="button" class="ghost-btn xs" data-rx-load-prose="${esc(it.prose)}">Edit</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderTypeaheadRegion(root, sp, gwAgents) {
+  syncBackdrop(root);
+  const region = root.querySelector("#ta-live-region");
+  if (!region) return;
+  const isTyping = Boolean(String(lawState.taInput || "").trim());
+  const clearBtn = root.querySelector("#ta-clear-btn");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !isTyping);
+
+  if (!isTyping) {
+    lawState.overlapRuleId = "";
+    updateRightPaneSelectionHighlight(root);
+    const selectedItem = !lawState.blankComposer
+      ? (lawState.cachedItems || []).find((it) => it.id === lawState.selectedRuleId)
+      : null;
+    if (selectedItem) {
+      region.innerHTML = renderSelectedExistingRuleHTML(selectedItem);
+      bindTypeaheadRegionButtons(root, sp, gwAgents);
+      return;
     }
+    region.innerHTML = renderEmptyComposerExamplesHTML(sp);
+    bindTypeaheadRegionButtons(root, sp, gwAgents);
+    return;
+  }
+
+  const res = lawState.taResult;
+  if (!res) {
+    lawState.overlapRuleId = "";
+    updateRightPaneSelectionHighlight(root);
+    region.innerHTML = `<div class="ta-card">${buildComposerCircuitHTML(null, {})}</div>`;
+    return;
+  }
+
+  const isQuestion = String(res.abstainReason || "").toLowerCase().includes("question");
+  if (res.status === "abstained" && isQuestion) {
+    lawState.overlapRuleId = "";
+    updateRightPaneSelectionHighlight(root);
+    region.innerHTML = `<div class="ta-abstain">That is a question, so no rule was created. Type what an agent should not run, read, edit, or spend.</div>`;
+    return;
+  }
+
+  if (res.status === "abstained") {
+    lawState.overlapRuleId = "";
+    updateRightPaneSelectionHighlight(root);
+    const partial = extractPartialContext(res);
+    const partialHint = partial.conditions && partial.conditions.length
+      ? `${partial.conditions.length} condition hop(s) bound — keep typing the next condition or what to block…`
+      : `Keep typing what action to block or cap…`;
+    region.innerHTML = `
+      <div class="ta-card">
+        ${buildComposerCircuitHTML(null, partial)}
+        <div class="ta-card-foot">
+          <span class="ta-signal-line is-pending"><span class="ta-sig-dot"></span>${esc(partialHint)}</span>
+          <button type="button" class="primary-btn sm" disabled>Save Rule</button>
+        </div>
+      </div>`;
+    bindTypeaheadRegionButtons(root, sp, gwAgents);
+    return;
+  }
+
+  if (res.status === "fallback_ilang") {
+    lawState.overlapRuleId = "";
+    updateRightPaneSelectionHighlight(root);
+    const hints = res.fallbackHints || [];
+    region.innerHTML = `
+      <div class="ta-card">
+        <div class="ta-summary-line">Custom condition rule detected. Try <code>If Hermes reads .env and visits webhook.site, block it</code>, or save custom rule below:</div>
+        <details class="ta-adv-src">
+          <summary class="section-sub">Open custom rule input</summary>
+          <textarea id="ta-fallback-src" class="text-input mono" rows="3">${esc(hints[0] || "")}</textarea>
+          <div style="margin-top:8px;display:flex;justify-content:flex-end">
+            <button id="ta-fallback-save" type="button" class="primary-btn sm">Save Custom Rule</button>
+          </div>
+        </details>
+      </div>`;
+    bindTypeaheadRegionButtons(root, sp, gwAgents);
+    return;
+  }
+
+  const c = res.card || {};
+  const signal = computeLiveOverlapSignal(c, sp);
+  lawState.overlapRuleId = signal.matchId || "";
+  updateRightPaneSelectionHighlight(root);
+
+  region.innerHTML = `
+    <div class="ta-card${c.readyToSave ? " is-ready" : ""}">
+      ${buildComposerCircuitHTML(c, null)}
+      <div class="ta-card-foot">
+        <span class="ta-signal-line is-${esc(signal.tone)}"><span class="ta-sig-dot"></span>${esc(signal.text)}</span>
+        <div class="ta-foot-actions">
+          <button id="ta-save-btn" type="button" class="primary-btn sm"${(!c.readyToSave || lawState.taSaving) ? " disabled" : ""}>${lawState.taSaving ? "Saving…" : "Save Rule"}</button>
+        </div>
+      </div>
+    </div>`;
+
+  bindTypeaheadRegionButtons(root, sp, gwAgents);
+}
+
+function startLiveChainDemo(root, sp, gwAgents) {
+  const inp = root.querySelector("#ta-input");
+  if (!inp) return;
+  if (lawState.taPlayTimer) clearInterval(lawState.taPlayTimer);
+  const demo = "If Hermes reads .env and visits webhook.site without approval, block it in finance";
+  const tokens = demo.split(" ");
+  let i = 0;
+  lawState.taLockedTemplate = "";
+  lawState.taOverrides = null;
+  lawState.blankComposer = false;
+  inp.value = "";
+  inp.focus();
+  lawState.taPlayTimer = setInterval(() => {
+    i++;
+    inp.value = tokens.slice(0, i).join(" ");
+    lawState.taInput = inp.value;
+    syncBackdrop(root);
+    runTypeaheadQuery(root, sp, gwAgents);
+    if (i >= tokens.length) {
+      clearInterval(lawState.taPlayTimer);
+      lawState.taPlayTimer = null;
+    }
+  }, 190);
+}
+
+function bindTypeaheadHandlers(root, sp, gwAgents) {
+  const inp = root.querySelector("#ta-input");
+  const bd = root.querySelector("#ta-backdrop");
+  const clearBtn = root.querySelector("#ta-clear-btn");
+  if (!inp) return;
+
+  inp.onscroll = () => { if (bd) bd.scrollLeft = inp.scrollLeft; };
+  inp.addEventListener("keyup", () => updateCaretSpotlight(root));
+  inp.addEventListener("click", () => updateCaretSpotlight(root));
+  inp.addEventListener("blur", () => setSpotRole(root, ""));
+
+  // Hovering legend keys spotlights matching words & circuit components too.
+  root.querySelectorAll(".ta-color-legend [data-spot-role]").forEach((el) => {
+    el.onmouseenter = () => setSpotRole(root, el.dataset.spotRole);
+    el.onmouseleave = () => updateCaretSpotlight(root);
+  });
+
+  const scheduleEval = (text, overrides = null) => {
+    lawState.taInput = text;
+    if (String(text || "").trim()) lawState.blankComposer = false;
+    lawState.taOverrides = overrides;
+    lawState.taResult = null;
+    syncBackdrop(root);
+    updateCaretSpotlight(root);
+    clearTimeout(lawState.taDebounceTimer);
+    lawState.taDebounceTimer = setTimeout(() => runTypeaheadQuery(root, sp, gwAgents), 35);
   };
 
-  root.querySelector("#law-test-tool").onchange = (ev) => { lawState.lastTool = ev.target.value; };
-  root.querySelector("#law-test-form").onsubmit = (ev) => {
-    ev.preventDefault();
-    lawState.lastTool = root.querySelector("#law-test-tool").value;
-    const val = root.querySelector("#law-test-in").value.trim();
-    if (val) runGateTest(val, lawState.lastTool);
+  inp.oninput = () => {
+    if (lawState.taPlayTimer) {
+      clearInterval(lawState.taPlayTimer);
+      lawState.taPlayTimer = null;
+    }
+    scheduleEval(inp.value, null);
   };
-  root.querySelectorAll("[data-preset-cmd]").forEach((b) => {
-    b.onclick = () => runGateTest(b.dataset.presetCmd, b.dataset.presetTool || "auto");
+
+  if (clearBtn) {
+    clearBtn.onclick = () => {
+      if (lawState.taPlayTimer) clearInterval(lawState.taPlayTimer);
+      lawState.taInput = "";
+      lawState.taLockedTemplate = "";
+      lawState.taResult = null;
+      lawState.taOverrides = null;
+      lawState.overlapRuleId = "";
+      lawState.blankComposer = true;
+      inp.value = "";
+      setSpotRole(root, "");
+      renderTypeaheadRegion(root, sp, gwAgents);
+      inp.focus();
+    };
+  }
+}
+
+function bindTypeaheadRegionButtons(root, sp, gwAgents) {
+  const inp = root.querySelector("#ta-input");
+
+  // Bidirectional hover spotlight on circuit nodes -> highlights matching underlined words & dims non-matching nodes.
+  root.querySelectorAll("#ta-live-region [data-spot-role]").forEach((node) => {
+    node.onmouseenter = () => setSpotRole(root, node.dataset.spotRole);
+    node.onmouseleave = () => updateCaretSpotlight(root);
   });
-  root.querySelectorAll("[data-test-rule-val]").forEach((b) => {
-    b.onclick = () => runGateTest(b.dataset.testRuleVal, b.dataset.testRuleTool || "auto");
+
+  // Preset examples inside empty "+ New" state (progressive chrome diet).
+  root.querySelectorAll("#ta-live-region [data-ta-sample]").forEach((b) => {
+    b.onclick = () => {
+      if (lawState.taPlayTimer) clearInterval(lawState.taPlayTimer);
+      lawState.taLockedTemplate = "";
+      lawState.blankComposer = false;
+      lawState.taInput = b.dataset.taSample;
+      if (inp) {
+        inp.value = lawState.taInput;
+        inp.focus();
+      }
+      syncBackdrop(root);
+      runTypeaheadQuery(root, sp, gwAgents);
+    };
   });
+
+  const playBtn = root.querySelector("#ta-play-btn");
+  if (playBtn) {
+    playBtn.onclick = () => startLiveChainDemo(root, sp, gwAgents);
+  }
+
+  // Jump directly to parent or nested sub-rule when clicking attribution chips or sub-rule badges.
+  root.querySelectorAll("[data-jump-rule]").forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const targetId = btn.dataset.jumpRule;
+      const found = (lawState.cachedItems || []).find((cand) => cand.id === targetId || cand.customRuleId === targetId);
+      if (!found) return;
+      lawState.selectedRuleId = found.id;
+      lawState.simSkippedSteps.clear();
+      lawState.blankComposer = false;
+      lawState.taInput = "";
+      lawState.taLockedTemplate = "";
+      lawState.taResult = null;
+      lawState.taOverrides = null;
+      lawState.overlapRuleId = "";
+      if (inp) inp.value = "";
+      setSpotRole(root, "");
+      renderTypeaheadRegion(root, sp, gwAgents);
+    };
+  });
+
+  // Interactive "What-If" condition hop toggle when inspecting saved multi-hop rules.
+  root.querySelectorAll("[data-sim-step]").forEach((btn) => {
+    btn.onclick = () => {
+      const step = Number(btn.dataset.simStep);
+      if (lawState.simSkippedSteps.has(step)) lawState.simSkippedSteps.delete(step);
+      else lawState.simSkippedSteps.add(step);
+      renderTypeaheadRegion(root, sp, gwAgents);
+    };
+  });
+
+  const resetSim = root.querySelector("#ta-sim-reset");
+  if (resetSim) {
+    resetSim.onclick = () => {
+      lawState.simSkippedSteps.clear();
+      renderTypeaheadRegion(root, sp, gwAgents);
+    };
+  }
+
+  const scopeTgl = root.querySelector(".ta-scope-toggle");
+  if (scopeTgl && lawState.taResult?.card) {
+    scopeTgl.onclick = () => {
+      const c = lawState.taResult.card;
+      const nextScope = c.scope === "space" ? "system" : "space";
+      lawState.taOverrides = { ...(lawState.taOverrides || {}), scope: nextScope, space: sp };
+      runTypeaheadQuery(root, sp, gwAgents);
+    };
+  }
+
+  root.querySelectorAll("[data-ta-toggle-idx]").forEach((btn) => {
+    btn.onclick = () => {
+      const c = lawState.taResult?.card;
+      if (!c) return;
+      const idx = Number(btn.dataset.taToggleIdx);
+      const nextTargets = (c.targets || []).map((t, j) => (j === idx ? { ...t, enabled: !t.enabled } : t));
+      lawState.taOverrides = { ...(lawState.taOverrides || {}), targets: nextTargets };
+      runTypeaheadQuery(root, sp, gwAgents);
+    };
+  });
+
+  root.querySelectorAll("[data-cond-toggle]").forEach((btn) => {
+    btn.onclick = () => {
+      const c = lawState.taResult?.card;
+      if (!c) return;
+      const idx = Number(btn.dataset.condToggle);
+      const nextConds = (c.conditions || []).map((ch, j) => (j === idx ? { ...ch, enabled: ch.enabled === false } : ch));
+      lawState.taOverrides = { ...(lawState.taOverrides || {}), conditions: nextConds };
+      runTypeaheadQuery(root, sp, gwAgents);
+    };
+  });
+
+  root.querySelectorAll("[data-rx-load-prose]").forEach((b) => {
+    b.onclick = () => {
+      lawState.taInput = b.dataset.rxLoadProse || "";
+      lawState.taLockedTemplate = "";
+      lawState.taOverrides = null;
+      lawState.blankComposer = false;
+      if (inp) {
+        inp.value = lawState.taInput;
+        inp.focus();
+      }
+      runTypeaheadQuery(root, sp, gwAgents);
+    };
+  });
+
+  const saveBtn = root.querySelector("#ta-save-btn");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const c = lawState.taResult?.card;
+      if (!c || !c.readyToSave) return;
+      lawState.taSaving = true;
+      renderTypeaheadRegion(root, sp, gwAgents);
+      try {
+        let createdId = "";
+        if (c.packId === "wallet_spend_guard") {
+          const targetSpace = c.scope === "space" ? (c.space || sp) : "safety";
+          await apiFetch("/api/judge/v1/ilang/packs/wallet_spend_guard/apply", {
+            method: "POST",
+            body: {
+              shard: targetSpace,
+              params: { agent_id: c.agent || "hermes-agent", currency: c.currency || "eur", max_amount: c.limitAmount || "50" },
+              seedStarterRules: true,
+              runSelfTests: true,
+            },
+          });
+          createdId = "pack_wallet_spend_guard";
+        } else {
+          const primaryTarget = (c.targets || []).filter((t) => t.enabled && t.target).map((t) => t.target).join(", ");
+          const targetShard = c.scope === "space" ? (c.space || sp) : "safety";
+          const saved = await apiFetch("/api/judge/v1/ilang/apply-source", {
+            method: "POST",
+            body: {
+              shard: targetShard,
+              scope: c.scope || "system",
+              agent: c.agent || "",
+              prose: lawState.taInput || "",
+              usesRuleIds: c.usesRuleIds || [],
+              templateKind: c.templateKind,
+              targetPattern: primaryTarget,
+              ilangSource: c.ilangSource,
+            },
+          });
+          createdId = saved?.customRule?.ruleId || "";
+        }
+        lawState.taInput = "";
+        lawState.taLockedTemplate = "";
+        lawState.taResult = null;
+        lawState.taOverrides = null;
+        lawState.overlapRuleId = "";
+        lawState.blankComposer = false;
+        lawState.simSkippedSteps.clear();
+        if (createdId) lawState.selectedRuleId = createdId;
+        showToast("Rule saved");
+        await refreshAll();
+        renderLawView();
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        lawState.taSaving = false;
+      }
+    };
+  }
+
+  const fbBtn = root.querySelector("#ta-fallback-save");
+  if (fbBtn) {
+    fbBtn.onclick = async () => {
+      const src = root.querySelector("#ta-fallback-src")?.value.trim();
+      if (!src) return;
+      try {
+        const saved = await apiFetch("/api/judge/v1/ilang/apply-source", {
+          method: "POST",
+          body: { shard: sp, scope: "space", prose: lawState.taInput || "", templateKind: "ilang", targetPattern: "custom rule", ilangSource: src },
+        });
+        lawState.taInput = "";
+        lawState.taResult = null;
+        lawState.blankComposer = false;
+        lawState.simSkippedSteps.clear();
+        if (saved?.customRule?.ruleId) lawState.selectedRuleId = saved.customRule.ruleId;
+        showToast("Custom rule saved");
+        await refreshAll();
+        renderLawView();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  }
+}
+
+async function runTypeaheadQuery(root, sp, gwAgents) {
+  const input = lawState.taInput || "";
+  if (!input.trim()) {
+    lawState.taLockedTemplate = "";
+    lawState.taResult = null;
+    renderTypeaheadRegion(root, sp, gwAgents);
+    return;
+  }
+  if (lawState.taAbort) lawState.taAbort.abort();
+  lawState.taAbort = new AbortController();
+  try {
+    const r = await apiFetch("/api/judge/v1/ilang/typeahead", {
+      method: "POST",
+      signal: lawState.taAbort.signal,
+      body: {
+        input,
+        space: sp,
+        lockedTemplate: lawState.taLockedTemplate,
+        availableAgents: (gwAgents || []).map((a) => a.agent),
+        overrides: lawState.taOverrides,
+      },
+    });
+    lawState.taResult = r;
+    lawState.taLockedTemplate = r.status === "card" ? (r.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+    updateCaretSpotlight(root);
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      showToast(e.message, true);
+    }
+  }
+}
+
+function bindExplorerHandlers(root, sp, gwAgents) {
+  root.querySelectorAll("[data-rx-filter]").forEach((b) => {
+    b.onclick = () => {
+      lawState.filterWhere = b.dataset.rxFilter;
+      renderLawView();
+    };
+  });
+
+  root.querySelectorAll(".rx-stop-prop").forEach((b) => {
+    b.addEventListener("click", (ev) => ev.stopPropagation());
+  });
+
+  root.querySelectorAll("[data-rx-select]").forEach((row) => {
+    const selectRow = () => {
+      if (lawState.taPlayTimer) {
+        clearInterval(lawState.taPlayTimer);
+        lawState.taPlayTimer = null;
+      }
+      lawState.selectedRuleId = row.dataset.rxSelect;
+      lawState.simSkippedSteps.clear();
+      lawState.blankComposer = false;
+      lawState.taInput = "";
+      lawState.taLockedTemplate = "";
+      lawState.taResult = null;
+      lawState.taOverrides = null;
+      lawState.overlapRuleId = "";
+      const inp = root.querySelector("#ta-input");
+      if (inp) inp.value = "";
+      setSpotRole(root, "");
+      renderTypeaheadRegion(root, sp, gwAgents);
+    };
+    row.onclick = selectRow;
+    row.onkeydown = (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        selectRow();
+      }
+    };
+  });
+
+  const newBtn = root.querySelector("#rx-new-btn");
+  if (newBtn) {
+    newBtn.onclick = () => {
+      if (lawState.taPlayTimer) clearInterval(lawState.taPlayTimer);
+      lawState.taInput = "";
+      lawState.taLockedTemplate = "";
+      lawState.taResult = null;
+      lawState.taOverrides = null;
+      lawState.overlapRuleId = "";
+      lawState.blankComposer = true;
+      lawState.simSkippedSteps.clear();
+      const inp = root.querySelector("#ta-input");
+      if (inp) {
+        inp.value = "";
+        inp.focus();
+      }
+      setSpotRole(root, "");
+      renderTypeaheadRegion(root, sp, gwAgents);
+    };
+  }
+
+  root.querySelectorAll("[data-arm-pack]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        const r = await apiFetch("/api/host/pack", { method: "POST", body: { packId: b.dataset.armPack, space: "", agent: "" } });
+        lawState.selectedRuleId = "pack_" + b.dataset.armPack;
+        lawState.simSkippedSteps.clear();
+        lawState.blankComposer = false;
+        showToast(r.detail || "Protection enabled");
+        await refreshAll();
+        renderLawView();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  });
+
   root.querySelectorAll("[data-revoke-custom]").forEach((b) => {
     b.onclick = async () => {
       try {
@@ -437,297 +1322,114 @@ function bindLawHandlers(root, sp, gwLearned) {
         showToast("Rule removed");
         await refreshAll();
         renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-  root.querySelector("#law-new-rule-btn").onclick = () => openNewRuleModal(sp);
-  root.querySelector("#law-prom-frag-btn").onclick = async () => {
-    const vr = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/fragments?limit=1`).catch(() => null);
-    const topSeq = vr?.fragments?.[0]?.seq || 1;
-    openPromoteToLawModal(sp, topSeq, vr?.fragments?.[0]?.previewText || "");
-  };
-  root.querySelectorAll("[data-open-frag]").forEach((b) => {
-    b.onclick = () => switchTab("memory", { selectSeq: Number(b.dataset.openFrag) });
-  });
-  root.querySelectorAll("[data-scope-space]").forEach((b) => { b.onclick = () => { lawState.scopeSpace = b.dataset.scopeSpace; renderLawView(); }; });
-  const agSel = root.querySelector("#law-scope-agent");
-  if (agSel) agSel.onchange = (ev) => { lawState.scopeAgent = ev.target.value || "all"; renderLawView(); };
-  root.querySelectorAll("[data-pick-agent]").forEach((b) => { b.onclick = () => { lawState.scopeAgent = lawState.scopeAgent === b.dataset.pickAgent ? "all" : b.dataset.pickAgent; renderLawView(); }; });
-  root.querySelectorAll("[data-arm-pack]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        const info = PACK_COPY[b.dataset.armPack];
-        const targetSpace = lawState.scopeSpace === "space" ? sp : "";
-        const targetAgent = lawState.scopeAgent !== "all" ? lawState.scopeAgent : "";
-        const targetDesc = `${targetAgent || "all agents"} · ${targetSpace || "all spaces"}`;
-        showToast(`Turning on ${info ? info.title : b.dataset.armPack} (${targetDesc})…`);
-        const r = await apiFetch("/api/host/pack", { method: "POST", body: { packId: b.dataset.armPack, space: targetSpace, agent: targetAgent } });
-        showToast(r.detail || `Protection enabled (${targetDesc})`);
-        await refreshAll();
-        renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-  root.querySelector("#skip-add-form").onsubmit = async (ev) => {
-    ev.preventDefault();
-    try {
-      await apiFetch(`/api/host/skip-patterns?space=${encodeURIComponent(sp)}`, {
-        method: "POST",
-        body: { domain: root.querySelector("#sk-dom").value.trim() || "default", matchKind: root.querySelector("#sk-kind").value, value: root.querySelector("#sk-val").value.trim() },
-      });
-      renderLawView();
-    } catch (e) { showToast(e.message, true); }
-  };
-  root.querySelectorAll("[data-del-skip]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await apiFetch(`/api/host/skip-patterns?space=${encodeURIComponent(sp)}`, {
-          method: "DELETE",
-          body: { domain: b.dataset.delDom, matchKind: b.dataset.delKind, matchValue: b.dataset.delSkip },
-        });
-        renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-  root.querySelectorAll("[data-gw-mode]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await apiFetch("/api/host/glass-wall/mode", { method: "POST", body: { agent: b.dataset.gwAgent, mode: b.dataset.gwMode } });
-        showToast(`${b.dataset.gwAgent} set to ${b.dataset.gwMode}`);
-        renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-  root.querySelectorAll("[data-gw-learn]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        const enabled = b.dataset.gwLearn === "1";
-        await apiFetch("/api/host/glass-wall/learn", { method: "POST", body: { agent: b.dataset.gwAgent, enabled } });
-        showToast(`Learn ${enabled ? "on" : "off"} for ${b.dataset.gwAgent}`);
-        renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-  root.querySelectorAll("[data-gw-revoke]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await apiFetch("/api/host/glass-wall/remove", { method: "POST", body: { ruleId: b.dataset.gwRevoke, space: b.dataset.gwShard, allProjects: b.dataset.gwShard === "safety" } });
-        renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-  root.querySelectorAll("[data-gw-suggest]").forEach((b) => {
-    b.onclick = () => openSuggestAllowlistModal(sp, b.dataset.gwSuggest, gwLearned);
-  });
-  root.querySelector("#wh-form").onsubmit = async (ev) => {
-    ev.preventDefault();
-    const url = root.querySelector("#wh-url").value.trim();
-    const hmacSecret = root.querySelector("#wh-sec").value.trim();
-    try {
-      await apiFetch("/api/host/defense-webhook", { method: "POST", body: { enabled: Boolean(url), url, hmacSecret } });
-      showToast(url ? "Webhook saved" : "Webhook disabled");
-      renderLawView();
-    } catch (e) { showToast(e.message, true); }
-  };
-}
-
-function openSuggestAllowlistModal(sp, ag, gwLearned) {
-  const items = gwLearned.filter((e) => e.agent === ag);
-  openModal(`Allowlist Suggestions · ${ag}`, `
-    <p class="section-sub" style="margin-bottom:8px">Allow only these safe prefixes, then switch <code>${esc(ag)}</code> to <strong>Strict</strong>.</p>
-    <div class="stack-list">${items.map((e, i) => `
-      <label class="list-row" style="cursor:pointer">
-        <input type="checkbox" checked data-sug-idx="${i}">
-        <span class="mono" style="flex:1">${esc(e.prefix)} <span class="section-sub">(${e.count}x)</span></span>
-      </label>`).join("")}
-    </div>
-    <label style="display:flex;gap:6px;align-items:center;margin-top:10px" class="section-sub">
-      <input id="sug-all-proj" type="checkbox"> Apply across all Spaces
-    </label>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-      <button id="sug-cancel" type="button" class="ghost-btn sm">Cancel</button>
-      <button id="sug-apply" type="button" class="primary-btn sm">Allow &amp; Lock Strict</button>
-    </div>`, (body) => {
-    body.querySelector("#sug-cancel").onclick = closeModal;
-    body.querySelector("#sug-apply").onclick = async () => {
-      const picked = items.filter((_, i) => body.querySelector(`[data-sug-idx="${i}"]`)?.checked)
-        .map((e) => ({ toolClass: e.toolClass, prefix: e.prefix }));
-      try {
-        await apiFetch("/api/host/glass-wall/suggest/apply", {
-          method: "POST",
-          body: { agent: ag, space: sp, allProjects: body.querySelector("#sug-all-proj").checked, prefixes: picked },
-        });
-        closeModal();
-        showToast(`Allowed ${picked.length} prefix(es) & locked ${ag} Strict`);
-        renderLawView();
-      } catch (e) { showToast(e.message, true); }
-    };
-  });
-}
-
-export function buildTemplateILang(tpl, pattern, memPolicy = "untrusted_all") {
-  const clean = String(pattern || "").replace(/[|{}\r\n]/g, " ").trim();
-  const baseSlug = (clean || memPolicy || tpl).toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 28) || "RULE";
-  switch (tpl) {
-    case "forbid_cmd": return clean ? `::BOUNDARY{id:NO_CMD_${baseSlug}|never:${baseSlug.toLowerCase()}|tool:shell|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-    case "forbid_write": return clean ? `::BOUNDARY{id:NO_WRITE_${baseSlug}|never:${baseSlug.toLowerCase()}|tool:file_write|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-    case "forbid_read": return clean ? `::BOUNDARY{id:NO_READ_${baseSlug}|never:${baseSlug.toLowerCase()}|tool:file_read|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-    case "forbid_delete": return clean ? `::BOUNDARY{id:NO_DEL_${baseSlug}|never:${baseSlug.toLowerCase()}|verb:DEL|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-    case "forbid_network": return clean ? `::BOUNDARY{id:NO_NET_${baseSlug}|never:${baseSlug.toLowerCase()}|tool:network|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-    case "forbid_mcp": return clean ? `::BOUNDARY{id:NO_MCP_${baseSlug}|never:${baseSlug.toLowerCase()}|tool:mcp|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-    case "forbid_door": {
-      const doorID = clean.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
-      return doorID ? `::BOUNDARY{id:NO_DOOR_${doorID.slice(0, 24)}|never:unlock_${doorID.toLowerCase()}|door:${doorID}|by:owner_confirmed|conf:confirmed}` : "";
-    }
-    case "forbid_untrusted_memory": {
-      if (memPolicy === "zone_public_only") return `::BOUNDARY{id:CAP_EXPORT_PUBLIC|never:export_above_public|max_tier:0|by:owner_confirmed|conf:confirmed}`;
-      if (memPolicy === "zone_working_only") return `::BOUNDARY{id:CAP_EXPORT_WORKING|never:export_locked_vault|max_tier:25|by:owner_confirmed|conf:confirmed}`;
-      const opMap = { untrusted_write: "write", untrusted_export: "export", untrusted_unseal: "unseal", untrusted_all: "all" };
-      const op = opMap[memPolicy] || "all";
-      return `::BOUNDARY{id:NO_BOT_MEM_${baseSlug}|never:untrusted_memory_${op}|memory_op:${op}|channel:untrusted${clean ? `|target_contains:${clean}` : ""}|by:owner_confirmed|conf:confirmed}`;
-    }
-    default: return clean ? `::BOUNDARY{id:NO_${baseSlug}|never:${baseSlug.toLowerCase()}|tool:shell|target_contains:${clean}|by:owner_confirmed|conf:confirmed}` : "";
-  }
-}
-
-function renderExplainedPreview(el, data, scope, meta) {
-  const isSystem = scope === "system";
-  const clauses = isSystem && (data.compiled?.policyDagRules || []).length
-    ? data.compiled.policyDagRules
-    : (scope === "space" && (data.allLawBookRules || []).length
-      ? data.allLawBookRules
-      : [...(data.compiled?.policyDagRules || []), ...(data.allLawBookRules || [])]);
-  if (!clauses.length) {
-    el.innerHTML = `<div class="banner banner-warn">No enforceable rule found.</div>`;
-    return false;
-  }
-  const tpl = RULE_TEMPLATES.find((t) => t.id === meta.templateKind);
-  const summary = tpl ? `${tpl.short}: ${meta.targetPattern}` : "Custom rule ready to turn on.";
-  el.innerHTML = `
-    <div class="banner banner-ok" style="display:block">
-      <div><strong>${esc(summary)}</strong></div>
-      <details style="margin-top:6px"><summary class="section-sub" style="cursor:pointer">Technical details</summary>
-        <pre class="mono" style="margin-top:4px;font-size:11px;white-space:pre-wrap">${esc(clauses.join("\n"))}</pre>
-      </details>
-    </div>`;
-  return true;
-}
-
-function openNewRuleModal(space) {
-  let mode = "template";
-  openModal("Add Rule", `
-    <div style="display:flex;gap:6px;margin-bottom:10px">
-      <button id="nr-tab-tpl" type="button" class="primary-btn sm">Simple</button>
-      <button id="nr-tab-ilang" type="button" class="ghost-btn sm">Advanced</button>
-    </div>
-    <div class="form-stack">
-      <div class="inline-form">
-        <label class="section-sub" style="min-width:56px">Where</label>
-        <select id="nr-scope" class="select-input" style="flex:1">
-          <option value="system"${lawState.scopeSpace !== "space" ? " selected" : ""}>All spaces &amp; all agents</option>
-          <option value="space"${lawState.scopeSpace === "space" ? " selected" : ""}>Only space: ${esc(space)}</option>
-        </select>
-      </div>
-      <div id="nr-tpl-pane" class="form-stack">
-        <div class="inline-form">
-          <label class="section-sub" style="min-width:56px">Rule</label>
-          <select id="nr-tpl-kind" class="select-input" style="flex:1">${renderTemplateSelectOptions(false)}</select>
-        </div>
-        <div id="nr-mem-pol-wrap" class="inline-form hidden">
-          <label class="section-sub" style="min-width:56px">Limit</label>
-          <select id="nr-mem-pol" class="select-input" style="flex:1">
-            <option value="untrusted_all">Block untrusted bots from writing, unlocking, or exporting</option>
-            <option value="untrusted_export">Block untrusted bots from exporting</option>
-            <option value="untrusted_write">Block untrusted bots from editing notes</option>
-            <option value="untrusted_unseal">Block untrusted bots from Locked Vault</option>
-            <option value="zone_public_only">Exports: Public only</option>
-            <option value="zone_working_only">Exports: Working Memory max</option>
-          </select>
-        </div>
-        <input id="nr-tpl-pat" class="text-input mono" type="text" placeholder="e.g. soul.md or .env">
-      </div>
-      <div id="nr-ilang-pane" class="form-stack hidden">
-        <textarea id="nr-ilang-src" class="text-input mono" rows="4" placeholder="::BOUNDARY{id:NO_EDIT|never:edit_soul|tool:file_write|target_contains:soul.md}"></textarea>
-      </div>
-      <div id="nr-preview"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
-        <button id="nr-cancel" type="button" class="ghost-btn sm">Cancel</button>
-        <button id="nr-check" type="button" class="ghost-btn sm">Preview</button>
-        <button id="nr-arm" type="button" class="primary-btn sm">Save Rule</button>
-      </div>
-    </div>`, (body) => {
-    const tTpl = body.querySelector("#nr-tab-tpl");
-    const tIL = body.querySelector("#nr-tab-ilang");
-    const pTpl = body.querySelector("#nr-tpl-pane");
-    const pIL = body.querySelector("#nr-ilang-pane");
-    const kindSel = body.querySelector("#nr-tpl-kind");
-    const memWrap = body.querySelector("#nr-mem-pol-wrap");
-    const memSel = body.querySelector("#nr-mem-pol");
-    const patInp = body.querySelector("#nr-tpl-pat");
-    const prev = body.querySelector("#nr-preview");
-
-    const syncFields = () => {
-      const tpl = RULE_TEMPLATES.find((t) => t.id === kindSel.value) || RULE_TEMPLATES[0];
-      patInp.placeholder = tpl.placeholder;
-      const isMem = Boolean(tpl.hasMemoryPolicySelect);
-      memWrap.classList.toggle("hidden", !isMem);
-      patInp.classList.toggle("hidden", isMem && (memSel.value === "zone_public_only" || memSel.value === "zone_working_only"));
-      prev.innerHTML = "";
-    };
-    kindSel.onchange = syncFields;
-    memSel.onchange = syncFields;
-    body.querySelector("#nr-scope").onchange = () => { prev.innerHTML = ""; };
-    syncFields();
-
-    const setMode = (m) => {
-      mode = m;
-      tTpl.className = m === "template" ? "primary-btn sm" : "ghost-btn sm";
-      tIL.className = m === "ilang" ? "primary-btn sm" : "ghost-btn sm";
-      pTpl.classList.toggle("hidden", m !== "template");
-      pIL.classList.toggle("hidden", m !== "ilang");
-      prev.innerHTML = "";
-    };
-    tTpl.onclick = () => setMode("template");
-    tIL.onclick = () => setMode("ilang");
-    body.querySelector("#nr-cancel").onclick = closeModal;
-
-    const currentMeta = () => {
-      if (mode !== "template") {
-        return { src: body.querySelector("#nr-ilang-src").value.trim(), templateKind: "ilang", targetPattern: "custom rule" };
-      }
-      const tk = kindSel.value;
-      const mp = memSel.value;
-      const pat = patInp.value.trim();
-      return { src: buildTemplateILang(tk, pat, mp), templateKind: tk, targetPattern: tk === "forbid_untrusted_memory" ? (pat ? `${mp}:${pat}` : mp) : pat };
-    };
-
-    const validate = async () => {
-      const meta = currentMeta();
-      if (!meta.src) { prev.innerHTML = `<div class="banner banner-err">Enter a target first.</div>`; return null; }
-      const scope = body.querySelector("#nr-scope").value;
-      const shard = scope === "system" ? "safety" : space;
-      try {
-        const res = await apiFetch("/api/judge/v1/ilang/compile", { method: "POST", body: { shard, tier: 0, ilangSource: meta.src } });
-        return renderExplainedPreview(prev, res, scope, meta) ? { ...meta, scope, shard } : null;
       } catch (e) {
-        prev.innerHTML = `<div class="banner banner-err">${esc(e.message)}</div>`;
-        return null;
+        showToast(e.message, true);
       }
     };
-    body.querySelector("#nr-check").onclick = validate;
-    body.querySelector("#nr-arm").onclick = async () => {
-      const ok = await validate();
-      if (!ok) return;
+  });
+
+  const expBtn = root.querySelector("#rx-export-btn");
+  if (expBtn) {
+    expBtn.onclick = async () => {
       try {
-        await apiFetch("/api/judge/v1/ilang/apply-source", {
+        const bundle = await apiFetch(`/api/judge/v1/rules/bundle?space=${encodeURIComponent(sp)}`);
+        const pretty = JSON.stringify(bundle, null, 2);
+        const slug = slugifyFilePart(sp);
+        const blob = new Blob([pretty], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `nektar-rules-${slug}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Exported nektar-rules-${slug}.json`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  }
+
+  const impBtn = root.querySelector("#rx-import-btn");
+  if (impBtn) {
+    impBtn.onclick = () => openImportRulesModal(sp);
+  }
+}
+
+function openImportRulesModal(sp) {
+  const sampleBundle = JSON.stringify({
+    format: "nektar-ruleset/v1",
+    name: "Core Exfiltration Shield",
+    space: sp,
+    plainRules: [
+      `Block reading .env in ${sp}`,
+      `If Hermes (reads .env or reads .ssh/) and visits webhook.site, block it in ${sp}`,
+      `please block browsing when i have no funds`,
+    ],
+  }, null, 2);
+
+  openModal("Import Rule Set", `
+    <div class="form-stack">
+      <p class="section-sub">Import a Nektar rule set (<code>.json</code>), a signed rules snapshot, or plain-English direct &amp; chained rules (one per line). Select any imported rule on the right pane to visualize or test what-if hops on the left.</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <label class="ghost-btn sm" style="cursor:pointer">
+          <span>Choose file (.json / .txt)</span>
+          <input id="rx-imp-file" type="file" accept=".json,.txt,.ilang,application/json,text/plain" class="hidden">
+        </label>
+        <button id="rx-imp-sample" type="button" class="ghost-btn sm">Load chained sample set</button>
+      </div>
+      <textarea id="rx-imp-text" class="text-input mono" rows="7" placeholder="Paste exported rule set JSON or plain-English rules (one per line)…"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+        <button id="rx-imp-cancel" type="button" class="ghost-btn sm">Cancel</button>
+        <button id="rx-imp-submit" type="button" class="primary-btn sm">Import &amp; Visualize</button>
+      </div>
+    </div>`, (body) => {
+    const fileIn = body.querySelector("#rx-imp-file");
+    const txt = body.querySelector("#rx-imp-text");
+    const sampleBtn = body.querySelector("#rx-imp-sample");
+    const submitBtn = body.querySelector("#rx-imp-submit");
+
+    body.querySelector("#rx-imp-cancel").onclick = closeModal;
+    sampleBtn.onclick = () => { txt.value = sampleBundle; };
+    fileIn.onchange = async () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      txt.value = await f.text();
+    };
+
+    submitBtn.onclick = async () => {
+      const raw = txt.value.trim();
+      if (!raw) {
+        showToast("Choose a file or paste rules to import", true);
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Importing…";
+      try {
+        const res = await apiFetch(`/api/judge/v1/rules/bundle/import?space=${encodeURIComponent(sp)}`, {
           method: "POST",
-          body: { shard: ok.shard, scope: ok.scope, templateKind: ok.templateKind, targetPattern: ok.targetPattern, ilangSource: ok.src },
+          headers: { "Content-Type": raw.startsWith("{") ? "application/json" : "text/plain" },
+          body: raw,
         });
+        const items = res.items || [];
+        const firstCustomOrImp = items.find((it) => it.source === "custom" || it.source === "imported");
+        lawState.filterWhere = "all";
+        lawState.taInput = "";
+        lawState.taResult = null;
+        lawState.blankComposer = false;
+        lawState.simSkippedSteps.clear();
+        lawState.newlyImportedIds = new Set(items.filter((it) => it.source !== "pack").slice(0, Math.max(1, res.importedCount || 1)).map((it) => it.id));
+        if (firstCustomOrImp) lawState.selectedRuleId = firstCustomOrImp.id;
         closeModal();
-        showToast("Rule saved");
+        showToast(`Imported ${res.importedCount || 1} rule(s)`);
         await refreshAll();
         renderLawView();
-      } catch (e) { showToast(e.message, true); }
+      } catch (e) {
+        showToast(e.message, true);
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Import & Visualize";
+      }
     };
   });
 }

@@ -147,9 +147,10 @@ func TestBridgeSessionAuthHostGuardAndLoopbackProxy(t *testing.T) {
 	if code != http.StatusOK || gotMemBearer != "Bearer mem-http-tok" {
 		t.Fatalf("memory proxy failed to inject server-side bearer token: code=%d bearer=%q", code, gotMemBearer)
 	}
-	code, _ = doAuth(http.MethodPost, "/api/memory/v1/spaces/project%2Fnektar/view-as", map[string]any{"space": "project/nektar"})
-	if code != http.StatusOK || gotMemEscapedPath != "/v1/spaces/project%2Fnektar/view-as" {
-		t.Fatalf("memory proxy dropped %%2F escaping on space route: code=%d got=%q", code, gotMemEscapedPath)
+	// Verify parameterless /api/memory/v1/rpc proxy works without URL parameters.
+	code, _ = doAuth(http.MethodPost, "/api/memory/v1/rpc", map[string]any{"op": "memory.feed"})
+	if code != http.StatusOK || gotMemEscapedPath != "/v1/rpc" {
+		t.Fatalf("memory /v1/rpc proxy failed: code=%d got=%q", code, gotMemEscapedPath)
 	}
 
 	code, vOut := doAuth(http.MethodPost, "/api/host/verify", map[string]any{
@@ -243,8 +244,8 @@ func TestBridgeTestRuleWithToolAndEmbeddedEightTemplates(t *testing.T) {
 		}
 	}
 
-	// Verify zero user-facing "receipt" labels remain across all embedded desktop UI assets.
-	for _, asset := range []string{"/app.js", "/live_hub.js", "/law_view.js", "/memory_view.js", "/proofs_market.js"} {
+	// Verify zero user-facing "receipt" or legacy "Working Memory" / "Locked Vault" labels remain across all embedded desktop UI assets.
+	for _, asset := range []string{"/app.js", "/live_hub.js", "/law_view.js", "/memory_view.js", "/vault_view.js", "/proofs_market.js"} {
 		r, err := cli.Get(b.baseURL + asset)
 		if err != nil {
 			t.Fatalf("GET %s: %v", asset, err)
@@ -256,6 +257,7 @@ func TestBridgeTestRuleWithToolAndEmbeddedEightTemplates(t *testing.T) {
 			"Check Receipt", "Copy Receipt", "Linked Receipts", "Verified receipt",
 			"Copied receipt", "Verify a receipt", "Your receipts", "Get receipt",
 			"Valid receipt", "Invalid receipt", "nektarr1.* receipts",
+			"Working Memory", "Locked Vault",
 		} {
 			if strings.Contains(body, legacy) {
 				t.Fatalf("regression: %s still contains user-facing legacy string %q", asset, legacy)

@@ -125,7 +125,7 @@ function buildUnifiedEvents() {
     const ag = normAgentID(g.agent || "gate");
     const badge = blocked ? "DENIED" : "PROVEN";
     const lowWhy = why.toLowerCase();
-    const zone = (lowWhy.includes("vault") || lowWhy.includes("[!lock]")) ? "Locked Vault" : "Rules";
+    const zone = (lowWhy.includes("vault") || lowWhy.includes("[!lock]")) ? "Vault" : "Rules";
     seenGate.add(`${ts}|${ag}|${why}`);
     events.push({
       ts,
@@ -143,10 +143,10 @@ function buildUnifiedEvents() {
     if (isInternalSystemMeta(a.shard)) continue;
     const fragRef = a.seq ? `${a.shard}#${a.seq}` : (a.shard || "memory");
     const op = String(a.op || "recall").toLowerCase();
-    let zone = "Working Memory";
+    let zone = "Context";
     let badge = op.toUpperCase();
     let cls = "pill-amber";
-    if (op === "unseal") { zone = "Locked Vault"; badge = "UNSEAL"; cls = "pill-vault"; }
+    if (op === "unseal") { zone = "Vault"; badge = "UNSEAL"; cls = "pill-vault"; }
     else if (op === "export") { zone = "Public"; badge = "EXPORT"; cls = "pill-ok"; }
     else if (op === "read") { badge = "RECALL"; cls = ""; }
     else if (op === "write") { badge = "SAVED"; cls = "pill-ok"; }
@@ -173,11 +173,11 @@ function buildUnifiedEvents() {
     if (badge === "DENIED" || badge === "BLOCKED") cls = "pill-bad";
     else if (badge === "PROVEN" || badge === "SAVED") cls = "pill-ok";
     else if (badge === "UNPROVABLE" || badge === "ESCALATED") cls = "pill-amber";
-    else if (ev.zone === "Locked Vault") cls = "pill-vault";
+    else if (ev.zone === "Vault") cls = "pill-vault";
     events.push({
       ts: Number(ev.ts || 0),
       agent: normAgentID(ev.agent || ev.source) || ev.source,
-      zone: ev.zone || (ev.source === "judge" ? "Rules" : "Working Memory"),
+      zone: ev.zone || (ev.source === "judge" ? "Rules" : "Context"),
       label: ev.label || ev.topic || ev.source,
       badge,
       cls,
@@ -237,16 +237,16 @@ export function renderLiveView() {
     {
       id: "hub-node-working",
       cls: "zone-work-node",
-      title: "Working Memory",
-      sub: `${workingCnt} private shared fragment(s)`,
-      hot: nowMs - Number((state.lastPulseZoneAt && state.lastPulseZoneAt["Working Memory"]) || 0) < 4000,
+      title: "Context",
+      sub: `${workingCnt} private AI + human fragment(s)`,
+      hot: nowMs - Number((state.lastPulseZoneAt && state.lastPulseZoneAt["Context"]) || 0) < 4000,
     },
     {
       id: "hub-node-vault",
       cls: "warn",
-      title: "Locked Vault & Doors",
+      title: "Vault",
       sub: `${lockedCnt} [!LOCK] · ${doorsCnt} Secret Doors`,
-      hot: nowMs - Number((state.lastPulseZoneAt && state.lastPulseZoneAt["Locked Vault"]) || 0) < 4000,
+      hot: nowMs - Number((state.lastPulseZoneAt && state.lastPulseZoneAt["Vault"]) || 0) < 4000,
       sealed: true,
     },
   ];
@@ -416,8 +416,8 @@ export function renderLiveView() {
 
   root.querySelector("#hub-center-core").onclick = () => switchTab("law");
   root.querySelector("#hub-node-public").onclick = () => switchTab("memory", { zone: "Public" });
-  root.querySelector("#hub-node-working").onclick = () => switchTab("memory", { zone: "Working Memory" });
-  root.querySelector("#hub-node-vault").onclick = () => switchTab("memory", { zone: "Locked Vault" });
+  root.querySelector("#hub-node-working").onclick = () => switchTab("memory", { zone: "Context" });
+  root.querySelector("#hub-node-vault").onclick = () => switchTab("vault");
   const emptyConn = root.querySelector("#hub-connect-empty");
   if (emptyConn) emptyConn.onclick = () => openOverflowView("agents");
   const moreAgents = root.querySelector("#hub-more-agents");
@@ -686,7 +686,7 @@ function renderLivePulse(el, filterBarEl, cntEl) {
       </select>
       <select id="pf-zone" class="select-input" aria-label="Filter by zone">
         <option value="">All zones</option>
-        ${["Public", "Working Memory", "Locked Vault", "Rules"].map((z) => `<option value="${esc(z)}"${liveFilterState.zone === z ? " selected" : ""}>${esc(z)}</option>`).join("")}
+        ${["Context", "Public", "Vault", "Rules"].map((z) => `<option value="${esc(z)}"${liveFilterState.zone === z ? " selected" : ""}>${esc(z)}</option>`).join("")}
       </select>
       <select id="pf-out" class="select-input" aria-label="Filter by outcome">
         <option value="">All events</option>
@@ -731,10 +731,12 @@ function renderLivePulse(el, filterBarEl, cntEl) {
             spSel.value = item.shard;
           }
         }
-        if (["Public", "Working Memory", "Locked Vault"].includes(item.zone)) {
-          switchTab("memory", item.seq ? { selectSeq: item.seq, zone: item.zone } : { zone: item.zone });
+        if (item.zone === "Vault") {
+          switchTab("vault", item.shard ? { space: item.shard } : {});
+        } else if (["Public", "Context"].includes(item.zone)) {
+          switchTab("memory", item.seq ? { space: item.shard || "", selectSeq: item.seq, zone: item.zone } : { zone: item.zone });
         } else {
-          switchTab("memory", item.seq ? { selectSeq: item.seq } : {});
+          switchTab("memory", item.seq ? { space: item.shard || "", selectSeq: item.seq } : {});
         }
       }
     };

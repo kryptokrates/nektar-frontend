@@ -1,5 +1,6 @@
 import { renderLiveView } from "./live_hub.js";
 import { renderMemoryView } from "./memory_view.js";
+import { renderVaultView, clearVaultReveal } from "./vault_view.js";
 import { renderLawView, RULE_TEMPLATES, renderTemplateSelectOptions } from "./law_view.js";
 import { renderProofsView, renderOverflowView } from "./proofs_market.js";
 
@@ -44,6 +45,7 @@ export const state = {
   overflowView: "",
   overflowSubtab: "",
   memoryOpts: {},
+  vaultOpts: {},
   lawOpts: {},
   lastPulseAgent: "",
   lastPulseAt: 0,
@@ -94,9 +96,9 @@ export function groupSpaces(spaces, cwdSpace) {
 
 function inlineFormat(s) {
   return esc(s)
-    .replace(/\[🔒 SEALED LOCKED VAULT SPAN\]/g, `<span class="lock-chip">🔒 Sealed in Locked Vault</span>`)
-    .replace(/\[SEALED IN LOCKED VAULT\]/g, `<span class="lock-chip">🔒 Sealed in Locked Vault</span>`)
-    .replace(/\{\{NEKTAR_LOCK:[^}]+\}\}/g, `<span class="lock-chip">🔒 Sealed Locked Vault Span</span>`)
+    .replace(/\[🔒 SEALED LOCKED VAULT SPAN\]/g, `<span class="lock-chip">🔒 Sealed in Vault</span>`)
+    .replace(/\[SEALED IN LOCKED VAULT\]/g, `<span class="lock-chip">🔒 Sealed in Vault</span>`)
+    .replace(/\{\{NEKTAR_LOCK:[^}]+\}\}/g, `<span class="lock-chip">🔒 Sealed Vault Span</span>`)
     .replace(/\{\{([A-Z0-9_]{3,})\}\}/g, `<span class="door-chip">🔑 {{$1}}</span>`)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -244,15 +246,23 @@ function renderShellChrome() {
   document.getElementById("power-label").textContent = partial ? "Stop Nektar" : "Start Nektar";
 
   const h = state.hygiene || {};
-  const totalFrags = Number(h.publicNotes || 0) + Number(h.workingMemoryNotes || 0) + Number(h.lockedVaultNotes || 0);
-  const curSpObj = (state.spaces || []).find((s) => (s.repo || s.name) === state.activeSpace);
-  const spFrags = curSpObj && typeof curSpObj.noteCount === "number" ? curSpObj.noteCount : totalFrags;
+  const memFrags = Number(h.publicNotes || 0) + Number(h.workingMemoryNotes || 0);
+  const vaultCnt = Number(h.lockedVaultNotes || 0) + Object.keys((state.doorsHall && state.doorsHall.doors) || {}).length;
   const bBadge = document.getElementById("badge-memory");
-  if (spFrags > 0) {
-    bBadge.textContent = String(spFrags);
-    bBadge.title = `${spFrags} note(s) in ${state.activeSpace || "this space"} (${totalFrags} total)`;
+  if (memFrags > 0) {
+    bBadge.textContent = String(memFrags);
+    bBadge.title = `${memFrags} Context & Public note(s) across Spaces`;
     bBadge.classList.remove("hidden");
   } else bBadge.classList.add("hidden");
+
+  const vBadge = document.getElementById("badge-vault");
+  if (vBadge) {
+    if (vaultCnt > 0) {
+      vBadge.textContent = String(vaultCnt);
+      vBadge.title = `${vaultCnt} sealed secret(s) in Vault`;
+      vBadge.classList.remove("hidden");
+    } else vBadge.classList.add("hidden");
+  }
 
   const lawCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length + (state.customRules || []).length + (state.ruleDrafts || []).length;
   const lBadge = document.getElementById("badge-law");
@@ -295,7 +305,7 @@ function renderCurrentView(forceInteractiveReset = false) {
   if (!forceInteractiveReset && (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT")) {
     return;
   }
-  const views = ["live", "memory", "law", "proofs", "overflow"];
+  const views = ["live", "memory", "vault", "law", "proofs", "overflow"];
   for (const v of views) {
     const sec = document.getElementById(`view-${v}`);
     if (sec) sec.classList.toggle("hidden", (state.overflowView ? "overflow" : state.activeTab) !== v);
@@ -313,6 +323,10 @@ function renderCurrentView(forceInteractiveReset = false) {
       renderMemoryView(state.memoryOpts);
       state.memoryOpts = {};
       break;
+    case "vault":
+      renderVaultView(state.vaultOpts);
+      state.vaultOpts = {};
+      break;
     case "law":
       renderLawView(state.lawOpts);
       state.lawOpts = {};
@@ -326,7 +340,11 @@ function renderCurrentView(forceInteractiveReset = false) {
 }
 
 export function switchTab(tab, opts = {}) {
-  const map = { now: "live", live: "live", memory: "memory", brain: "memory", rules: "law", law: "law", receipts: "proofs", proofs: "proofs" };
+  if (tab !== "vault") clearVaultReveal();
+  if ((tab === "memory" || tab === "brain") && String(opts.zone || "").toLowerCase().includes("vault")) {
+    tab = "vault";
+  }
+  const map = { now: "live", live: "live", memory: "memory", brain: "memory", vault: "vault", secrets: "vault", rules: "law", law: "law", receipts: "proofs", proofs: "proofs" };
   if (tab === "agents" || tab === "market" || tab === "sell" || tab === "oracles" || tab === "settings") {
     openOverflowView(tab === "market" || tab === "sell" ? "oracles" : tab, opts);
     return;
@@ -334,6 +352,7 @@ export function switchTab(tab, opts = {}) {
   state.overflowView = "";
   state.activeTab = map[tab] || "live";
   if (state.activeTab === "memory") state.memoryOpts = opts;
+  if (state.activeTab === "vault") state.vaultOpts = opts;
   if (state.activeTab === "law") state.lawOpts = opts;
   renderCurrentView(true);
 }
@@ -364,9 +383,8 @@ export function openNewFragmentModal(opts = {}) {
         <div>
           <label class="field-label">Access Zone</label>
           <select id="fc-zone" class="select-input">
-            <option value="working_memory" selected>Working Memory (shared across local agents)</option>
+            <option value="context" selected>Context (private AI memory + human edits)</option>
             <option value="public">Public (safe for Memory-Packs &amp; Oracles)</option>
-            <option value="locked_vault">Locked Vault (hidden from search &amp; exports)</option>
           </select>
         </div>
         <div>
@@ -414,7 +432,7 @@ export function openNewFragmentModal(opts = {}) {
           domain: root.querySelector("#fc-domain").value.trim() || "default",
           text: ta.value.trim(),
           public: zone === "public",
-          level: zone === "public" ? 0 : zone === "locked_vault" ? 80 : 25,
+          level: zone === "public" ? 0 : zone === "vault" ? 80 : 25,
           supersedes: supSeq > 0 ? supSeq : undefined,
           clientId: "owner",
           dryRun,
@@ -570,7 +588,7 @@ export function openMaterializeExitModal(defaultSpace) {
   openModal(
     `Materialize .md Exit · ${sp}`,
     `<form id="mat-exit-form" class="form-stack">
-      <p class="section-sub">Zero vendor lock-in: reconstruct clean read-only <code>.md</code> files onto disk from your committed Memory Fragments. Locked Vault secrets remain sealed on device.</p>
+      <p class="section-sub">Zero vendor lock-in: reconstruct clean read-only <code>.md</code> files onto disk from your committed Memory Fragments. Vault secrets remain sealed on device.</p>
       <div>
         <label class="field-label">Destination Directory (blank uses ~/Nektar-Markdown/${esc(sp)})</label>
         <input id="mat-outdir" class="text-input mono" type="text" placeholder="~/Nektar-Markdown/${esc(sp)}">
@@ -601,9 +619,10 @@ export function openMaterializeExitModal(defaultSpace) {
 function openCommandPalette() {
   const actions = [
     { label: "Go to Live Hub", hint: "Alt+1", run: () => switchTab("live") },
-    { label: "Browse Memory Fragments (Memory)", hint: "Alt+2", run: () => switchTab("memory") },
-    { label: "Test Command Against Rules", hint: "Alt+3", run: () => switchTab("law", { focusTest: true }) },
-    { label: "Open Proofs & Verify", hint: "Alt+4", run: () => switchTab("proofs") },
+    { label: "Browse All-Spaces Memory (Context & Public)", hint: "Alt+2", run: () => switchTab("memory") },
+    { label: "Open Vault (Secrets & Doors)", hint: "Alt+3", run: () => switchTab("vault") },
+    { label: "Test Command Against Rules", hint: "Alt+4", run: () => switchTab("law", { focusTest: true }) },
+    { label: "Open Proofs & Verify", hint: "Alt+5", run: () => switchTab("proofs") },
     { label: "+ Commit New Memory Fragment", hint: "New", run: () => openNewFragmentModal() },
     { label: "Simulate 'View as Untrusted Webpage/DM'", hint: "Memory", run: () => switchTab("memory", { viewer: "untrusted" }) },
     { label: "Manage Connected Agents & Health", hint: "Agents", run: () => openOverflowView("agents") },
@@ -720,18 +739,18 @@ function recordIncomingLiveEvent(source, raw) {
   const topicLow = topic.toLowerCase();
   let zone = "";
   if (kindLow === "unseal" || topicLow.includes("vault") || topicLow.includes("door") || (!Number.isNaN(tier) && tier >= 80)) {
-    zone = "Locked Vault";
+    zone = "Vault";
   } else if (kindLow === "export" || topicLow.includes("public") || (!Number.isNaN(tier) && tier === 0 && !topicLow.startsWith("adjudication:"))) {
     zone = "Public";
   } else if (topicLow.startsWith("shard:") || source === "memory") {
-    zone = "Working Memory";
+    zone = "Context";
   }
   if (zone) state.lastPulseZoneAt[zone] = now;
   const rawBadge = String(p.verdict || p.decision || p.op || raw.kind || source || "EVENT").toUpperCase();
   if (rawBadge === "DENIED" || rawBadge === "BLOCKED" || rawBadge === "BLOCK") {
     state.lastPulseLawAt = now;
     state.lastPulseLawKind = "deny";
-  } else if (zone === "Locked Vault") {
+  } else if (zone === "Vault") {
     state.lastPulseLawAt = now;
     state.lastPulseLawKind = "vault";
   } else if (source === "gate" || source === "judge" || topicLow.startsWith("adjudication:") || topicLow.startsWith("policy:") || topicLow.includes("brc181")) {
@@ -803,6 +822,8 @@ function bindShellEvents() {
   document.getElementById("space-select").onchange = (e) => {
     state.activeSpace = e.target.value;
     state.spaceUserSelected = true;
+    if (state.activeTab === "memory") state.memoryOpts = { space: state.activeSpace };
+    if (state.activeTab === "vault") state.vaultOpts = { space: state.activeSpace };
     refreshAll();
   };
   document.getElementById("cmdk-btn").onclick = openCommandPalette;
@@ -833,9 +854,9 @@ function bindShellEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       openCommandPalette();
-    } else if (e.altKey && ["1", "2", "3", "4"].includes(e.key)) {
+    } else if (e.altKey && ["1", "2", "3", "4", "5"].includes(e.key)) {
       e.preventDefault();
-      switchTab(["live", "memory", "law", "proofs"][Number(e.key) - 1]);
+      switchTab(["live", "memory", "vault", "law", "proofs"][Number(e.key) - 1]);
     } else if (e.key === "Escape") {
       closeModal();
       closeMenus();

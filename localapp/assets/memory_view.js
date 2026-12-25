@@ -15,6 +15,7 @@ import {
 } from "./app.js";
 
 const memoryState = {
+  spaceFilter: "", // "" = All Spaces unified feed
   space: "",
   viewerKind: "owner",
   viewerClient: "",
@@ -25,9 +26,15 @@ const memoryState = {
   zone: "",
   ruledOutOnly: false,
   whyOpen: false,
+  selectedSpace: "",
   selectedSeq: 0,
-  revealedVaultSeq: 0,
-  revealedVaultText: "",
+  editingInline: false,
+  editDraftText: "",
+  historyOpen: false,
+  historyNodes: [],
+  historySelectedVer: 0,
+  feedSpaces: [],
+  vaultTotal: 0,
   keyrings: [],
   viewRes: null,
   viewError: "",
@@ -138,19 +145,19 @@ export async function renderMemoryView(opts = {}) {
   const root = document.getElementById("view-memory");
   if (!root) return;
 
-  const sp = opts.space || state.activeSpace || "personal";
-  if (opts.space) {
-    state.activeSpace = opts.space;
+  if (String(opts.zone || "").toLowerCase().includes("vault")) {
+    switchTab("vault", opts.space ? { space: opts.space } : {});
+    return;
   }
-  if (memoryState.space !== sp) {
-    memoryState.space = sp;
-    memoryState.selectedSeq = 0;
-    memoryState.revealedVaultSeq = 0;
-    memoryState.revealedVaultText = "";
-    memoryState.explore = null;
-    memoryState.exploreFallback = false;
-    memoryState.exploreError = "";
-    memoryState.pinnedJump = false;
+
+  if (opts.space !== undefined) {
+    memoryState.spaceFilter = opts.space || "";
+    if (opts.space) {
+      state.activeSpace = opts.space;
+    }
+    memoryState.editingInline = false;
+    memoryState.historyOpen = false;
+    memoryState.historyNodes = [];
   }
   if (opts.viewer) {
     memoryState.viewerKind = opts.viewer;
@@ -158,19 +165,26 @@ export async function renderMemoryView(opts = {}) {
     memoryState.viewerKeyring = opts.clearanceRoot || "";
   }
   if (opts.zone !== undefined) memoryState.zone = opts.zone;
-  if (opts.selectSeq) {
-    memoryState.selectedSeq = Number(opts.selectSeq);
+  const selSeqOpt = opts.selectSeq || opts.seq;
+  if (selSeqOpt) {
+    const targetSp = opts.space || memoryState.spaceFilter || state.activeSpace || "personal";
+    memoryState.selectedSpace = targetSp;
+    memoryState.selectedSeq = Number(selSeqOpt);
     memoryState.pinnedJump = true;
+    memoryState.editingInline = false;
+    memoryState.historyOpen = false;
     if (!opts.skipNavPush) {
-      pushNavEntry(sp, memoryState.selectedSeq);
+      pushNavEntry(targetSp, memoryState.selectedSeq);
     }
   }
 
-  await loadMemoryData(sp);
+  const activeSp = memoryState.spaceFilter || memoryState.selectedSpace || state.activeSpace || "personal";
+  memoryState.space = activeSp;
+  await loadMemoryData(activeSp);
   if (memoryState.selectedSeq > 0 && memoryState.navStack.length === 0) {
-    pushNavEntry(sp, memoryState.selectedSeq);
+    pushNavEntry(memoryState.selectedSpace || activeSp, memoryState.selectedSeq);
   }
-  paintMemoryStage(root, sp);
+  paintMemoryStage(root, memoryState.selectedSpace || activeSp);
 }
 
 async function fetchFragmentExplore(sp, seq) {
@@ -213,14 +227,80 @@ async function fetchFragmentExplore(sp, seq) {
   }
 }
 
+async function callMemoryRPC(payload) {
+  const res = await apiFetch("/api/memory/v1/rpc", {
+    method: "POST",
+    body: payload,
+  });
+  return res && typeof res.result === "object" && res.result !== null ? res.result : res;
+}
+
+function mapRPCCardToFragment(c) {
+  const zLabel = c.zone === "public" || c.zoneLabel === "Public" ? "Public" : "Context";
+  return {
+    space: c.space,
+    seq: Number(c.seq),
+    hdp: c.hdp || "",
+    zone: c.zone || (zLabel === "Public" ? "public" : "context"),
+    accessZone: zLabel,
+    domain: c.domain || "default",
+    epoch: c.epoch || 1,
+    previewText: c.text || "",
+    createdAt: c.createdAt || 0,
+    anchorTxid: c.anchorTxid || "",
+    version: Number(c.version || 1),
+    hasHistory: Boolean(c.hasHistory || Number(c.version || 1) > 1),
+    author: c.author || "",
+    authorLabel: c.authorLabel || "",
+    isHumanTruth: Boolean(c.isHumanTruth),
+    isAuthority: Boolean(c.isHumanTruth),
+    epistemicBasis: c.epistemicBasis || (c.isHumanTruth ? "owner_asserted" : ""),
+    freshnessStatus: c.freshnessStatus || "",
+    canEdit: c.canEdit !== false,
+    canMakePublic: c.canMakePublic !== false,
+    publicBlockReason: c.publicBlockReason || "",
+    visible: true,
+  };
+}
+
 async function loadMemoryData(sp) {
   memoryState.viewError = "";
-  const [krRes, viewRes] = await Promise.all([
-    apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/keyrings`).catch(() => ({ keyrings: [] })),
-    apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/view-as`, {
+  const krSpace = memoryState.spaceFilter || sp || "personal";
+  const krPromise = apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(krSpace)}/keyrings`).catch(() => ({ keyrings: [] }));
+
+  let viewRes = null;
+  if (memoryState.viewerKind === "owner") {
+    const zonesReq = memoryState.zone
+      ? [memoryState.zone.toLowerCase() === "public" ? "public" : "context"]
+      : ["context", "public"];
+    const rpcRes = await callMemoryRPC({
+      op: "memory.feed",
+      spaces: memoryState.spaceFilter ? [memoryState.spaceFilter] : [],
+      zones: zonesReq,
+      search: memoryState.query,
+      limit: 120,
+    }).catch((err) => {
+      memoryState.viewError = String(err?.message || "Could not load Memory feed.");
+      return null;
+    });
+    if (rpcRes && Array.isArray(rpcRes.items)) {
+      memoryState.feedSpaces = Array.isArray(rpcRes.spaces) ? rpcRes.spaces : [];
+      memoryState.vaultTotal = Number(rpcRes.vaultTotal || 0);
+      const frags = rpcRes.items.map(mapRPCCardToFragment);
+      viewRes = {
+        fragments: frags,
+        visibleCount: frags.length,
+        sealedCount: memoryState.vaultTotal,
+      };
+    } else {
+      viewRes = { fragments: [], visibleCount: 0, sealedCount: 0 };
+    }
+  } else {
+    const simSp = memoryState.spaceFilter || sp || "personal";
+    viewRes = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(simSp)}/view-as`, {
       method: "POST",
       body: {
-        space: sp,
+        space: simSp,
         viewerKind: memoryState.viewerKind,
         clientId: memoryState.viewerClient,
         clearanceRoot: memoryState.viewerKeyring,
@@ -230,10 +310,15 @@ async function loadMemoryData(sp) {
         limit: 120,
       },
     }).catch((err) => {
-      memoryState.viewError = String(err?.message || "Could not load notes for this space.");
+      memoryState.viewError = String(err?.message || "Could not load simulated view.");
       return { fragments: [], currentEpoch: 1, activeLawCount: 0, visibleCount: 0, sealedCount: 0 };
-    }),
-  ]);
+    });
+    viewRes.fragments = (viewRes.fragments || [])
+      .map((f) => Object.assign({}, f, { space: f.space || simSp, accessZone: zoneLabelFromItem(f) }))
+      .filter((f) => f.accessZone !== "Vault");
+  }
+
+  const krRes = await krPromise;
   memoryState.keyrings = krRes.keyrings || [];
   memoryState.viewRes = viewRes;
 
@@ -241,7 +326,7 @@ async function loadMemoryData(sp) {
     memoryState.recallExplain = await apiFetch("/api/memory/v1/recall", {
       method: "POST",
       body: {
-        space: sp,
+        space: memoryState.spaceFilter || "",
         query: memoryState.query,
         domain: memoryState.domain,
         since: memoryState.since,
@@ -255,11 +340,20 @@ async function loadMemoryData(sp) {
   }
 
   const frags = viewRes.fragments || [];
-  if (!memoryState.selectedSeq || (!memoryState.pinnedJump && !frags.some((f) => f.seq === memoryState.selectedSeq))) {
-    memoryState.selectedSeq = frags.length ? frags[0].seq : 0;
+  const matchesSelected = (f) =>
+    f.seq === memoryState.selectedSeq &&
+    (!memoryState.selectedSpace || !f.space || f.space === memoryState.selectedSpace);
+  if (!memoryState.selectedSeq || (!memoryState.pinnedJump && !frags.some(matchesSelected))) {
+    if (frags.length) {
+      memoryState.selectedSeq = frags[0].seq;
+      memoryState.selectedSpace = frags[0].space || sp;
+    } else {
+      memoryState.selectedSeq = 0;
+    }
   }
-  if (memoryState.selectedSeq > 0) {
-    const expRes = await fetchFragmentExplore(sp, memoryState.selectedSeq);
+  const expSpace = memoryState.selectedSpace || sp;
+  if (memoryState.selectedSeq > 0 && expSpace) {
+    const expRes = await fetchFragmentExplore(expSpace, memoryState.selectedSeq);
     memoryState.explore = expRes.data;
     memoryState.exploreFallback = expRes.fallback;
     memoryState.exploreError = expRes.error;
@@ -280,8 +374,8 @@ function firstLineSummary(text, fallback) {
 }
 
 function zoneBadgeClass(z) {
-  if (z === "Public") return "zone-public";
-  if (z === "Locked Vault") return "zone-vault";
+  if (z === "Public" || z === "public") return "zone-public";
+  if (z === "Vault" || z === "vault") return "zone-vault";
   return "zone-work";
 }
 
@@ -302,15 +396,15 @@ function zoneLabelFromItem(item) {
   const raw = String(item?.zone || item?.accessZone || "").trim();
   const low = raw.toLowerCase();
   if (raw === "Public" || low === "public") return "Public";
-  if (raw === "Locked Vault" || low.includes("lock") || low.includes("secret")) return "Locked Vault";
-  if (raw === "Working Memory" || low === "working_memory" || low === "working memory") return "Working Memory";
+  if (raw === "Vault" || low === "vault" || low.includes("lock") || low.includes("secret")) return "Vault";
+  if (raw === "Context" || low === "context" || low === "working_memory" || low === "working memory") return "Context";
   const hasLevel = item && item.level !== undefined && item.level !== null && item.level !== "";
   if (hasLevel) {
     const lvl = Number(item.level);
-    if (lvl >= 80) return "Locked Vault";
+    if (lvl >= 80) return "Vault";
     if (lvl === 0) return "Public";
   }
-  return "Working Memory";
+  return "Context";
 }
 
 function hasExplicitZone(item) {
@@ -342,14 +436,17 @@ function shortHash(val, len = 14) {
 }
 
 function resolveSelectedFragment(sp, frags) {
-  const hit = frags.find((f) => f.seq === memoryState.selectedSeq);
+  const hit = frags.find(
+    (f) => f.seq === memoryState.selectedSeq && (!memoryState.selectedSpace || !f.space || f.space === memoryState.selectedSpace)
+  );
   if (hit) return hit;
   if (memoryState.pinnedJump && memoryState.selectedSeq > 0 && memoryState.explore && memoryState.explore.seq === memoryState.selectedSeq && memoryState.explore.root) {
     const r = memoryState.explore.root;
     const zone = zoneLabelFromItem(r);
     const isOwner = memoryState.viewerKind === "owner";
-    const isVault = zone === "Locked Vault";
+    const isVault = zone === "Vault";
     return {
+      space: r.space || memoryState.selectedSpace || sp,
       seq: r.seq || memoryState.selectedSeq,
       accessZone: zone,
       domain: r.domain || "default",
@@ -364,7 +461,7 @@ function resolveSelectedFragment(sp, frags) {
       sealReason: r.dangling
         ? "Dangling fragment reference"
         : isVault
-          ? "Sealed in Locked Vault"
+          ? "Sealed in Vault"
           : r.forgotten
             ? "Forgotten fragment"
             : "Hidden from this viewer",
@@ -462,8 +559,9 @@ function paintMemoryStage(root, sp) {
 
   const streamHTML = frags.length
     ? frags.map((f) => {
-        const isSel = sel && sel.seq === f.seq;
-        const exp = memoryState.recallExplain?.explanations?.[`${sp}#${f.seq}`];
+        const fSp = f.space || sp;
+        const isSel = sel && sel.seq === f.seq && (sel.space || sp) === fSp;
+        const exp = memoryState.recallExplain?.explanations?.[`${fSp}#${f.seq}`];
         const sigPills = hasExplainSignals(exp)
           ? exp.signals.slice(0, 2).map((s) => `<span class="pill mono">${esc(s.kind)}</span>`).join("")
           : "";
@@ -471,22 +569,24 @@ function paintMemoryStage(root, sp) {
           ? firstLineSummary(f.previewText, `Note #${f.seq}`)
           : (f.sealReason || "Hidden from this viewer");
         const dom = f.domain && f.domain !== "default" ? `<span class="pill mono">${esc(f.domain)}</span>` : "";
-        const fv = memoryState.freshVerdicts[`${sp}#${f.seq}`];
+        const fv = memoryState.freshVerdicts[`${fSp}#${f.seq}`];
         const livePill = fv && fv.status !== "UNCHECKED_SNAPSHOT"
           ? `<span class="pill ${freshnessBadgeClass(fv.badge)}" title="${esc(fv.summary || fv.status)}">${esc(fv.label)}</span>`
           : "";
-        return `<button type="button" class="frag-card ${isSel ? "selected" : ""} ${!f.visible && memoryState.viewerKind !== "owner" ? "sealed-dim" : ""}" data-frag-seq="${f.seq}">
+        const seqLabel = memoryState.spaceFilter ? `#${f.seq}` : `${fSp}#${f.seq}`;
+        return `<button type="button" class="frag-card ${isSel ? "selected" : ""} ${!f.visible && memoryState.viewerKind !== "owner" ? "sealed-dim" : ""}" data-frag-space="${esc(fSp)}" data-frag-seq="${f.seq}">
           <div class="frag-top">
-            <span class="frag-seq">#${f.seq}</span>
+            <span class="frag-seq">${esc(seqLabel)}</span>
             <span class="frag-hdp">${formatAge(f.createdAt)}</span>
           </div>
           <div class="frag-summary">${esc(summary)}</div>
           <div class="frag-meta">
             <span class="pill ${zoneBadgeClass(f.accessZone)}">${esc(f.accessZone)}</span>
+            ${f.isHumanTruth || f.isAuthority ? `<span class="pill pill-amber">Human</span>` : ""}
+            ${Number(f.version || 1) > 1 ? `<span class="pill mono">v${Number(f.version)}</span>` : ""}
             ${dom}
             ${isRuledOut(f) ? `<span class="pill pill-bad">Ruled Out</span>` : ""}
             ${f.enforcedGate ? `<span class="pill pill-ok">Rule</span>` : ""}
-            ${f.isAuthority ? `<span class="pill pill-amber">Pinned Rule</span>` : ""}
             ${f.authorityConflictSeq ? `<span class="pill pill-bad">Conflicts #${f.authorityConflictSeq}</span>` : ""}
             ${f.freshnessStatus === "drifted" || f.freshnessStatus === "stale" ? `<span class="pill pill-warn">${isRuledOut(f) ? "Re-check" : "Code changed"}</span>` : ""}
             ${livePill}
@@ -496,29 +596,44 @@ function paintMemoryStage(root, sp) {
         </button>`;
       }).join("")
     : `<div class="card mem-empty-list">
-        <div class="section-sub"><strong>No notes here${memoryState.query ? " match your search" : ""}.</strong></div>
+        <div class="section-sub"><strong>No AI memories here${memoryState.query ? " match your search" : ""}.</strong></div>
         <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px">
-          <button id="br-empty-add" class="primary-btn sm" type="button">+ Save a note</button>
-          ${otherWithNotes.slice(0, 3).map((o) => {
-            const oname = o.repo || o.name;
-            return `<button type="button" class="ghost-btn sm" data-switch-space="${esc(oname)}">Open ${esc(oname)} (${o.noteCount}) →</button>`;
-          }).join("")}
+          <button id="br-empty-add" class="primary-btn sm" type="button">+ Save a memory</button>
+          ${memoryState.spaceFilter ? `<button type="button" class="ghost-btn sm" data-space-pill="">Show All Spaces →</button>` : ""}
         </div>
       </div>`;
 
+  const spaceChips = memoryState.feedSpaces.length
+    ? memoryState.feedSpaces
+    : (state.spaces || [])
+        .map((s) => ({ name: s.repo || s.name, totalCount: Number(s.noteCount || 0) }))
+        .filter((s) => s.name && !String(s.name).startsWith("__") && !String(s.name).startsWith("proof-"));
+  const allCount = spaceChips.reduce((acc, c) => acc + Number(c.totalCount || 0), 0);
+  const spacePillsHTML = [
+    `<button type="button" class="pill ${memoryState.spaceFilter === "" ? "pill-amber" : ""}" style="cursor:pointer" data-space-pill="">All Spaces${allCount ? ` (${allCount})` : ""}</button>`,
+    ...spaceChips.map(
+      (c) =>
+        `<button type="button" class="pill ${memoryState.spaceFilter === c.name ? "pill-amber" : ""}" style="cursor:pointer" data-space-pill="${esc(c.name)}">${esc(c.name)}${c.totalCount ? ` (${c.totalCount})` : ""}</button>`
+    ),
+  ].join(" ");
+
   const moreOpenCls = memoryState.moreOpen ? "" : " hidden";
+  const selSpace = (sel && sel.space) || memoryState.spaceFilter || sp;
   root.innerHTML = `
     ${activeLawStrip}
     ${errBanner}
     ${viewAsBanner}
     <div class="card" style="padding:10px 14px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${spacePillsHTML}</div>
+        <button id="br-go-vault-tab" class="ghost-btn sm" type="button" title="Secrets live separately in Vault">🔒 Vault${memoryState.vaultTotal ? ` (${memoryState.vaultTotal})` : ""} →</button>
+      </div>
       <div class="memory-toolbar">
-        <input id="br-q" class="text-input" style="flex:1;min-width:180px" type="text" value="${esc(memoryState.query)}" placeholder="Search notes…">
-        <select id="br-filter" class="select-input" style="width:154px">
-          <option value=""${filterVal === "" ? " selected" : ""}>All notes</option>
-          <option value="Working Memory"${filterVal === "Working Memory" ? " selected" : ""}>Working Memory</option>
+        <input id="br-q" class="text-input" style="flex:1;min-width:180px" type="text" value="${esc(memoryState.query)}" placeholder="Search Context &amp; Public memory across Spaces…">
+        <select id="br-filter" class="select-input" style="width:146px">
+          <option value=""${filterVal === "" ? " selected" : ""}>All (Context + Public)</option>
+          <option value="Context"${filterVal === "Context" ? " selected" : ""}>Context</option>
           <option value="Public"${filterVal === "Public" ? " selected" : ""}>Public</option>
-          <option value="Locked Vault"${filterVal === "Locked Vault" ? " selected" : ""}>Locked Vault</option>
           <option value="__ruled_out__"${filterVal === "__ruled_out__" ? " selected" : ""}>Ruled Out</option>
         </select>
         <select id="br-viewas" class="select-input" style="width:190px">
@@ -542,10 +657,10 @@ function paintMemoryStage(root, sp) {
             <div class="pop-sep"></div>
             <button id="br-ro-new" class="pop-item" type="button"><span>+ Rule out a bad idea…</span></button>
             <button id="br-why-btn" class="pop-item" type="button"><span>${memoryState.whyOpen ? "Hide match reasons" : "Why these results?"}</span></button>
-            <button id="br-keys-btn" class="pop-item" type="button"><span>Shared Keys</span><span class="pill">${memoryState.keyrings.length}</span></button>
+            <button id="br-keys-btn" class="pop-item" type="button"><span>Shared Keys (${esc(selSpace)})</span><span class="pill">${memoryState.keyrings.length}</span></button>
             <button id="br-triage-btn" class="pop-item" type="button"><span>Health Check</span></button>
             <div class="pop-sep"></div>
-            <button id="br-pause-sp" class="pop-item" type="button"><span>${spPaused ? "Resume space for AI" : "Pause space for AI"}</span></button>
+            <button id="br-pause-sp" class="pop-item" type="button"><span>${spPaused ? `Resume ${esc(selSpace)} for AI` : `Pause ${esc(selSpace)} for AI`}</span></button>
           </div>
         </div>
       </div>
@@ -553,50 +668,56 @@ function paintMemoryStage(root, sp) {
     ${whyBanner}
     <div class="memory-grid">
       <div class="frag-stream">${streamHTML}</div>
-      <div class="stage" id="br-detail-stage">${renderSelectedFragmentHTML(sp, sel, otherWithNotes)}</div>
+      <div class="stage" id="br-detail-stage">${renderSelectedFragmentHTML(selSpace, sel, otherWithNotes)}</div>
     </div>`;
 
-  bindBrainEvents(root, sp, sel, spPaused);
+  bindBrainEvents(root, selSpace, sel, spPaused);
 }
 
 function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
   if (!sel) {
     return `<div class="md-preview-body mem-empty-state">
       <div>
-        <h3 style="margin:0 0 6px;font-size:16px">Your shared AI notes live here.</h3>
-        <div class="section-sub" style="max-width:440px;margin:0 auto">Save a decision, fix, or rule once — every connected AI remembers it, while secrets inside <code>[!LOCK]</code> stay hidden.</div>
+        <h3 style="margin:0 0 6px;font-size:16px">Your shared AI Context &amp; Public memory live here.</h3>
+        <div class="section-sub" style="max-width:440px;margin:0 auto">Save or edit any decision once — every connected AI remembers it, while secrets stay separated in your <strong>Vault</strong>.</div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px">
-          <button id="br-empty-add-main" class="primary-btn sm" type="button">+ Save a note</button>
-          ${(otherWithNotes || []).slice(0, 2).map((o) => {
-            const oname = o.repo || o.name;
-            return `<button type="button" class="ghost-btn sm" data-switch-space="${esc(oname)}">Open ${esc(oname)} (${o.noteCount}) →</button>`;
-          }).join("")}
+          <button id="br-empty-add-main" class="primary-btn sm" type="button">+ Save a memory</button>
+          <button id="br-empty-open-vault" class="ghost-btn sm" type="button">Open Vault →</button>
         </div>
       </div>
     </div>`;
   }
+  const selSp = sel.space || sp;
   const exp = memoryState.explore && memoryState.explore.seq === sel.seq ? memoryState.explore : null;
   const expRoot = (exp && exp.root) || {};
-  const isVault = sel.accessZone === "Locked Vault";
-  const vaultRevealed = isVault && memoryState.revealedVaultSeq === sel.seq;
+  const isVault = sel.accessZone === "Vault";
 
   let bodyHTML = "";
-  if (!sel.visible && !vaultRevealed) {
+  if (memoryState.editingInline && sel.visible && !isVault) {
+    bodyHTML = `<div class="form-stack">
+      <textarea id="br-inline-edit-ta" class="textarea-input" rows="7" style="min-height:140px">${esc(memoryState.editDraftText)}</textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <span class="section-sub">Saves as latest version and marks as <strong>Protected Human Truth</strong> so AI cannot silently overwrite it.</span>
+        <div style="display:flex;gap:6px">
+          <button id="br-inline-cancel" class="ghost-btn sm" type="button">Cancel</button>
+          <button id="br-inline-save" class="primary-btn sm" type="button">Save Edit</button>
+        </div>
+      </div>
+    </div>`;
+  } else if (!sel.visible) {
     bodyHTML = `<div class="banner banner-warn">
       <div>
-        <strong>${esc(sel.sealReason || "Hidden note")}</strong>
+        <strong>${esc(sel.sealReason || "Hidden memory")}</strong>
         <div class="section-sub">${
-          isVault && memoryState.viewerKind === "owner"
-            ? "Hidden from all AI search, chat bots, and shared keys. You can peek at it briefly here."
-            : "This viewer doesn't have permission to read this note."
+          isVault
+            ? "Secrets are isolated in the separated Vault tab."
+            : "This viewer doesn't have permission to read this memory."
         }</div>
       </div>
-      ${isVault && memoryState.viewerKind === "owner" ? `<button id="br-reveal-vault" class="primary-btn sm" type="button">Reveal briefly</button>` : ""}
+      ${isVault ? `<button id="br-open-vault-item" class="primary-btn sm" type="button">Open Vault →</button>` : ""}
     </div>`;
   } else {
-    const mdText = vaultRevealed ? memoryState.revealedVaultText : sel.previewText;
-    bodyHTML = `${vaultRevealed ? `<div class="banner banner-warn" style="margin-bottom:10px"><span>Shown briefly in memory only — switching notes hides it again.</span></div>` : ""}
-      ${renderMarkdownSafe(mdText)}`;
+    bodyHTML = renderMarkdownSafe(sel.previewText);
   }
 
   const fr = (exp && exp.freshness) || {};
@@ -616,25 +737,76 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
     : "";
   const rootForgotten = Boolean(expRoot.forgotten || sel.forgotten);
   const rootDangling = Boolean(expRoot.dangling || sel.dangling);
-  const explorerHTML = renderFragmentExplorerHTML(sp, sel, exp);
+  const explorerHTML = renderFragmentExplorerHTML(selSp, sel, exp);
+  const isPublic = sel.accessZone === "Public" || sel.zone === "public";
+  const nextZoneLabel = isPublic ? "Move to Context" : "Make Public";
+  const publicBlocked = !isPublic && sel.canMakePublic === false;
+  const verCount = Number(sel.version || 1);
+  const hasHist = Boolean(sel.hasHistory || verCount > 1);
+
+  const activeHist = memoryState.historyNodes.length
+    ? (memoryState.historyNodes.find((n) => Number(n.version) === Number(memoryState.historySelectedVer)) ||
+        memoryState.historyNodes[memoryState.historyNodes.length - 1])
+    : null;
+  const historyDrawerHTML = memoryState.historyOpen
+    ? `<div class="card" style="margin:10px 0;padding:10px 12px">
+        <div class="section-head" style="margin-bottom:6px">
+          <strong>Read-only History · ${esc(selSp)}#${sel.seq} (${memoryState.historyNodes.length} version${memoryState.historyNodes.length === 1 ? "" : "s"})</strong>
+          <button id="br-close-hist" class="ghost-btn sm" type="button">Hide</button>
+        </div>
+        ${
+          memoryState.historyNodes.length
+            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">
+                ${memoryState.historyNodes
+                  .map(
+                    (n) => `<button type="button" class="pill ${activeHist && Number(activeHist.version) === Number(n.version) ? "pill-ok" : "mono"}" data-hist-ver="${Number(n.version)}" style="cursor:pointer">v${Number(n.version)} · ${esc(n.authorLabel || n.author || "Local")}${n.isActive ? " *" : ""}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        <div class="stack-list">${
+          activeHist
+            ? `<div class="list-row" style="align-items:flex-start;flex-direction:column;gap:6px">
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                  <span class="pill ${activeHist.isActive ? "pill-ok" : "mono"}">v${Number(activeHist.version)} ${activeHist.isActive ? "(current)" : "(past version · read-only)"}</span>
+                  <span class="pill pill-amber">Who said it: ${esc(activeHist.authorLabel || activeHist.author || "Local")}</span>
+                  <span class="mono section-sub">#${Number(activeHist.seq)}</span>
+                  <span class="pill ${zoneBadgeClass(activeHist.zoneLabel || activeHist.zone)}">${esc(activeHist.zoneLabel || activeHist.zone)}</span>
+                  ${activeHist.createdAt ? `<span class="section-sub">${formatAge(activeHist.createdAt)}</span>` : ""}
+                </div>
+                <div class="section-sub" style="white-space:pre-wrap;color:var(--ink)">${esc(activeHist.text || "")}</div>
+                ${activeHist.diffSummary || activeHist.hdp ? `<div class="mono section-sub">${esc(activeHist.diffSummary || "")}${activeHist.hdp ? ` · HDP ${esc(String(activeHist.hdp).slice(0, 12))}…` : ""}</div>` : ""}
+                ${
+                  Array.isArray(activeHist.diffLines) && activeHist.diffLines.length
+                    ? `<pre class="mono section-sub" style="margin:0;padding:6px 8px;border-radius:6px;background:rgba(128,128,128,0.08);white-space:pre-wrap">${activeHist.diffLines.map((ln) => esc(ln)).join("\n")}</pre>`
+                    : ""
+                }
+              </div>`
+            : `<div class="empty-quiet">No history recorded.</div>`
+        }</div>
+      </div>`
+    : "";
 
   return `
     <div class="stage-head">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <span class="frag-seq" style="font-size:15px">${esc(sp)}#${sel.seq}</span>
+        <span class="frag-seq" style="font-size:15px">${esc(selSp)}#${sel.seq}</span>
+        ${sel.authorLabel || sel.author ? `<span class="pill mono" title="Who said it">${esc(sel.authorLabel || sel.author)}</span>` : ""}
         ${sel.createdAt ? `<span class="section-sub">${formatAge(sel.createdAt)}</span>` : ""}
+        <button id="br-act-hist" class="pill mono" style="cursor:pointer" type="button">v${verCount} · History${hasHist ? " ▾" : ""}</button>
         ${rootDangling ? `<span class="pill pill-bad">Dangling</span>` : ""}
         ${rootForgotten ? `<span class="pill pill-warn">Forgotten</span>` : ""}
       </div>
       <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
         <span class="pill ${zoneBadgeClass(sel.accessZone)}">${esc(sel.accessZone)}</span>
         ${domChip}
-        ${sel.isAuthority ? `<span class="pill pill-amber">Pinned Rule</span>` : ""}
+        ${sel.isHumanTruth || sel.isAuthority ? `<span class="pill pill-amber">Human Truth</span>` : ""}
         ${sel.enforcedGate ? `<span class="pill pill-ok">Rule</span>` : ""}
         ${(() => {
           const leaf = expRoot.leaf || sel.leaf || "";
           if (!leaf) return "";
-          const key = `${sp}#${sel.seq}`;
+          const key = `${selSp}#${sel.seq}`;
           const fv = memoryState.freshVerdicts[key];
           const inFlight = Boolean(memoryState.freshInFlight[key]);
           const cls = fv ? freshnessBadgeClass(fv.badge) : "explorer-crumb";
@@ -645,17 +817,20 @@ function renderSelectedFragmentHTML(sp, sel, otherWithNotes) {
       </div>
     </div>
     <div class="md-preview-body">${bodyHTML}</div>
-    ${renderFreshnessUTXOPanel(memoryState.freshVerdicts && memoryState.freshVerdicts[`${sp}#${sel.seq}`])}
+    ${historyDrawerHTML}
+    ${renderFreshnessUTXOPanel(memoryState.freshVerdicts && memoryState.freshVerdicts[`${selSp}#${sel.seq}`])}
     <div class="spine-bar">
       <div class="section-sub">
         <strong>${esc(basisLabel((exp && exp.epistemicBasis) || sel.epistemicBasis))}</strong>${esc(decayNote)} · ${esc(driftDetail)}
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:2px">
-        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-law" class="primary-btn sm" type="button">Make Rule…</button>` : ""}
-        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-auth" class="ghost-btn sm" type="button">${sel.isAuthority ? "Unpin Rule" : "Pin as Rule"}</button>` : ""}
+        ${sel.visible && !isVault && !sel.syntheticFromExplore && !memoryState.editingInline ? `<button id="br-act-edit" class="primary-btn sm" type="button">Edit</button>` : ""}
+        ${sel.visible && !isVault && !sel.syntheticFromExplore ? `<button id="br-act-zone" class="ghost-btn sm" type="button" title="${esc(publicBlocked ? sel.publicBlockReason : `Switch between Context and Public`)}">${esc(nextZoneLabel)}${publicBlocked ? " 🔒" : ""}</button>` : ""}
+        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-del" class="ghost-btn danger-subtle sm" type="button">Delete</button>` : ""}
+        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-law" class="ghost-btn sm" type="button">Make Rule…</button>` : ""}
+        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-auth" class="ghost-btn sm" type="button">${sel.isAuthority ? "Unpin" : "Pin Truth"}</button>` : ""}
         ${!sel.syntheticFromExplore && (((exp && exp.epistemicBasis) === "agent_unverified") || sel.authorityConflictSeq) ? `<button id="br-act-confirm" class="ghost-btn sm" type="button">Verify note</button>` : ""}
-        ${sel.visible && !isVault && !sel.syntheticFromExplore ? `<button id="br-act-sup" class="ghost-btn sm" type="button">Edit…</button>` : ""}
-        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-refute" class="ghost-btn danger-subtle sm" type="button">Mark Wrong</button>` : ""}
+        ${!isVault && !sel.syntheticFromExplore ? `<button id="br-act-refute" class="ghost-btn sm" type="button">Rule Out…</button>` : ""}
         ${!sel.syntheticFromExplore ? `<button id="br-act-pause" class="ghost-btn sm" type="button">${sel.paused ? "Resume for AI" : "Pause for AI"}</button>` : ""}
       </div>
     </div>
@@ -691,10 +866,10 @@ function renderExplorerNodeRow(curSpace, node, extraLabel = "") {
   const canJump = Boolean(sp && seq > 0);
   const hasZone = hasExplicitZone(node);
   const zone = hasZone ? zoneLabelFromItem(node) : "";
-  const isVault = zone === "Locked Vault";
+  const isVault = zone === "Vault";
   const crossSpace = Boolean(sp && sp !== curSpace);
   const title = seq > 0 ? `${sp}#${seq}` : (node.hdp ? `hdp:${shortHash(node.hdp, 12)}` : "unresolved target");
-  const snipRaw = isVault ? "Sealed in Locked Vault" : String(node.snippet || "").trim();
+  const snipRaw = isVault ? "Sealed in Vault" : String(node.snippet || "").trim();
   const snippet = snipRaw ? `<div class="explorer-node-snippet">${esc(snipRaw)}</div>` : "";
   return `<button type="button" class="explorer-node-btn" data-explore-space="${esc(sp)}" data-explore-seq="${seq}"${canJump ? "" : " disabled"}>
     <div class="explorer-node-main">
@@ -896,31 +1071,19 @@ async function navigateExplorerTo(targetSpace, targetSeq, opts = {}) {
   const sp = String(targetSpace || "").trim();
   const seq = Number(targetSeq || 0);
   if (!sp || seq <= 0) return;
-  const curSpace = memoryState.space || state.activeSpace || "personal";
+  const curSpace = memoryState.selectedSpace || memoryState.space || state.activeSpace || "personal";
   if (opts.push !== false && memoryState.selectedSeq > 0) {
     pushNavEntry(curSpace, memoryState.selectedSeq);
   }
   if (opts.push !== false) {
     pushNavEntry(sp, seq);
   }
-  memoryState.revealedVaultSeq = 0;
-  memoryState.revealedVaultText = "";
+  memoryState.editingInline = false;
+  memoryState.historyOpen = false;
   memoryState.pinnedJump = true;
-  if (sp !== curSpace) {
-    state.activeSpace = sp;
-    state.spaceUserSelected = true;
-    const spSel = document.getElementById("space-select");
-    if (spSel && Array.from(spSel.options).some((o) => o.value === sp)) {
-      spSel.value = sp;
-    }
-    if (document.activeElement && typeof document.activeElement.blur === "function" && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
-      document.activeElement.blur();
-    }
-    state.memoryOpts = { space: sp, selectSeq: seq, skipNavPush: true };
-    await refreshAll();
-    return;
-  }
-  await renderMemoryView({ space: sp, selectSeq: seq, skipNavPush: true });
+  memoryState.selectedSpace = sp;
+  memoryState.selectedSeq = seq;
+  await renderMemoryView({ space: memoryState.spaceFilter ? sp : "", selectSeq: seq, skipNavPush: true });
 }
 
 function bindBrainEvents(root, sp, sel, spPaused) {
@@ -937,11 +1100,32 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   const retry = root.querySelector("#br-retry-load");
   if (retry) retry.onclick = () => renderMemoryView();
 
+  root.querySelectorAll("#br-go-vault-tab, #br-empty-open-vault, #br-open-vault-item").forEach((b) => {
+    b.onclick = () => switchTab("vault", memoryState.spaceFilter ? { space: memoryState.spaceFilter } : {});
+  });
+  root.querySelectorAll("[data-space-pill]").forEach((b) => {
+    b.onclick = () => {
+      const nextSp = b.dataset.spacePill || "";
+      memoryState.spaceFilter = nextSp;
+      memoryState.selectedSeq = 0;
+      memoryState.selectedSpace = nextSp;
+      memoryState.pinnedJump = false;
+      memoryState.editingInline = false;
+      memoryState.historyOpen = false;
+      if (nextSp) {
+        state.activeSpace = nextSp;
+        state.spaceUserSelected = true;
+      }
+      renderMemoryView();
+    };
+  });
+
   root.querySelectorAll("#br-empty-add, #br-empty-add-main").forEach((b) => {
     b.onclick = () => openNewFragmentModal({ space: sp });
   });
   root.querySelectorAll("[data-switch-space]").forEach((b) => {
     b.onclick = async () => {
+      memoryState.spaceFilter = b.dataset.switchSpace || "";
       state.activeSpace = b.dataset.switchSpace;
       state.spaceUserSelected = true;
       await refreshAll();
@@ -998,11 +1182,13 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   root.querySelectorAll("[data-frag-seq]").forEach((btn) => {
     btn.onclick = () => {
       const seq = Number(btn.dataset.fragSeq);
+      const fSp = btn.dataset.fragSpace || sp;
+      memoryState.selectedSpace = fSp;
       memoryState.selectedSeq = seq;
       memoryState.pinnedJump = false;
-      memoryState.revealedVaultSeq = 0;
-      memoryState.revealedVaultText = "";
-      pushNavEntry(sp, seq);
+      memoryState.editingInline = false;
+      memoryState.historyOpen = false;
+      pushNavEntry(fSp, seq);
       renderMemoryView();
     };
   });
@@ -1056,29 +1242,154 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   });
 
   if (!sel) return;
-  const rev = root.querySelector("#br-reveal-vault");
-  if (rev) {
-    rev.onclick = async () => {
-      try {
-        const res = await apiFetch("/api/memory/v1/vault/items/read", { method: "POST", body: { space: sp, seq: sel.seq } });
-        memoryState.revealedVaultSeq = sel.seq;
-        memoryState.revealedVaultText = res.text || "";
-        paintMemoryStage(root, sp);
-      } catch (e) { showToast(e.message, true); }
+  const selSp = sel.space || sp;
+
+  const actEdit = root.querySelector("#br-act-edit");
+  if (actEdit) {
+    actEdit.onclick = () => {
+      memoryState.editingInline = true;
+      memoryState.editDraftText = sel.previewText || "";
+      paintMemoryStage(root, selSp);
+      const ta = root.querySelector("#br-inline-edit-ta");
+      if (ta) ta.focus();
     };
   }
+  const inlineCancel = root.querySelector("#br-inline-cancel");
+  if (inlineCancel) {
+    inlineCancel.onclick = () => {
+      memoryState.editingInline = false;
+      paintMemoryStage(root, selSp);
+    };
+  }
+  const inlineSave = root.querySelector("#br-inline-save");
+  if (inlineSave) {
+    inlineSave.onclick = async () => {
+      const ta = root.querySelector("#br-inline-edit-ta");
+      const nextText = (ta ? ta.value : "").trim();
+      if (!nextText) {
+        showToast("Memory text cannot be empty", true);
+        return;
+      }
+      try {
+        const res = await callMemoryRPC({
+          op: "memory.edit",
+          space: selSp,
+          seq: sel.seq,
+          text: nextText,
+        });
+        memoryState.editingInline = false;
+        memoryState.historyOpen = false;
+        const newSeq = Number((res.item && res.item.seq) || res.seq || sel.seq);
+        memoryState.selectedSpace = selSp;
+        memoryState.selectedSeq = newSeq;
+        showToast(`Saved ${selSp}#${newSeq} (pinned as Human Truth)`);
+        await refreshAll();
+        await renderMemoryView();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  }
+
+  const actZone = root.querySelector("#br-act-zone");
+  if (actZone) {
+    actZone.onclick = async () => {
+      const isPublic = sel.accessZone === "Public" || sel.zone === "public";
+      if (!isPublic && sel.canMakePublic === false) {
+        showToast(sel.publicBlockReason || "Blocked: note contains secret or [!LOCK] span", true);
+        return;
+      }
+      const nextZone = isPublic ? "context" : "public";
+      try {
+        const res = await callMemoryRPC({
+          op: "memory.set_zone",
+          space: selSp,
+          seq: sel.seq,
+          zone: nextZone,
+        });
+        const newSeq = Number((res.item && res.item.seq) || res.seq || sel.seq);
+        memoryState.selectedSpace = selSp;
+        memoryState.selectedSeq = newSeq;
+        showToast(`Moved to ${nextZone === "public" ? "Public" : "Context"} (${selSp}#${newSeq})`);
+        await refreshAll();
+        await renderMemoryView();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  }
+
+  const actDel = root.querySelector("#br-act-del");
+  if (actDel) {
+    actDel.onclick = async () => {
+      try {
+        await callMemoryRPC({
+          op: "memory.delete",
+          space: selSp,
+          seq: sel.seq,
+        });
+        showToast(`Deleted ${selSp}#${sel.seq} from active Memory`);
+        memoryState.selectedSeq = 0;
+        memoryState.editingInline = false;
+        memoryState.historyOpen = false;
+        await refreshAll();
+        await renderMemoryView();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  }
+
+  const actHist = root.querySelector("#br-act-hist");
+  if (actHist) {
+    actHist.onclick = async () => {
+      if (memoryState.historyOpen) {
+        memoryState.historyOpen = false;
+        paintMemoryStage(root, selSp);
+        return;
+      }
+      try {
+        const res = await callMemoryRPC({
+          op: "memory.history",
+          space: selSp,
+          seq: sel.seq,
+        });
+        const list = Array.isArray(res.history) ? res.history : (Array.isArray(res.versions) ? res.versions : []);
+        memoryState.historyNodes = list;
+        memoryState.historySelectedVer = list.length ? Number(list[list.length - 1].version || list.length) : 0;
+        memoryState.historyOpen = true;
+        paintMemoryStage(root, selSp);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+  }
+  const closeHist = root.querySelector("#br-close-hist");
+  if (closeHist) {
+    closeHist.onclick = () => {
+      memoryState.historyOpen = false;
+      paintMemoryStage(root, selSp);
+    };
+  }
+  root.querySelectorAll("[data-hist-ver]").forEach((b) => {
+    b.onclick = () => {
+      memoryState.historySelectedVer = Number(b.dataset.histVer || 0);
+      paintMemoryStage(root, selSp);
+    };
+  });
+
   const actLaw = root.querySelector("#br-act-law");
-  if (actLaw) actLaw.onclick = () => openPromoteToLawModal(sp, sel.seq, sel.previewText);
+  if (actLaw) actLaw.onclick = () => openPromoteToLawModal(selSp, sel.seq, sel.previewText);
 
   const actAuth = root.querySelector("#br-act-auth");
   if (actAuth) {
     actAuth.onclick = async () => {
       try {
-        await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/fragments/${sel.seq}/authority`, {
+        await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(selSp)}/fragments/${sel.seq}/authority`, {
           method: "POST",
           body: { pinned: !sel.isAuthority },
         });
-        showToast(sel.isAuthority ? `Unpinned ${sp}#${sel.seq}` : `Pinned ${sp}#${sel.seq} as a Rule`);
+        showToast(sel.isAuthority ? `Unpinned ${selSp}#${sel.seq}` : `Pinned ${selSp}#${sel.seq} as Human Truth`);
         await refreshAll();
         renderMemoryView();
       } catch (e) { showToast(e.message, true); }
@@ -1088,22 +1399,20 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   if (actConf) {
     actConf.onclick = async () => {
       try {
-        await apiFetch("/api/memory/v1/hygiene/confirm", { method: "POST", body: { space: sp, seq: sel.seq } });
-        showToast(`Confirmed ${sp}#${sel.seq} as Owner`);
+        await apiFetch("/api/memory/v1/hygiene/confirm", { method: "POST", body: { space: selSp, seq: sel.seq } });
+        showToast(`Confirmed ${selSp}#${sel.seq} as Owner`);
         renderMemoryView();
       } catch (e) { showToast(e.message, true); }
     };
   }
-  const actSup = root.querySelector("#br-act-sup");
-  if (actSup) actSup.onclick = () => openNewFragmentModal({ space: sp, supersedes: sel.seq, domain: sel.domain, initialText: sel.previewText });
 
   const actRef = root.querySelector("#br-act-refute");
   if (actRef) {
     actRef.onclick = () => {
       openModal(
-        `Refute Fragment ${sp}#${sel.seq}`,
+        `Refute Fragment ${selSp}#${sel.seq}`,
         `<div class="form-stack">
-          <div class="section-sub">Retracts <code>${esc(sp)}#${sel.seq}</code> append-only (history stays auditable).</div>
+          <div class="section-sub">Retracts <code>${esc(selSp)}#${sel.seq}</code> append-only (history stays auditable).</div>
           <label class="field-label">Why is this wrong or ruled out?</label>
           <input id="rf-why" class="text-input" type="text" value="Refuted by Owner in Memory view">
           <label class="section-sub" style="display:flex;align-items:center;gap:8px;cursor:pointer">
@@ -1121,15 +1430,15 @@ function bindBrainEvents(root, sp, sel, spPaused) {
             const why = mroot.querySelector("#rf-why").value.trim() || "Refuted by Owner";
             const saveRO = mroot.querySelector("#rf-ro").checked;
             try {
-              await apiFetch("/api/memory/v1/hygiene/supersede", { method: "POST", body: { space: sp, seq: sel.seq, newText: "", reason: why } });
+              await apiFetch("/api/memory/v1/hygiene/supersede", { method: "POST", body: { space: selSp, seq: sel.seq, newText: "", reason: why } });
               if (saveRO) {
-                await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/ruled-out`, {
+                await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(selSp)}/ruled-out`, {
                   method: "POST",
-                  body: { space: sp, rejected: firstLineSummary(sel.previewText, `Fragment #${sel.seq}`), reason: why },
+                  body: { space: selSp, rejected: firstLineSummary(sel.previewText, `Fragment #${sel.seq}`), reason: why },
                 });
               }
               closeModal();
-              showToast(saveRO ? `Refuted ${sp}#${sel.seq} & saved Ruled Out warning` : `Refuted fragment ${sp}#${sel.seq}`);
+              showToast(saveRO ? `Refuted ${selSp}#${sel.seq} & saved Ruled Out warning` : `Refuted fragment ${selSp}#${sel.seq}`);
               memoryState.selectedSeq = 0;
               await refreshAll();
               renderMemoryView();
@@ -1142,7 +1451,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
   const actPause = root.querySelector("#br-act-pause");
   if (actPause) {
     actPause.onclick = async () => {
-      await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/fragments/${sel.seq}/pause`, {
+      await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(selSp)}/fragments/${sel.seq}/pause`, {
         method: "POST",
         body: { paused: !sel.paused },
       });
@@ -1154,7 +1463,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
     const expRoot = (exp && exp.root) || {};
     const leafHex = expRoot.leaf || sel.leaf || "";
     if (!leafHex) return;
-    const key = `${sp}#${sel.seq}`;
+    const key = `${selSp}#${sel.seq}`;
     if (memoryState.freshInFlight[key]) return;
     if (!force && (memoryState.freshVerdicts[key] || memoryState.freshFailed[key])) return;
     delete memoryState.freshFailed[key];
@@ -1166,7 +1475,7 @@ function bindBrainEvents(root, sp, sel, spPaused) {
       const v = await apiFetch("/api/judge/v1/freshness/check", {
         method: "POST",
         body: {
-          shard: sp,
+          shard: selSp,
           shardTag: expRoot.shardTag || "",
           oldBatchN: Number(expRoot.batchN || sel.batchN || 0),
           oldLeafHex: leafHex,
@@ -1183,13 +1492,13 @@ function bindBrainEvents(root, sp, sel, spPaused) {
       if (!silent) showToast(e.message, true);
     } finally {
       delete memoryState.freshInFlight[key];
-      if (ok && memoryState.space === sp) renderMemoryView();
+      if (ok) renderMemoryView();
     }
   };
   const freshBtn = root.querySelector("#br-check-fresh");
   if (freshBtn) {
     freshBtn.onclick = () => runFreshnessCheck(true, false);
-    const key = `${sp}#${sel.seq}`;
+    const key = `${selSp}#${sel.seq}`;
     if (!memoryState.freshVerdicts[key] && !memoryState.freshInFlight[key] && !memoryState.freshFailed[key]) {
       runFreshnessCheck(false, true);
     }
@@ -1219,7 +1528,7 @@ function openHandoffKeysManagerModal(space) {
     `Scoped Handoff Keys & GGM Epochs · ${space}`,
     `<div class="form-stack">
       <div class="banner banner-info">
-        <span><strong>Keyless Lattice Scoping (Zero Master Key):</strong> Handoff Keys derive bounded GGM keys for <code>[MinEpoch..MaxEpoch]</code> and selected Domains only. Locked Vault is mathematically unreachable.</span>
+        <span><strong>Keyless Lattice Scoping (Zero Master Key):</strong> Handoff Keys derive bounded GGM keys for <code>[MinEpoch..MaxEpoch]</code> and selected Domains only. Vault secrets are mathematically unreachable.</span>
       </div>
       <form id="mint-kr-form" class="card form-stack" style="padding:11px 13px">
         <div class="section-title">Mint New Scoped Handoff Key</div>
@@ -1229,7 +1538,7 @@ function openHandoffKeysManagerModal(space) {
         </div>
         <div class="mid-grid">
           <select id="mk-pub" class="select-input">
-            <option value="0">Public + Working Memory</option>
+            <option value="0">Public + Context</option>
             <option value="1">Public Zone Only</option>
           </select>
           <button type="submit" class="primary-btn sm">Mint Key &amp; Copy Handoff</button>

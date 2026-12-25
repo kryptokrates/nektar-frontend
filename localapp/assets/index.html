@@ -31,11 +31,15 @@
             <span>Memory</span>
             <span id="badge-memory" class="tab-badge hidden">0</span>
           </button>
-          <button id="tab-law" class="pill-tab" role="tab" type="button" data-tab="law" title="Alt+3">
+          <button id="tab-vault" class="pill-tab" role="tab" type="button" data-tab="vault" title="Alt+3">
+            <span>Vault</span>
+            <span id="badge-vault" class="tab-badge hidden">0</span>
+          </button>
+          <button id="tab-law" class="pill-tab" role="tab" type="button" data-tab="law" title="Alt+4">
             <span>Rules</span>
             <span id="badge-law" class="tab-badge hidden">0</span>
           </button>
-          <button id="tab-proofs" class="pill-tab" role="tab" type="button" data-tab="proofs" title="Alt+4">
+          <button id="tab-proofs" class="pill-tab" role="tab" type="button" data-tab="proofs" title="Alt+5">
             <span>Proofs</span>
           </button>
         </nav>
@@ -83,8 +87,11 @@
       <!-- 1. LIVE TAB: Interactive Startpage Hub SVG + Defense Digest + Fragment Todos & Pulse -->
       <section id="view-live"></section>
 
-      <!-- 2. MEMORY TAB: 2-Pane Fragment Stream + .md Preview + View-As + Lineage & Handoff Keys -->
+      <!-- 2. MEMORY TAB: All-Spaces Context & Public Feed + Inline Human Edit + Lineage & Handoff Keys -->
       <section id="view-memory" class="hidden"></section>
+
+      <!-- 2b. VAULT TAB: Separated Secrets & Doors ([!LOCK] + bsecret://) with 30s RAM Reveal -->
+      <section id="view-vault" class="hidden"></section>
 
       <!-- 3. RULES TAB: Animated .flow Gate Tester + Fragment Rules + Pinned Rules + Skip Hashes -->
       <section id="view-law" class="hidden"></section>
