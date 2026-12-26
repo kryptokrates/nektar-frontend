@@ -7,6 +7,7 @@ import {
   closeModal,
   refreshAll,
 } from "./app.js";
+import { mountPendingDraftsAndBuilder } from "./rule_builder.js";
 
 const lawState = {
   taInput: "",
@@ -17,6 +18,7 @@ const lawState = {
   taDebounceTimer: null,
   taAbort: null,
   taSaving: false,
+  selectedBackend: (() => { try { return localStorage.getItem("nektar.ruleAuthorBackend") || ""; } catch { return ""; } })(),
   filterWhere: "all", // "all" | "space" | "global"
   selectedRuleId: "",
   blankComposer: false,
@@ -80,28 +82,6 @@ function friendlyActionVerb(kind) {
   }
 }
 
-const HL_QUESTIONS = new Set(["what", "how", "why", "where", "who", "which", "does", "is", "are", "explain", "describe"]);
-const HL_AGENTS = new Set(["hermes", "openclaw", "claude", "cursor", "codex", "gemini", "cron-worker", "chat-agent", "antigravity", "copilot", "windsurf", "aider", "devin", "goose"]);
-const HL_CHAIN_CUES = new Set(["if", "when", "whenever", "while", "during", "before", "after", "once", "then", "unless", "without", "until", "assuming", "overnight"]);
-const HL_SPACE_STOPS = new Set(["all", "my", "the", "any", "public", "memory", "vault", "main", "master", "release", "branch", "approval", "funds", "background", "production"]);
-const HL_CURRENCIES = new Set(["eur", "euro", "euros", "usd", "dollar", "dollars", "buck", "bucks", "chf", "franc", "francs", "gbp", "pound", "pounds", "sat", "sats", "satoshi", "satoshis", "bsv"]);
-const HL_ACTION_VERBS = new Set([
-  "run", "runs", "running", "exec", "execs", "execute", "executes", "read", "reads", "reading", "inspect",
-  "edit", "edits", "editing", "write", "writes", "writing", "modify", "modifying", "overwrite",
-  "delete", "deletes", "deleting", "remove", "removes", "erase", "purge", "unlock", "unlocking", "decrypt",
-  "visit", "visits", "visiting", "browse", "browses", "browsing", "connect", "connects", "spend", "spending",
-  "access", "accesses", "accessing", "open", "opens", "opening", "touch", "touches", "touching", "contact", "contacts", "look", "looks", "looking",
-]);
-const HL_DETERMINERS = new Set(["the", "a", "an", "any", "my", "our", "your", "this", "that", "folder", "file", "directory"]);
-const HL_VERBS = new Set([
-  "block", "blocks", "blocking", "forbid", "forbids", "forbidden", "never", "ban", "bans", "prevent", "prevents",
-  "stop", "stops", "disallow", "deny", "prohibit", "prohibited", "disable", "freeze", "protect", "protects",
-  "lock", "locks", "cap", "caps", "limit", "limits", "airgap", "offline", "read-only", "readonly", "append-only",
-  "internet", ...HL_ACTION_VERBS,
-]);
-const HL_TLDS = new Set(["site", "com", "org", "io", "net", "dev", "app", "ai", "cloud", "xyz", "uk", "finance", "local", "onion"]);
-const HL_EXTS = new Set(["md", "env", "json", "yaml", "yml", "key", "sh", "py", "go", "pem", "sqlite", "sql", "lock", "toml", "tf", "tfvars", "tfstate", "sum", "mod"]);
-
 function isSpaceChar(ch) {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
 }
@@ -155,106 +135,10 @@ function scanClientTokens(raw) {
   return toks;
 }
 
-function looksLikeTargetToken(low) {
-  if (!low) return false;
-  if (low.startsWith(".") && low.length > 1) return true;
-  if (low.endsWith("/") && low.length > 1) return true;
-  const dot = low.lastIndexOf(".");
-  if (dot > 0 && dot < low.length - 1) {
-    const ext = low.slice(dot + 1);
-    if (HL_TLDS.has(ext) || HL_EXTS.has(ext)) return true;
-  }
-  return false;
-}
-
-function isDigitsOnly(s) {
-  if (!s) return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 48 || c > 57) return false;
-  }
-  return true;
-}
-
+// Client highlighting defers strictly to server-provided highlights (duplicated HL_* heuristics removed).
 function computeLocalHighlights(raw, serverHighlights) {
-  if (!raw) return [];
-  if (Array.isArray(serverHighlights) && serverHighlights.length > 0) {
-    return serverHighlights;
-  }
-  const toks = scanClientTokens(raw);
-  if (!toks.length) return [];
-  const hasRuleVerb = toks.some((t) => HL_VERBS.has(t.lower) && (t.lower.startsWith("block") || t.lower.startsWith("never") || t.lower.startsWith("forbid") || t.lower.startsWith("cap") || t.lower.startsWith("limit")));
-  if (HL_QUESTIONS.has(toks[0].lower) && !hasRuleVerb) return [];
-
-  const hasChainCue = toks.some((t) => HL_CHAIN_CUES.has(t.lower) || t.lower === "->");
-  const spans = [];
-
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i];
-    const n1 = toks[i + 1];
-    const n2 = toks[i + 2];
-
-    if (HL_AGENTS.has(t.lower)) {
-      let prevIdx = i - 1;
-      while (prevIdx >= 0 && HL_DETERMINERS.has(toks[prevIdx].lower)) prevIdx--;
-      const prevTok = prevIdx >= 0 ? toks[prevIdx] : null;
-      const afterPatientPrep = prevTok && (prevTok.lower === "to" || prevTok.lower === "into" || prevTok.lower === "from") && prevIdx > 0 && HL_ACTION_VERBS.has(toks[prevIdx - 1].lower);
-      const isPatient = Boolean((prevTok && HL_ACTION_VERBS.has(prevTok.lower)) || afterPatientPrep);
-      spans.push({ start: t.start, end: t.end, role: isPatient ? "what" : "who" });
-      continue;
-    }
-    if (t.lower.startsWith("@") && t.lower.length > 1) {
-      spans.push({ start: t.start, end: t.end, role: hasChainCue ? "cond" : "what" });
-      continue;
-    }
-    if ((t.lower === "in" || t.lower === "for") && n1 && n1.lower.length >= 2 && !HL_SPACE_STOPS.has(n1.lower) && !HL_AGENTS.has(n1.lower) && Array.from(n1.lower).every(isAlphaNumSlugChar)) {
-      spans.push({ start: t.start, end: n1.end, role: "where" });
-      i++;
-      continue;
-    }
-    if (hasChainCue) {
-      if (t.lower === "without" && n1 && n1.lower === "approval") {
-        spans.push({ start: t.start, end: n1.end, role: "cond" });
-        i++;
-        continue;
-      }
-      if (t.lower === "no" && n1 && (n1.lower === "funds" || n1.lower === "budget" || n1.lower === "balance")) {
-        spans.push({ start: t.start, end: n1.end, role: "cond" });
-        i++;
-        continue;
-      }
-      if (t.lower === "on" && n1 && n1.lower === "main" && n2 && n2.lower === "branch") {
-        spans.push({ start: t.start, end: n2.end, role: "cond" });
-        i += 2;
-        continue;
-      }
-      if (HL_CHAIN_CUES.has(t.lower) || t.lower === "(" || t.lower === ")") {
-        spans.push({ start: t.start, end: t.end, role: "cond" });
-        continue;
-      }
-    }
-    if (t.lower === "rm" && n1 && (n1.lower === "-rf" || n1.lower === "-fr" || n1.lower === "-r")) {
-      const endPos = (n2 && (n2.lower === "-f" || n2.lower === "--force")) ? n2.end : n1.end;
-      spans.push({ start: t.start, end: endPos, role: "what" });
-      continue;
-    }
-    if ((t.lower.startsWith("$") && isDigitsOnly(t.lower.slice(1))) || (isDigitsOnly(t.lower) && n1 && HL_CURRENCIES.has(n1.lower))) {
-      spans.push({ start: t.start, end: n1 && HL_CURRENCIES.has(n1.lower) ? n1.end : t.end, role: "what" });
-      continue;
-    }
-    if (HL_VERBS.has(t.lower) || looksLikeTargetToken(t.lower)) {
-      spans.push({ start: t.start, end: t.end, role: "what" });
-    }
-  }
-
-  const pri = { where: 4, who: 4, cond: 3, what: 2 };
-  spans.sort((a, b) => (pri[b.role] - pri[a.role]) || ((b.end - b.start) - (a.end - a.start)) || (a.start - b.start));
-  const chosen = [];
-  for (const s of spans) {
-    if (!chosen.some((c) => s.start < c.end && s.end > c.start)) chosen.push(s);
-  }
-  chosen.sort((a, b) => a.start - b.start);
-  return chosen;
+  if (!raw || !Array.isArray(serverHighlights)) return [];
+  return serverHighlights;
 }
 
 function renderBackdropHTML(raw, highlights) {
@@ -285,7 +169,7 @@ function computeLiveOverlapSignal(c, sp) {
   }
   const activeConds = (c.conditions || []).filter((ch) => ch.enabled && ch.target);
   const hopCount = activeConds.length + 1;
-  const hopLabel = hopCount >= 2 ? `${hopCount}-hop chain` : "1-hop guard";
+  const hopLabel = activeConds.length > 0 ? `Rule with ${activeConds.length} condition${activeConds.length > 1 ? "s" : ""}` : "Direct rule";
 
   if (!c.readyToSave) {
     return { tone: "pending", text: `${hopLabel} · ${c.blockingReason || "finish typing target to arm"}`, matchId: "" };
@@ -336,7 +220,7 @@ function computeLiveOverlapSignal(c, sp) {
   const whereShort = c.scope === "space" && c.space ? `in ${c.space}` : "across all spaces";
   return {
     tone: "new",
-    text: `New ${hopLabel} for ${friendlyAgentName(c.agent)} ${whereShort} · 0 conflicts`,
+    text: `New rule for ${friendlyAgentName(c.agent)} ${whereShort} · no conflicts`,
     matchId: "",
   };
 }
@@ -355,11 +239,17 @@ function renderHopBodyHTML(hp) {
           ${bi > 0 ? `<span class="ta-branch-or">or</span>` : ""}
           <div class="ta-branch-line">
             <span class="ta-branch-verb">${esc(br.verb)}</span>
-            <span class="ta-branch-target">${esc(br.target)}</span>
+            <span class="ta-branch-target">${esc(displayTargetText(br.target))}</span>
           </div>`).join("")}
       </div>`;
   }
-  return `<span class="ta-hop-target">${esc(hp.target)}</span>`;
+  return `<span class="ta-hop-target">${esc(displayTargetText(hp.target))}</span>`;
+}
+
+function displayTargetText(target) {
+  const s = String(target || "").trim();
+  if (s === "*" || s.toLowerCase() === "all_agent_tools") return "All AI actions";
+  return s;
 }
 
 function renderLaneTrackHTML(ln, { simulateMode = false } = {}) {
@@ -368,20 +258,22 @@ function renderLaneTrackHTML(ln, { simulateMode = false } = {}) {
   if (!hops) {
     const spotRole = stateCls === "allowed" ? "" : "what";
     const tip = stateCls === "blocked" ? antiBypassTitleAttr(ln.antiBypass) : "";
+    const shownTarget = displayTargetText(ln.target);
+    const shownVerb = ln.target === "*" && ln.verb === "Block" ? "Block everything" : ln.verb;
     if (ln.optional) {
       return `
         <span class="ta-wire ta-wire-in is-${esc(stateCls)}"></span>
         <button type="button" class="ta-g-action is-${esc(stateCls)} is-toggleable" data-ta-toggle-idx="${ln.idx}"${spotRole ? ` data-spot-role="${spotRole}"` : ""}${tip}>
-          <span class="ta-g-verb">${esc(ln.verb)}</span>
-          <span class="ta-g-target">${esc(ln.target)}</span>
+          <span class="ta-g-verb">${esc(shownVerb)}</span>
+          <span class="ta-g-target">${esc(shownTarget)}</span>
         </button>
         <span class="ta-wire ta-wire-mid is-${esc(stateCls)}"></span>`;
     }
     return `
       <span class="ta-wire ta-wire-in is-${esc(stateCls)}"></span>
       <div class="ta-g-action is-${esc(stateCls)}"${spotRole ? ` data-spot-role="${spotRole}"` : ""}${tip}>
-        <span class="ta-g-verb">${esc(ln.verb)}</span>
-        <span class="ta-g-target">${esc(ln.target)}</span>
+        <span class="ta-g-verb">${esc(shownVerb)}</span>
+        <span class="ta-g-target">${esc(shownTarget)}</span>
       </div>
       <span class="ta-wire ta-wire-mid is-${esc(stateCls)}"></span>`;
   }
@@ -605,6 +497,7 @@ export async function renderLawView() {
   });
 
   const activeCount = allItems.filter((it) => it.enabled).length;
+  const offCount = Math.max(0, allItems.length - activeCount);
   const isTyping = Boolean(String(lawState.taInput || "").trim());
 
   root.innerHTML = `
@@ -617,7 +510,7 @@ export async function renderLawView() {
           </div>
           <div class="ta-color-legend" aria-label="Color key">
             <span class="ta-key is-who" data-spot-role="who">Who</span>
-            <span class="ta-key is-cond" data-spot-role="cond">Condition</span>
+            <span class="ta-key is-cond" data-spot-role="cond">When</span>
             <span class="ta-key is-what" data-spot-role="what">Blocked</span>
             <span class="ta-key is-where" data-spot-role="where">Where</span>
           </div>
@@ -626,20 +519,23 @@ export async function renderLawView() {
           <div class="ta-input-row">
             <div class="ta-editor-wrap">
               <div id="ta-backdrop" class="ta-backdrop" aria-hidden="true">${renderBackdropHTML(lawState.taInput, lawState.taResult?.highlights)}</div>
-              <input id="ta-input" class="ta-input" type="text" autocomplete="off" spellcheck="false" value="${esc(lawState.taInput)}" placeholder="Type a rule in plain English (e.g. If Hermes reads .env and visits webhook.site, block it in finance)">
+              <input id="ta-input" class="ta-input" type="text" autocomplete="off" spellcheck="false" value="${esc(lawState.taInput)}" placeholder="Write a safety rule in plain English (e.g. Between 10:00 and 14:00, block all tool calls)">
             </div>
+            <span id="ta-draft-cli-mount"></span>
             <button id="ta-clear-btn" class="ghost-btn sm${isTyping ? "" : " hidden"}" type="button">Clear</button>
           </div>
+          <div id="rb-drafts-mount"></div>
+          <div id="rb-builder-mount"></div>
           <div id="ta-live-region"></div>
         </div>
       </section>
 
-      <aside class="card law-right-pane" id="rx-section" aria-label="Existing Active Rules">
+      <aside class="card law-right-pane" id="rx-section" aria-label="Firewall Rule Order">
         <div class="rx-pane-top">
           <div class="rx-pane-title-row">
             <div class="rx-title-left">
-              <h2 class="rx-heading">Active Rules</h2>
-              <span class="rx-count">${activeCount} active</span>
+              <h2 class="rx-heading">Firewall Order</h2>
+              <span class="rx-count">${activeCount} on${offCount ? ` · ${offCount} off` : ""}</span>
             </div>
             <div class="rx-actions">
               <button type="button" class="ghost-btn sm${lawState.blankComposer && !isTyping ? " is-active-new" : ""}" id="rx-new-btn" title="Open blank rule composer with examples">+ New</button>
@@ -654,17 +550,61 @@ export async function renderLawView() {
           </div>
         </div>
 
-        <div class="rx-list" id="rx-list">${
-          filteredItems.length
-            ? filteredItems.map((it) => renderExplorerRowHTML(it, isTyping)).join("")
-            : `<div class="empty-quiet">No rules in this filter yet. Click + New or type on the left.</div>`
-        }</div>
+        <div class="rx-list" id="rx-list">${renderFirewallGroupedListHTML(filteredItems, allItems, isTyping)}</div>
       </aside>
     </div>`;
 
   renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  }, allItems);
   bindTypeaheadHandlers(root, sp, gwAgents);
   bindExplorerHandlers(root, sp, gwAgents);
+}
+
+function renderFirewallGroupedListHTML(filteredItems, allItems, isTyping) {
+  if (!filteredItems.length) {
+    return `<div class="empty-quiet">No rules in this filter yet. Click + New or type on the left.</div>`;
+  }
+  const byId = new Map();
+  for (const it of allItems || filteredItems) {
+    byId.set(it.id, it);
+    if (it.customRuleId) byId.set(it.customRuleId, it);
+  }
+  const shownIds = new Set(filteredItems.map((it) => it.id));
+  const groups = [
+    { key: "lock", label: "1 · Core Locks", note: "Always checked first · cannot be bypassed", items: [] },
+    { key: "guard", label: "2 · Smart & Project Guards", note: "Rules build on top of each other", items: [] },
+    { key: "allow", label: "3 · Allowed Exceptions", note: "Carved out of reversible guards", items: [] },
+    { key: "off", label: "Turned Off", note: "Inactive built-in protections", items: [] },
+  ];
+  for (const it of filteredItems) {
+    const layer = it.firewallLayer || (!it.enabled ? "off" : (it.effect === "allow" ? "allow" : (it.zone === "public" || it.source === "pack" ? "lock" : "guard")));
+    const g = groups.find((x) => x.key === layer) || groups[1];
+    g.items.push(it);
+  }
+  let stepNo = 0;
+  return groups.filter((g) => g.items.length > 0).map((g) => {
+    const rows = g.items.map((it) => {
+      const num = it.enabled ? ++stepNo : 0;
+      const deps = (Array.isArray(it.usesRuleIds) ? it.usesRuleIds : [])
+        .map((id) => byId.get(id))
+        .filter(Boolean);
+      const isChildInView = it.enabled && deps.some((d) => shownIds.has(d.id) && (d.firewallLayer || "guard") === (it.firewallLayer || "guard"));
+      return renderExplorerRowHTML(it, isTyping, { stepNum: num, deps, isChildInView });
+    }).join("");
+    const countSuffix = g.key === "off" ? ` (${g.items.length})` : "";
+    return `
+      <div class="rx-layer-group is-${esc(g.key)}">
+        <div class="rx-layer-head" title="${esc(g.note)}">
+          <span class="rx-layer-title">${esc(g.label + countSuffix)}</span>
+          <span class="rx-layer-note">${esc(g.note)}</span>
+        </div>
+        ${rows}
+      </div>`;
+  }).join("");
 }
 
 function computeRuleHopCount(it) {
@@ -676,27 +616,30 @@ function computeRuleHopCount(it) {
   return maxHops;
 }
 
-function renderExplorerRowHTML(it, isTyping) {
+function renderExplorerRowHTML(it, isTyping, opts = {}) {
   const isSelected = !isTyping && !lawState.blankComposer && lawState.selectedRuleId === it.id;
   const isOverlap = isTyping && lawState.overlapRuleId === it.id;
   const whoSpecific = Boolean(it.who && it.who.toLowerCase() !== "all agents");
   const whereSpecific = Boolean(it.scope === "space" && it.where && it.where.toLowerCase() !== "all spaces");
-  const reuseCount = Number(it.reuseCount) || 0;
-  const hasParentReuse = (it.usedBy || []).some((u) => u.kind === "parent_rule");
+  const parentUsers = (it.usedBy || []).filter((u) => u.kind === "parent_rule");
+  const deps = Array.isArray(opts.deps) ? opts.deps : [];
+  const stepNum = Number(opts.stepNum) || 0;
+  const isChildInView = Boolean(opts.isChildInView);
 
-  // Zero-pill subtitle: quiet plain text ONLY when non-default exceptions or real reuse exist; blank for simple defaults.
   const metaParts = [];
+  if (deps.length > 0) metaParts.push(`↳ Builds on ${deps.map((d) => esc(d.title || d.what)).join(", ")}`);
+  if (parentUsers.length > 0) metaParts.push(`Base for ${parentUsers.length} rule${parentUsers.length > 1 ? "s" : ""}`);
   if (whoSpecific) metaParts.push(esc(it.who));
   if (whereSpecific) metaParts.push(`in ${esc(it.where)}`);
-  if (reuseCount >= 2 || hasParentReuse) metaParts.push(`Reused ${Math.max(reuseCount, 1)}×`);
+  if (it.effect === "allow") metaParts.push("Allow exception");
   if (it.triggerCount > 0) metaParts.push(`Blocked ${it.triggerCount}×`);
   if (isOverlap) metaParts.push("Covers current draft");
 
   return `
-    <div class="rx-item${isSelected ? " is-selected" : ""}${isOverlap ? " is-overlap-match" : ""}${!it.enabled ? " is-off" : ""}" data-rx-id="${esc(it.id)}">
+    <div class="rx-item${isSelected ? " is-selected" : ""}${isOverlap ? " is-overlap-match" : ""}${!it.enabled ? " is-off" : ""}${isChildInView ? " is-child-rule" : ""}" data-rx-id="${esc(it.id)}">
       <div class="rx-row" data-rx-select="${esc(it.id)}" role="button" tabindex="0" aria-pressed="${isSelected ? "true" : "false"}">
         <div class="rx-row-top">
-          <span class="rx-dot ${it.enabled ? "is-on" : "is-muted"}"></span>
+          ${stepNum > 0 ? `<span class="rx-step-num">${stepNum}</span>` : `<span class="rx-dot is-muted"></span>`}
           <strong class="rx-title">${esc(it.title || it.what)}</strong>
           ${it.toggleable ? `
             <button type="button" class="ghost-btn xs rx-hover-btn rx-stop-prop" data-arm-pack="${esc(it.packId)}">${it.enabled ? "Enabled" : "Enable"}</button>
@@ -773,9 +716,10 @@ function renderEmptyComposerExamplesHTML(sp) {
       </div>
       <div class="ta-empty-presets">
         <button type="button" class="primary-btn sm" id="ta-play-btn">Play live chain</button>
-        <button type="button" class="preset-chip" data-ta-sample="If Hermes (reads .env or reads .ssh/) and visits webhook.site, block it in finance">Nested (A or B) chain</button>
-        <button type="button" class="preset-chip" data-ta-sample="please block browsing when i have no funds">No-funds browsing guard</button>
-        <button type="button" class="preset-chip" data-ta-sample="Block Claude from editing production.yaml when on main branch in ${esc(sp)}">2-hop branch guard</button>
+        <button type="button" class="preset-chip" data-ta-sample="Between 10:00 and 14:00, block all tool calls">Daily hours lock</button>
+        <button type="button" class="preset-chip" data-ta-sample="If Hermes (reads .env or reads .ssh/) and visits webhook.site, block it in finance">Stacked rule chain</button>
+        <button type="button" class="preset-chip" data-ta-sample="please block browsing when i have no funds">Empty-balance guard</button>
+        <button type="button" class="preset-chip" data-ta-sample="Block Claude from editing production.yaml when on main branch in ${esc(sp)}">Branch guard</button>
         <button type="button" class="preset-chip" data-ta-sample="Cap Hermes to 50 eur per day">50 EUR spend cap</button>
       </div>
     </div>`;
@@ -804,7 +748,7 @@ function renderRuleUsageAttributionHTML(it) {
     const links = childRules.map((cr) =>
       `<button type="button" class="ta-quiet-link" data-jump-rule="${esc(cr.id)}">${esc(cr.title || cr.what)}</button>`
     ).join(", ");
-    parts.push(`<span>Includes ${links}</span>`);
+    parts.push(`<span>Builds on ${links}</span>`);
   }
   if (triggers > 0) {
     parts.push(`<span>Blocked ${triggers}×</span>`);
@@ -846,6 +790,7 @@ function renderSelectedExistingRuleHTML(it) {
 
 function renderTypeaheadRegion(root, sp, gwAgents) {
   syncBackdrop(root);
+  renderPrimaryDraftButton(root, sp, gwAgents);
   const region = root.querySelector("#ta-live-region");
   if (!region) return;
   const isTyping = Boolean(String(lawState.taInput || "").trim());
@@ -962,24 +907,24 @@ function formatBackendSignal(res, baseText) {
 function findPreferredUpgradeAgent(inv) {
   if (!inv) return null;
   const agents = inv.agents || [];
+  if (lawState.selectedBackend && lawState.selectedBackend !== "__builder__") {
+    const picked = agents.find((a) => a.id === lawState.selectedBackend && a.kind === "cli" && a.queryReady);
+    if (picked) return picked;
+  }
   if (inv.preferredCli) {
-    const cli = agents.find((a) => a.id === inv.preferredCli && a.queryReady);
+    const cli = agents.find((a) => a.id === inv.preferredCli && a.kind === "cli" && a.queryReady);
     if (cli) return cli;
   }
-  if (inv.fastLoopbackId) {
-    return agents.find((a) => a.id === inv.fastLoopbackId && a.queryReady) || null;
-  }
-  return null;
+  return agents.find((a) => a.kind === "cli" && a.queryReady) || null;
 }
 
 function buildIncompleteHint(inv) {
-  if (lawState.taUpgrading) return "Asking translator for structured rule…";
+  if (lawState.taUpgrading) return "Drafting structured rule…";
   const pref = findPreferredUpgradeAgent(inv);
-  if (pref && pref.kind === "loopback") return `Pausing refines with ${pref.label}, or keep typing…`;
-  if (pref) return `Keep typing, or press Enter to ask ${pref.label}`;
-  const blocked = (inv?.agents || []).find((a) => a.querySupported && (a.queryStatus === "needs_login" || a.queryStatus === "stopped_cached"));
-  if (blocked) return `Keep typing — see "${inv?.armedCount || 0} armed" above to enable ${blocked.label}`;
-  return "Keep typing what action to block or cap…";
+  if (pref) return `Keep typing, or click Draft with ${pref.label} (or press Enter)`;
+  const blocked = (inv?.agents || []).find((a) => a.kind === "cli" && a.querySupported && a.queryStatus === "needs_login");
+  if (blocked) return `Keep typing — see "${inv?.armedCount || 0} armed" above to log in to ${blocked.label}`;
+  return "Keep typing, use the guided builder, or draft via your connected MCP session (Hermes/Claude/Codex)…";
 }
 
 function buildSuggestionsStripHTML(res) {
@@ -993,12 +938,11 @@ function buildSuggestionsStripHTML(res) {
 
 function buildAskAgentButtonHTML(res) {
   if (lawState.taUpgrading) {
-    return `<button id="ta-ask-agent-btn" type="button" class="ghost-btn sm" disabled>Asking…</button>`;
+    return `<button id="ta-ask-agent-btn" type="button" class="ghost-btn sm" disabled>Drafting…</button>`;
   }
   const pref = findPreferredUpgradeAgent(lawState.authorInv);
   if (!pref) return "";
-  const shortLabel = pref.id === "ollama" ? "Ollama" : pref.id === "lmstudio" ? "Local AI" : pref.label;
-  return `<button id="ta-ask-agent-btn" type="button" class="ghost-btn sm" data-agent-id="${esc(pref.kind === "cli" ? pref.id : "")}" title="Translate phrasing via ${esc(pref.label)}">Ask ${esc(shortLabel)}</button>`;
+  return `<button id="ta-ask-agent-btn" type="button" class="primary-btn sm" data-agent-id="${esc(pref.id)}" title="Draft structured UniversalRuleSpec with your connected ${esc(pref.label)} session">Draft with ${esc(pref.label)}</button>`;
 }
 
 function startLiveChainDemo(root, sp, gwAgents) {
@@ -1076,6 +1020,11 @@ function bindTypeaheadHandlers(root, sp, gwAgents) {
       inp.value = "";
       setSpotRole(root, "");
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
       inp.focus();
     };
   }
@@ -1130,6 +1079,11 @@ function bindTypeaheadRegionButtons(root, sp, gwAgents) {
       if (inp) inp.value = "";
       setSpotRole(root, "");
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
     };
   });
 
@@ -1140,6 +1094,11 @@ function bindTypeaheadRegionButtons(root, sp, gwAgents) {
       if (lawState.simSkippedSteps.has(step)) lawState.simSkippedSteps.delete(step);
       else lawState.simSkippedSteps.add(step);
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
     };
   });
 
@@ -1148,6 +1107,11 @@ function bindTypeaheadRegionButtons(root, sp, gwAgents) {
     resetSim.onclick = () => {
       lawState.simSkippedSteps.clear();
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
     };
   }
 
@@ -1207,7 +1171,8 @@ function bindTypeaheadRegionButtons(root, sp, gwAgents) {
   if (askBtn) {
     askBtn.onclick = () => {
       const agentId = askBtn.dataset.agentId || "";
-      runTypeaheadUpgrade(root, sp, gwAgents, agentId, !agentId, lawState.taInput || "");
+      if (!agentId) return;
+      runTypeaheadUpgrade(root, sp, gwAgents, agentId, lawState.taInput || "");
     };
   }
 
@@ -1232,6 +1197,11 @@ function bindTypeaheadRegionButtons(root, sp, gwAgents) {
       if (!c || !c.readyToSave) return;
       lawState.taSaving = true;
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
       try {
         let createdId = "";
         if (c.packId === "wallet_spend_guard") {
@@ -1316,6 +1286,11 @@ async function runTypeaheadQuery(root, sp, gwAgents) {
     lawState.taLockedTemplate = "";
     lawState.taResult = null;
     renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
     return;
   }
   if (lawState.taAbort) lawState.taAbort.abort();
@@ -1336,13 +1311,12 @@ async function runTypeaheadQuery(root, sp, gwAgents) {
     lawState.taResult = r;
     lawState.taLockedTemplate = r.status === "card" ? (r.templateKind || "") : "";
     renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
     updateCaretSpotlight(root);
-
-    if (r.needsUpgrade && lawState.authorInv?.fastLoopbackId) {
-      lawState.taUpgradeTimer = setTimeout(() => {
-        runTypeaheadUpgrade(root, sp, gwAgents, "", true, input);
-      }, 150);
-    }
   } catch (e) {
     if (e.name !== "AbortError") {
       showToast(e.message, true);
@@ -1350,13 +1324,18 @@ async function runTypeaheadQuery(root, sp, gwAgents) {
   }
 }
 
-async function runTypeaheadUpgrade(root, sp, gwAgents, invokeAgent, preferLocalAi, expectedInput) {
+async function runTypeaheadUpgrade(root, sp, gwAgents, invokeAgent, expectedInput) {
   const input = lawState.taInput || "";
-  if (!input.trim() || input !== expectedInput || lawState.taUpgrading) return;
+  if (!input.trim() || input !== expectedInput || lawState.taUpgrading || !invokeAgent) return;
   if (lawState.taAbort) lawState.taAbort.abort();
   lawState.taAbort = new AbortController();
   lawState.taUpgrading = true;
   renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
   try {
     const r = await apiFetch("/api/judge/v1/ilang/typeahead", {
       method: "POST",
@@ -1367,8 +1346,7 @@ async function runTypeaheadUpgrade(root, sp, gwAgents, invokeAgent, preferLocalA
         lockedTemplate: lawState.taLockedTemplate,
         availableAgents: (gwAgents || []).map((a) => a.agent),
         overrides: lawState.taOverrides,
-        preferLocalAi: Boolean(preferLocalAi),
-        invokeAgent: invokeAgent || "",
+        invokeAgent,
       },
     });
     lawState.taUpgrading = false;
@@ -1376,6 +1354,11 @@ async function runTypeaheadUpgrade(root, sp, gwAgents, invokeAgent, preferLocalA
     lawState.taResult = r;
     lawState.taLockedTemplate = r.status === "card" ? (r.templateKind || "") : "";
     renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
     updateCaretSpotlight(root);
     if (r.abstainReason && invokeAgent) {
       showToast(r.abstainReason, true);
@@ -1384,6 +1367,11 @@ async function runTypeaheadUpgrade(root, sp, gwAgents, invokeAgent, preferLocalA
     lawState.taUpgrading = false;
     if (e.name !== "AbortError") {
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
       showToast(e.message, true);
     }
   }
@@ -1401,6 +1389,11 @@ async function ensureAuthorBackends(root, sp, gwAgents, force = false) {
       renderAuthorBackendsChip(root, sp, gwAgents);
       if (lawState.taResult && !lawState.taUpgrading) {
         renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  });
       }
     }
   } catch {
@@ -1410,7 +1403,73 @@ async function ensureAuthorBackends(root, sp, gwAgents, force = false) {
   }
 }
 
+function renderPrimaryDraftButton(root, sp, gwAgents) {
+  const mount = root.querySelector("#ta-draft-cli-mount");
+  if (!mount) return;
+  const inv = lawState.authorInv;
+  const agents = inv?.agents || [];
+  const pref = findPreferredUpgradeAgent(inv);
+  const currentVal = lawState.selectedBackend === "__builder__"
+    ? "__builder__"
+    : (pref ? pref.id : "__builder__");
+
+  const readyOpts = [];
+  const otherOpts = [];
+  for (const a of agents) {
+    if (a.kind !== "cli") continue;
+    if (a.queryReady) {
+      readyOpts.push(`<option value="${esc(a.id)}"${currentVal === a.id ? " selected" : ""}>${esc(a.label)}</option>`);
+    } else {
+      const why = a.queryStatus === "needs_login" ? "login needed" : "not installed";
+      otherOpts.push(`<option value="${esc(a.id)}" disabled>${esc(a.label)} (${why})</option>`);
+    }
+  }
+  readyOpts.push(`<option value="__builder__"${currentVal === "__builder__" ? " selected" : ""}>Step-by-step builder</option>`);
+  const options = otherOpts.length
+    ? [...readyOpts, `<optgroup label="Setup needed">${otherOpts.join("")}</optgroup>`]
+    : readyOpts;
+
+  const isBuilder = currentVal === "__builder__";
+  const btnLabel = lawState.taUpgrading ? "Drafting…" : (isBuilder ? "Open Builder" : "Draft");
+  mount.innerHTML = `
+    <span style="display:inline-flex;align-items:center;gap:4px">
+      <select id="ta-backend-select" class="input sm" aria-label="Choose rule drafting backend" style="max-width:170px">${options.join("")}</select>
+      <button id="ta-primary-draft-btn" type="button" class="primary-btn sm"${lawState.taUpgrading ? " disabled" : ""}>${esc(btnLabel)}</button>
+    </span>`;
+
+  const sel = mount.querySelector("#ta-backend-select");
+  if (sel) {
+    sel.onchange = () => {
+      lawState.selectedBackend = sel.value;
+      try { localStorage.setItem("nektar.ruleAuthorBackend", sel.value); } catch {}
+      renderPrimaryDraftButton(root, sp, gwAgents);
+    };
+  }
+  const btn = mount.querySelector("#ta-primary-draft-btn");
+  if (btn) {
+    btn.onclick = () => {
+      if (currentVal === "__builder__") {
+        const det = root.querySelector("#rb-builder-mount details");
+        if (det) {
+          det.open = true;
+          det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        return;
+      }
+      const text = (lawState.taInput || "").trim();
+      if (!text) {
+        const inp = root.querySelector("#ta-input");
+        if (inp) inp.focus();
+        showToast(`Type a rule first, then click Draft`);
+        return;
+      }
+      runTypeaheadUpgrade(root, lawState.taActiveSpace || sp, lawState.taActiveGwAgents || gwAgents, currentVal, lawState.taInput || "");
+    };
+  }
+}
+
 function renderAuthorBackendsChip(root, sp, gwAgents) {
+  renderPrimaryDraftButton(root, sp, gwAgents);
   const mount = root.querySelector("#ta-backends-mount");
   if (!mount) return;
   const inv = lawState.authorInv;
@@ -1418,17 +1477,14 @@ function renderAuthorBackendsChip(root, sp, gwAgents) {
     mount.innerHTML = `<span class="ta-agents-chip is-muted">Checking agents…</span>`;
     return;
   }
-  const activeMode = inv.fastLoopbackId
-    ? (inv.fastLoopbackId === "ollama" ? "Ollama" : inv.fastLoopbackId)
-    : (inv.preferredCli ? (inv.preferredCli === "codex" ? "Codex" : inv.preferredCli) : "Local Grammar");
+  const prefCliObj = inv.preferredCli ? (inv.agents || []).find((a) => a.id === inv.preferredCli) : null;
+  const activeMode = prefCliObj ? prefCliObj.label : (inv.preferredCli === "codex" ? "Codex" : (inv.preferredCli || "Step-by-step builder"));
   const rows = (inv.agents || []).map((a) => {
     const dotCls = (a.hooksArmed || a.queryReady) ? "is-on" : "";
-    const statusText = a.kind === "loopback" || a.kind === "endpoint"
-      ? (a.queryReady ? `Ready${a.model ? ` (${a.model})` : ""}` : (a.queryStatus === "stopped_cached" ? `Cached${a.model ? ` (${a.model})` : ""}, stopped` : "Offline"))
-      : (a.hooksArmed ? "Hooks armed" : (a.memoryConnected ? "Memory connected" : "Not configured"));
+    const statusText = a.hooksArmed ? "Hooks armed" : (a.memoryConnected ? "Memory connected" : "Not configured");
     const subNote = a.querySupported && a.kind === "cli"
-      ? (a.queryReady ? "Query ready" : (a.queryStatus === "needs_login" ? "Login needed" : "Hook only"))
-      : "";
+      ? (a.queryReady ? "Session ready" : (a.queryStatus === "needs_login" ? "Login needed" : "Hook only"))
+      : (a.id === "hermes" ? "MCP rule drafting" : "");
     return `
       <div class="ta-agent-row">
         <span class="rx-dot ${dotCls}"></span>
@@ -1440,7 +1496,7 @@ function renderAuthorBackendsChip(root, sp, gwAgents) {
   mount.innerHTML = `
     <div class="ta-agents-wrap">
       <button id="ta-backends-btn" type="button" class="ta-agents-chip${lawState.agentPopoverOpen ? " is-open" : ""}" aria-expanded="${lawState.agentPopoverOpen ? "true" : "false"}">
-        <span class="rx-dot ${inv.armedCount > 0 || inv.fastLoopbackId ? "is-on" : ""}"></span>
+        <span class="rx-dot ${inv.armedCount > 0 || inv.preferredCli ? "is-on" : ""}"></span>
         <span>${inv.armedCount || 0} armed · ${esc(activeMode)}</span>
       </button>
       <div class="ta-agent-popover${lawState.agentPopoverOpen ? "" : " hidden"}" role="dialog" aria-label="Monitored agents and rule translators">
@@ -1483,7 +1539,7 @@ function bindExplorerHandlers(root, sp, gwAgents) {
       const pref = findPreferredUpgradeAgent(lawState.authorInv);
       if (!pref) return;
       ev.preventDefault();
-      runTypeaheadUpgrade(root, lawState.taActiveSpace || sp, lawState.taActiveGwAgents || gwAgents, pref.kind === "cli" ? pref.id : "", pref.kind !== "cli", lawState.taInput || "");
+      runTypeaheadUpgrade(root, lawState.taActiveSpace || sp, lawState.taActiveGwAgents || gwAgents, pref.id, lawState.taInput || "");
     });
   }
   if (!root.dataset.taPopCloseBound) {
@@ -1525,6 +1581,11 @@ function bindExplorerHandlers(root, sp, gwAgents) {
       if (inp) inp.value = "";
       setSpotRole(root, "");
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  }, lawState.cachedItems || []);
     };
     row.onclick = selectRow;
     row.onkeydown = (ev) => {
@@ -1553,6 +1614,11 @@ function bindExplorerHandlers(root, sp, gwAgents) {
       }
       setSpotRole(root, "");
       renderTypeaheadRegion(root, sp, gwAgents);
+  void mountPendingDraftsAndBuilder(root, sp, (compiledRes) => {
+    lawState.taResult = compiledRes;
+    lawState.taLockedTemplate = compiledRes?.status === "card" ? (compiledRes.templateKind || "") : "";
+    renderTypeaheadRegion(root, sp, gwAgents);
+  }, lawState.cachedItems || []);
     };
   }
 

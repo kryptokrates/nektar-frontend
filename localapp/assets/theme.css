@@ -1970,3 +1970,33 @@ button.ta-g-scope:hover { color: var(--ink); }
 .ta-suggest-chip.is-cond:hover { border-color: var(--role-cond); }
 .ta-suggest-chip.is-what:hover { border-color: var(--role-what); }
 .ta-suggest-chip.is-where:hover { border-color: var(--role-where); }
+
+/* Firewall Order Sections & Aufbauend Dependency Indentation */
+.rx-layer-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.rx-layer-group:last-child { margin-bottom: 0; }
+.rx-layer-group.is-off { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+.rx-layer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 3px;
+}
+.rx-layer-title { font-size: 11px; font-weight: 600; color: var(--mut); letter-spacing: 0.01em; }
+.rx-layer-note { font-size: 10.5px; color: var(--mut2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rx-step-num {
+  width: 15px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mut2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  flex-shrink: 0;
+}
+.rx-item.is-selected .rx-step-num { color: var(--amber-hi); }
+.rx-item.is-child-rule {
+  margin-left: 14px;
+  border-left: 2px solid var(--line2);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}

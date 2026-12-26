@@ -31,6 +31,7 @@ export const state = {
   defenseDigest: {},
   activeLaw: { activeLaw: [], authority: [] },
   customRules: [],
+  ruleOverview: [],
   doorsHall: { doors: {} },
   todos: [],
   clients: [],
@@ -180,7 +181,7 @@ async function safeGet(path, fallback = {}) {
 
 export async function refreshAll() {
   const sp = state.activeSpace || "personal";
-  const [host, jSt, wPay, escRes, draftRes, mHealth, spRes, hygRes, defRes, lawRes, customLawRes, doorsRes, tdRes, clRes, grRes, graceRes, accRes, roCandRes] =
+  const [host, jSt, wPay, escRes, draftRes, mHealth, spRes, hygRes, defRes, lawRes, overviewRes, customLawRes, doorsRes, tdRes, clRes, grRes, graceRes, accRes, roCandRes] =
     await Promise.all([
       safeGet("/api/host/state", {}),
       safeGet("/api/judge/v1/status", { offline: true }),
@@ -192,6 +193,7 @@ export async function refreshAll() {
       safeGet("/api/memory/v1/hygiene/summary", {}),
       safeGet(`/api/memory/v1/hygiene/defense-digest?space=${encodeURIComponent(sp)}`, {}),
       safeGet(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/active-law`, {}),
+      safeGet(`/api/judge/v1/rules/overview?space=${encodeURIComponent(sp)}`, null),
       safeGet(`/api/judge/v1/ilang/custom-rules?shard=${encodeURIComponent(sp)}`, { rules: [] }),
       safeGet(`/api/memory/v1/doors/${encodeURIComponent(sp)}`, {}),
       safeGet("/api/memory/v1/todos", {}),
@@ -217,6 +219,7 @@ export async function refreshAll() {
   state.hygiene = hygRes.summary || hygRes || {};
   state.defenseDigest = defRes || {};
   state.activeLaw = lawRes || { activeLaw: [], authority: [] };
+  state.ruleOverview = (overviewRes && Array.isArray(overviewRes.items)) ? overviewRes.items : null;
   state.customRules = ((customLawRes && customLawRes.rules) || []).filter((r) => !r.revoked);
   state.doorsHall = (doorsRes && doorsRes.hall) || { doors: {} };
   state.todos = tdRes.todos || [];
@@ -264,7 +267,8 @@ function renderShellChrome() {
     } else vBadge.classList.add("hidden");
   }
 
-  const lawCnt = ((state.activeLaw && state.activeLaw.activeLaw) || []).length + (state.customRules || []).length + (state.ruleDrafts || []).length;
+  const overviewOn = Array.isArray(state.ruleOverview) ? state.ruleOverview.filter((it) => it.enabled).length : null;
+  const lawCnt = (overviewOn !== null ? overviewOn : ((state.activeLaw && state.activeLaw.activeLaw) || []).length + (state.customRules || []).length) + (state.ruleDrafts || []).length;
   const lBadge = document.getElementById("badge-law");
   if (lawCnt > 0) { lBadge.textContent = String(lawCnt); lBadge.classList.remove("hidden"); }
   else lBadge.classList.add("hidden");
