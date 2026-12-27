@@ -1,21 +1,29 @@
 # nektar-frontend
 
-**Standalone local desktop Control Panel for [Nektar](https://github.com/kryptokrates/nektar)** — pure Go (`CGO_ENABLED=0`), **zero imports** of `nektar`, `nektar-core`, or `nektar-memory`. Talks strictly over authenticated loopback HTTP (`127.0.0.1:18420` Rules & `127.0.0.1:18422` Memory) plus live SSE (`/events`).
+Pure-Go embedded Desktop Control Panel (`localapp`, WebView2 / WebKit native window + loopback browser UI) for **[Nektar](https://github.com/kryptokrates/nektar)**.
 
-## Package
+> **Looking to run Nektar?** Install from **[github.com/kryptokrates/nektar](https://github.com/kryptokrates/nektar)** (`curl -fsSL https://nektar.run/install.sh | sh`, then `nektar --open`).
 
-- **`github.com/kryptokrates/nektar-frontend/localapp`** — Native zero-browser desktop Control Panel (WebView2 + Windows System Tray on Windows; chromeless `--app` launcher on macOS/Linux; offline-bundled SIL-OFL WOFF2 fonts; `Live · Memory · Rules · Proofs`). Imported as a Go module by `nektar` so `nektar` stays a single self-contained binary.
+---
 
-*(The former Bubble Tea terminal UI under `tui/` and `cmd/nektar-tui/` has been removed.)*
+## Surface Overview (`Live` · `Memory` · `Rules` · `Proofs`)
 
-## Development
+- **`Live` & `AI Connections / Hubs`:** Airy activity view showing evolved fragment history and rule checks across connected agents (`Claude Code`, `Cursor`, `Codex`, `Devin`, `Antigravity`, `Gemini`, `Hermes`, `OpenClaw`, `OpenBot`), plus real end-to-end MCP tool + BRC-104 pre-tool hook connection tests and Overlay Hub health probes (zero config-only false positives).
+- **`Memory` (with separated `Vault`):** Browse, edit, pin, and inspect `Refines` evolution chains across one-word Access Levels (**Context** · **Public** · **Vault**) and canonical `arXiv:2506.13246v1` Epistemic Strata (**All** · **Primary** · **Verified** · **Unverified**).
+- **`Rules`:** Plain-English guided `When / And / Then` rule composer, 1-click Confirm Drafts from `Primary` policy notes, and protected base `Public`-level safety packs.
+- **`Proofs`:** Local drag-and-drop and token offline verifier for `.receipt.json` Reconstructive Certificates (including 100%-complete **`SweepCoverageProof`** audits), signed **`MemoryPacket`** Delegated Graph Instances, and `nektar-lawbook/json` snapshots — zero cloud upload required.
 
-```bash
+---
+
+## Build & Test
+
+```sh
 CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go test -count=1 ./...
-CGO_ENABLED=0 go build ./localapp
+CGO_ENABLED=0 go test ./...
 ```
+
+---
 
 ## License
 
-[MIT](LICENSE)
+MIT
