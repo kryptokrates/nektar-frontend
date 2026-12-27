@@ -19,13 +19,13 @@ const h = React.createElement;
 const { useEffect, useMemo, useRef, useCallback } = React;
 
 const WIRE_PALETTE = {
-  ok: { stroke: "#4ade80", animated: true, dash: "6 4", width: 2.2 },
-  bad: { stroke: "#f87171", animated: true, dash: "6 4", width: 2.2 },
-  ask: { stroke: "#fbbf24", animated: true, dash: "6 4", width: 2.2 },
-  strict_unprov: { stroke: "#fb923c", animated: false, dash: "5 5", width: 1.9 },
-  cond: { stroke: "#6ba8c9", animated: true, dash: "5 4", width: 1.9 },
+  ok: { stroke: "#4ade80", animated: true, dash: "6 4", width: 2.3 },
+  bad: { stroke: "#f87171", animated: true, dash: "6 4", width: 2.3 },
+  ask: { stroke: "#fbbf24", animated: true, dash: "6 4", width: 2.3 },
+  strict_unprov: { stroke: "#fb923c", animated: false, dash: "5 5", width: 2.0 },
+  cond: { stroke: "#6ba8c9", animated: true, dash: "5 4", width: 2.0 },
   idle: { stroke: "#9c8e82", animated: false, dash: undefined, width: 1.8 },
-  dim: { stroke: "#5d534b", animated: false, dash: "4 5", width: 1.5 },
+  dim: { stroke: "#554c45", animated: false, dash: "4 5", width: 1.5 },
 };
 
 function makeEdgeStyle(wireKey) {
@@ -70,35 +70,47 @@ function StageNode({ data }) {
         }
         data.onOpenPop?.(data.laneIdx, data.popKey);
       },
-      title: data.readOnly ? data.label : `Click to edit ${data.caption}`,
+      title: data.readOnly ? data.label : `Click to change ${data.caption}`,
     },
     data.hasTarget ? h(Handle, { type: "target", position: Position.Left, className: "xy-ckt-handle" }) : null,
     h(
       "div",
       { className: "xy-ckt-cap-row" },
       h("span", { className: "xy-ckt-cap" }, data.caption),
-      data.removable && !data.readOnly
-        ? h(
-            "button",
-            {
-              type: "button",
-              className: "xy-lane-del",
-              title: "Remove rule from set",
-              onClick: (ev) => {
-                ev.stopPropagation();
-                data.onRemoveLane?.(data.laneIdx);
+      h(
+        "span",
+        { className: "xy-ckt-cap-right" },
+        data.simBadge
+          ? h(
+              "span",
+              { className: `xy-sim-badge is-${data.simTone || "muted"}` },
+              data.simBadge
+            )
+          : null,
+        data.removable && !data.readOnly
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "xy-lane-del",
+                title: "Remove this rule from the set",
+                onClick: (ev) => {
+                  ev.stopPropagation();
+                  data.onRemoveLane?.(data.laneIdx);
+                },
               },
-            },
-            "×"
-          )
-        : null
+              "×"
+            )
+          : null
+      )
     ),
     h(
       "strong",
       { className: `xy-ckt-val${data.mono ? " mono" : ""}` },
       data.label,
-      data.readOnly ? "" : " ▾"
+      data.readOnly ? "" : h("span", { className: "xy-ckt-caret" }, " ▾")
     ),
+    data.subLabel ? h("span", { className: "xy-ckt-sub" }, data.subLabel) : null,
     data.hasSource ? h(Handle, { type: "source", position: Position.Right, className: "xy-ckt-handle" }) : null
   );
 }
@@ -126,10 +138,10 @@ function TriggerNode({ data }) {
         data.onOpenPop?.(data.laneIdx, data.popKey);
       },
       title: data.isBadge
-        ? "Verified via shellcanon AST prefix"
+        ? "Verified safe command prefix"
         : data.isAddLane
-          ? "Add another parallel rule to this Rule Set"
-          : "Optional: add a When condition (time, branch, unattended, Web/DM)",
+          ? "Add another rule to this Rule Set"
+          : "Optional: only apply this rule at certain times or situations",
     },
     data.hasTarget !== false ? h(Handle, { type: "target", position: Position.Left, className: "xy-ckt-handle" }) : null,
     h("span", { className: data.isBadge ? "mono" : "" }, data.label),
@@ -155,7 +167,7 @@ function CondNode({ data }) {
         ev.stopPropagation();
         data.onOpenPop?.(data.laneIdx, `cond:${data.gi}:${data.ci}`);
       },
-      title: data.readOnly ? data.label : "Click to edit condition · + chains AND",
+      title: data.readOnly ? data.label : "Click to edit condition · + adds another condition",
     },
     h(Handle, { type: "target", position: Position.Left, className: "xy-ckt-handle" }),
     !data.readOnly
@@ -170,7 +182,7 @@ function CondNode({ data }) {
               data.onToggleNegate?.(data.laneIdx, data.gi, data.ci);
             },
           },
-          data.negated ? "NOT" : "IS"
+          data.negated ? "NOT" : "WHEN"
         )
       : null,
     h("span", { className: "xy-cond-lbl" }, data.cleanLabel),
@@ -195,7 +207,7 @@ function CondNode({ data }) {
           {
             type: "button",
             className: "xy-cond-mini is-plus",
-            title: "Append AND condition",
+            title: "Add another AND condition",
             onClick: (ev) => {
               ev.stopPropagation();
               data.onOpenPop?.(data.laneIdx, `add_and:${data.gi}`);
@@ -228,7 +240,12 @@ function HubNode({ data }) {
     "div",
     { className: `xy-ckt-verdict is-${data.outState || "idle"}${data.isInputHub ? " is-hub-in" : ""}` },
     data.hasTarget ? h(Handle, { type: "target", position: Position.Left, className: "xy-ckt-handle" }) : null,
-    h("span", null, data.label),
+    h(
+      "div",
+      { className: "xy-hub-inner" },
+      data.caption ? h("span", { className: "xy-hub-cap" }, data.caption) : null,
+      h("strong", { className: "xy-hub-val" }, data.label)
+    ),
     data.hasSource ? h(Handle, { type: "source", position: Position.Right, className: "xy-ckt-handle" }) : null
   );
 }
@@ -251,16 +268,20 @@ function normalizeLanesFromModel(model) {
       mode: model.mode || "universal",
       readOnly: Boolean(model.readOnly),
       activePop: model.activePop || "",
-      whoCaption: "1 · Who",
-      whoLabel: model.whoLabel || "All agents",
+      whoCaption: "Who",
+      whoLabel: model.whoLabel || "All AI agents",
+      whoSub: "",
       groups: model.groups || [],
-      actionCaption: model.actionCaption || "2 · Guard",
+      actionCaption: "Tries to",
       actionLabel: model.actionLabel || "Choose…",
+      actionSub: "",
       actionRole: model.actionRole || "what",
-      outcomeCaption: model.outcomeCaption || "3 · Outcome",
-      outcomeLabel: model.outcomeLabel || model.outLabel || "✕ Block",
+      outcomeCaption: "Nektar will",
+      outcomeLabel: model.outcomeLabel || model.outLabel || "Block it",
+      outcomeSub: "",
       outState: model.outState || "bad",
       wireKey: model.wireKey || "bad",
+      actToOutWireKey: model.actToOutWireKey || model.wireKey || "bad",
       isDimmed: false,
       removable: false,
     },
@@ -276,25 +297,31 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
   const activePop = isSel ? lane.activePop || "" : "";
   const isDimmed = Boolean(lane.isDimmed);
 
-  const wireKey = isDimmed ? "dim" : lane.wireKey || "idle";
-  const condEdgeCfg = makeEdgeStyle(wireKey === "dim" ? "dim" : wireKey === "idle" ? "cond" : wireKey);
-  const mainEdgeCfg = makeEdgeStyle(wireKey);
+  const wireToAct = isDimmed ? "dim" : lane.whoToActWireKey || lane.wireKey || "idle";
+  const wireToOut = isDimmed ? "dim" : lane.actToOutWireKey || lane.wireKey || "idle";
+  const condEdgeCfg = makeEdgeStyle(wireToAct === "dim" ? "dim" : wireToAct === "idle" ? "cond" : wireToAct);
+  const preActEdgeCfg = makeEdgeStyle(wireToAct);
+  const postActEdgeCfg = makeEdgeStyle(wireToOut);
+
   const labelStyle = { fill: "#d8cec4", fontSize: 10, fontWeight: 700, fontFamily: "'JetBrains Mono', monospace" };
   const labelBgStyle = { fill: "#1c1715", stroke: "#3a302b", strokeWidth: 1 };
 
   rawNodes.push({
     id: whoId,
     type: "ruleStage",
-    width: 158,
-    height: 56,
+    width: 178,
+    height: 68,
     deletable: false,
     data: {
       laneIdx: lane.idx,
       role: "who",
       spotRole: "who",
       popKey: "who",
-      caption: lane.whoCaption || (multiMode ? `Rule ${lane.idx + 1} · Who` : "1 · Who"),
-      label: lane.whoLabel || "All agents",
+      caption: lane.whoCaption || (multiMode ? `Rule ${lane.idx + 1} · Who` : "Who"),
+      label: lane.whoLabel || "All AI agents",
+      subLabel: lane.whoSub || "",
+      simBadge: lane.whoSimBadge || "",
+      simTone: lane.whoSimTone || "muted",
       hasTarget: multiMode,
       hasSource: true,
       isOpen: activePop === "who",
@@ -311,25 +338,25 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
     rawNodes.push({
       id: astId,
       type: "ruleTrigger",
-      width: 118,
-      height: 32,
+      width: 112,
+      height: 28,
       deletable: false,
-      data: { laneIdx: lane.idx, label: "AST prefix", isBadge: true, isDimmed, readOnly: true },
+      data: { laneIdx: lane.idx, label: "Safe prefix", isBadge: true, isDimmed, readOnly: true },
     });
-    rawEdges.push({ id: `e-${whoId}-${astId}`, source: whoId, target: astId, type: "smoothstep", ...mainEdgeCfg });
-    rawEdges.push({ id: `e-${astId}-${actId}`, source: astId, target: actId, type: "smoothstep", ...mainEdgeCfg });
+    rawEdges.push({ id: `e-${whoId}-${astId}`, source: whoId, target: astId, type: "smoothstep", ...preActEdgeCfg });
+    rawEdges.push({ id: `e-${astId}-${actId}`, source: astId, target: actId, type: "smoothstep", ...preActEdgeCfg });
   } else if (!groups.length) {
     if (!lane.readOnly) {
       const whenId = `${pfx}-when`;
       rawNodes.push({
         id: whenId,
         type: "ruleTrigger",
-        width: 74,
-        height: 30,
+        width: 82,
+        height: 28,
         deletable: false,
         data: {
           laneIdx: lane.idx,
-          label: "+ if…",
+          label: "+ when…",
           popKey: "add_cond",
           isOpen: activePop === "add_cond",
           isDimmed,
@@ -337,10 +364,10 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
           ...callbacks,
         },
       });
-      rawEdges.push({ id: `e-${whoId}-${whenId}`, source: whoId, target: whenId, type: "smoothstep", ...mainEdgeCfg });
-      rawEdges.push({ id: `e-${whenId}-${actId}`, source: whenId, target: actId, type: "smoothstep", ...mainEdgeCfg });
+      rawEdges.push({ id: `e-${whoId}-${whenId}`, source: whoId, target: whenId, type: "smoothstep", ...preActEdgeCfg });
+      rawEdges.push({ id: `e-${whenId}-${actId}`, source: whenId, target: actId, type: "smoothstep", ...preActEdgeCfg });
     } else {
-      rawEdges.push({ id: `e-${whoId}-${actId}`, source: whoId, target: actId, type: "smoothstep", ...mainEdgeCfg });
+      rawEdges.push({ id: `e-${whoId}-${actId}`, source: whoId, target: actId, type: "smoothstep", ...preActEdgeCfg });
     }
   } else {
     const multiOr = groups.length > 1;
@@ -350,7 +377,7 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
         rawNodes.push({
           id: cid,
           type: "ruleCond",
-          width: 192,
+          width: 196,
           height: 44,
           deletable: !lane.readOnly,
           data: {
@@ -373,7 +400,7 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
             source: whoId,
             target: cid,
             type: "smoothstep",
-            label: multiOr ? "OR" : "IF",
+            label: multiOr ? "OR" : "",
             labelStyle,
             labelBgStyle,
             labelBgPadding: [5, 2],
@@ -398,7 +425,7 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
       });
       if (grp.length > 0) {
         const lastId = `${pfx}-cond-${gi}-${grp.length - 1}`;
-        rawEdges.push({ id: `e-${lastId}-${actId}`, source: lastId, target: actId, type: "smoothstep", ...mainEdgeCfg });
+        rawEdges.push({ id: `e-${lastId}-${actId}`, source: lastId, target: actId, type: "smoothstep", ...preActEdgeCfg });
       }
     });
   }
@@ -406,17 +433,20 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
   rawNodes.push({
     id: actId,
     type: "ruleStage",
-    width: 210,
-    height: 56,
+    width: 226,
+    height: 68,
     deletable: false,
     data: {
       laneIdx: lane.idx,
       role: lane.actionRole || "what",
       spotRole: "what",
       popKey: "action",
-      caption: lane.actionCaption || (multiMode ? "Guard" : "2 · What to guard"),
+      caption: lane.actionCaption || "Tries to",
       label: lane.actionLabel || "*",
-      mono: true,
+      subLabel: lane.actionSub || "",
+      simBadge: lane.actSimBadge || "",
+      simTone: lane.actSimTone || "muted",
+      mono: Boolean(lane.actionMono),
       hasTarget: true,
       hasSource: true,
       isOpen: activePop === "action",
@@ -430,16 +460,19 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
   rawNodes.push({
     id: outId,
     type: "ruleStage",
-    width: 174,
-    height: 56,
+    width: 186,
+    height: 68,
     deletable: false,
     data: {
       laneIdx: lane.idx,
       role: "outcome",
       spotRole: "where",
       popKey: "wall",
-      caption: lane.outcomeCaption || (multiMode ? "Rule effect" : "3 · Outcome"),
-      label: lane.outcomeLabel || "✕ Block",
+      caption: lane.outcomeCaption || "Nektar will",
+      label: lane.outcomeLabel || "Block it",
+      subLabel: lane.outcomeSub || "",
+      simBadge: lane.outSimBadge || "",
+      simTone: lane.outSimTone || "muted",
       outState: lane.outState || "bad",
       hasTarget: true,
       hasSource: multiMode,
@@ -452,8 +485,8 @@ function appendSingleLaneNodesAndEdges(lane, multiMode, rawNodes, rawEdges, call
     },
   });
 
-  rawEdges.push({ id: `e-${actId}-${outId}`, source: actId, target: outId, type: "smoothstep", ...mainEdgeCfg });
-  return { whoId, outId, wireKey };
+  rawEdges.push({ id: `e-${actId}-${outId}`, source: actId, target: outId, type: "smoothstep", ...postActEdgeCfg });
+  return { whoId, outId, wireKey: wireToOut };
 }
 
 function buildGraphSpec(model, callbacks) {
@@ -470,11 +503,12 @@ function buildGraphSpec(model, callbacks) {
     rawNodes.push({
       id: inId,
       type: "ruleHub",
-      width: 132,
-      height: 42,
+      width: 146,
+      height: 52,
       deletable: false,
       data: {
-        label: model.hubInputLabel || "Agent call",
+        caption: "Incoming call",
+        label: model.hubInputLabel || "Any AI agent",
         outState: "idle",
         isInputHub: true,
         hasTarget: false,
@@ -484,11 +518,12 @@ function buildGraphSpec(model, callbacks) {
     rawNodes.push({
       id: verdictId,
       type: "ruleHub",
-      width: 158,
-      height: 44,
+      width: 164,
+      height: 54,
       deletable: false,
       data: {
-        label: model.combinedLabel || "Set Verdict",
+        caption: "Set result",
+        label: model.combinedLabel || "Protected",
         outState: model.combinedState || "bad",
         hasTarget: true,
         hasSource: false,
@@ -507,11 +542,11 @@ function buildGraphSpec(model, callbacks) {
       rawNodes.push({
         id: addId,
         type: "ruleTrigger",
-        width: 134,
+        width: 154,
         height: 34,
         deletable: false,
         data: {
-          label: "+ Add rule",
+          label: "+ Add rule to set",
           isAddLane: true,
           hasTarget: true,
           hasSource: false,
@@ -525,7 +560,10 @@ function buildGraphSpec(model, callbacks) {
 
   const topologyKey = `${rawNodes.map((n) => n.id).join(",")}|${rawEdges.map((e) => e.id).join(",")}`;
   const contentKey = `${topologyKey}||${rawNodes
-    .map((n) => `${n.id}:${n.data?.caption || ""}:${n.data?.label || ""}:${n.data?.outState || ""}:${n.data?.isOpen ? 1 : 0}:${n.data?.isSelectedLane ? 1 : 0}:${n.data?.isDimmed ? 1 : 0}`)
+    .map(
+      (n) =>
+        `${n.id}:${n.data?.caption || ""}:${n.data?.label || ""}:${n.data?.subLabel || ""}:${n.data?.simBadge || ""}:${n.data?.outState || ""}:${n.data?.isOpen ? 1 : 0}:${n.data?.isSelectedLane ? 1 : 0}:${n.data?.isDimmed ? 1 : 0}`
+    )
     .join("|")}||${rawEdges.map((e) => `${e.id}:${e.style?.stroke || ""}:${e.animated ? 1 : 0}`).join("|")}`;
   return { rawNodes, rawEdges, topologyKey, contentKey, multiMode, laneCount: lanes.length };
 }
@@ -535,14 +573,14 @@ function applyDagreLayout(rawNodes, rawEdges, multiMode) {
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: "LR",
-    nodesep: multiMode ? 18 : 20,
-    ranksep: multiMode ? 38 : 42,
-    marginx: 16,
-    marginy: 16,
+    nodesep: multiMode ? 18 : 22,
+    ranksep: multiMode ? 36 : 42,
+    marginx: 18,
+    marginy: 18,
   });
 
   for (const n of rawNodes) {
-    g.setNode(n.id, { width: n.width || 168, height: n.height || 54 });
+    g.setNode(n.id, { width: n.width || 180, height: n.height || 64 });
   }
   for (const e of rawEdges) {
     g.setEdge(e.source, e.target);
@@ -551,8 +589,8 @@ function applyDagreLayout(rawNodes, rawEdges, multiMode) {
 
   return rawNodes.map((n) => {
     const pos = g.node(n.id);
-    const w = n.width || 168;
-    const ht = n.height || 54;
+    const w = n.width || 180;
+    const ht = n.height || 64;
     return {
       ...n,
       style: { width: `${w}px`, height: `${ht}px` },
@@ -599,7 +637,7 @@ function FlowCanvasInner({ model, callbacks }) {
       setNodes(laidOut);
       setEdges(spec.rawEdges);
       requestAnimationFrame(() => {
-        fitView({ padding: 0.1, maxZoom: 1.05, duration: animate ? 160 : 0 });
+        fitView({ padding: 0.11, maxZoom: 1.04, duration: animate ? 160 : 0 });
       });
     },
     [spec, setNodes, setEdges, fitView]
@@ -614,7 +652,7 @@ function FlowCanvasInner({ model, callbacks }) {
       setNodes(laidOut);
       setEdges(spec.rawEdges);
       const t = setTimeout(() => {
-        fitView({ padding: 0.1, maxZoom: 1.05, duration: firstMount ? 0 : 150 });
+        fitView({ padding: 0.11, maxZoom: 1.04, duration: firstMount ? 0 : 150 });
       }, 16);
       return () => clearTimeout(t);
     }
@@ -626,8 +664,8 @@ function FlowCanvasInner({ model, callbacks }) {
       const byId = new Map(cur.map((n) => [n.id, n]));
       return spec.rawNodes.map((n) => {
         const old = byId.get(n.id);
-        const w = n.width || 168;
-        const ht = n.height || 54;
+        const w = n.width || 180;
+        const ht = n.height || 64;
         return old
           ? {
               ...n,
@@ -649,15 +687,15 @@ function FlowCanvasInner({ model, callbacks }) {
       const mWho = String(params.source || "").match(/^L(\d+)-who$/);
       const mAct = String(params.target || "").match(/^L(\d+)-act$/);
       if (mWho && mAct && mWho[1] === mAct[1]) {
-        callbacks.onAddOrBranch?.(Number(mWho[1]));
+        cbRef.current?.onAddOrBranch?.(Number(mWho[1]));
         return;
       }
       const mCond = String(params.source || "").match(/^L(\d+)-cond-(\d+)-(\d+)$/);
       if (mCond && mAct && mCond[1] === mAct[1]) {
-        callbacks.onAppendAndToLane?.(Number(mCond[1]), Number(mCond[2]));
+        cbRef.current?.onAppendAndToLane?.(Number(mCond[1]), Number(mCond[2]));
       }
     },
-    [model.readOnly, callbacks]
+    [model.readOnly]
   );
 
   const onNodesDelete = useCallback(
@@ -666,58 +704,61 @@ function FlowCanvasInner({ model, callbacks }) {
       for (const n of deleted) {
         const m = String(n.id || "").match(/^L(\d+)-cond-(\d+)-(\d+)$/);
         if (m) {
-          callbacks.onDeleteCond?.(Number(m[1]), Number(m[2]), Number(m[3]));
+          cbRef.current?.onDeleteCond?.(Number(m[1]), Number(m[2]), Number(m[3]));
           break;
         }
       }
     },
-    [model.readOnly, callbacks]
+    [model.readOnly]
   );
 
   const lanes = normalizeLanesFromModel(model);
   const activeLane = lanes.find((l) => l.selected) || lanes[0];
   const activeHasConds = !activeLane?.readOnly && activeLane?.mode === "universal" && (activeLane?.groups || []).length > 0;
+  const showToolbar = spec.multiMode;
   const showSingleAddSetBtn = !spec.multiMode && model.canAddLane && !model.readOnly;
 
   return h(
     "div",
     { className: "xy-ckt-wrap" },
-    h(
-      "div",
-      { className: "xy-ckt-toolbar" },
-      activeHasConds
-        ? h(
+    showToolbar
+      ? h(
+          "div",
+          { className: "xy-ckt-toolbar" },
+          activeHasConds
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "rb-mini-btn",
+                  title: "Add an alternate OR condition branch",
+                  onClick: () => cbRef.current?.onAddOrBranch?.(activeLane.idx),
+                },
+                "+ OR"
+              )
+            : null,
+          h(
             "button",
             {
               type: "button",
               className: "rb-mini-btn",
-              title: "Add parallel OR condition branch to selected rule",
-              onClick: () => callbacks.onAddOrBranch?.(activeLane.idx),
+              title: "Reset node positions",
+              onClick: () => runTidyLayout(true),
             },
-            "+ OR"
+            "Reset layout"
           )
-        : null,
-      h(
-        "button",
-        {
-          type: "button",
-          className: "rb-mini-btn",
-          title: "Tidy graph layout",
-          onClick: () => runTidyLayout(true),
-        },
-        "Tidy"
-      )
-    ),
+        )
+      : null,
     showSingleAddSetBtn
       ? h(
           "button",
           {
             type: "button",
             className: "xy-add-set-pill",
-            title: "Add a second rule lane to turn this into a Rule Set",
-            onClick: () => callbacks.onAddLane?.(),
+            title: "Combine multiple rules into one toggleable Rule Set",
+            onClick: () => cbRef.current?.onAddLane?.(),
           },
-          "+ Add rule (make Set)"
+          "+ Add rule"
         )
       : null,
     h(
@@ -731,22 +772,22 @@ function FlowCanvasInner({ model, callbacks }) {
         onConnect,
         onNodesDelete,
         onPaneClick: () => {
-          if (activeLane?.activePop) callbacks.onClosePop?.();
+          if (activeLane?.activePop) cbRef.current?.onClosePop?.();
         },
         fitView: true,
-        fitViewOptions: { padding: 0.1, maxZoom: 1.05 },
-        minZoom: 0.4,
-        maxZoom: 1.55,
+        fitViewOptions: { padding: 0.11, maxZoom: 1.04 },
+        minZoom: 0.42,
+        maxZoom: 1.45,
         proOptions: { hideAttribution: true },
         nodesConnectable: !model.readOnly,
         elementsSelectable: true,
         panOnScroll: false,
-        zoomOnScroll: true,
+        zoomOnScroll: spec.multiMode,
         zoomOnPinch: true,
         deleteKeyCode: ["Backspace", "Delete"],
       },
-      h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1, color: "rgba(232, 220, 208, 0.10)" }),
-      h(Controls, { showInteractive: false, position: "bottom-right", className: "xy-ckt-controls" })
+      h(Background, { variant: BackgroundVariant.Dots, gap: 20, size: 1, color: "rgba(232, 220, 208, 0.08)" }),
+      spec.multiMode ? h(Controls, { showInteractive: false, position: "bottom-right", className: "xy-ckt-controls" }) : null
     )
   );
 }
@@ -755,8 +796,8 @@ export function mountOrUpdateRuleFlowCanvas(hostEl, model, callbacks) {
   if (!hostEl) return;
   const lanes = normalizeLanesFromModel(model);
   const totalBranches = lanes.reduce((acc, l) => acc + Math.max(1, (l.groups || []).length), 0);
-  const multiExtra = lanes.length > 1 || model.isMultiSet ? 34 : 0;
-  const desiredHeight = Math.min(440, Math.max(204, 144 + totalBranches * 62 + multiExtra));
+  const multiExtra = lanes.length > 1 || model.isMultiSet ? 44 : 0;
+  const desiredHeight = Math.min(460, Math.max(198, 136 + totalBranches * 74 + multiExtra));
   hostEl.style.height = `${desiredHeight}px`;
 
   if (!hostEl.__xyRoot) {

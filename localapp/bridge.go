@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
@@ -32,28 +33,94 @@ const (
 )
 
 type instanceInfo struct {
-	PID     int    `json:"pid"`
-	URL     string `json:"url"`
-	Session string `json:"session"`
+	PID       int    `json:"pid"`
+	URL       string `json:"url"`
+	Session   string `json:"session"`
+	ExeSHA256 string `json:"exeSha256,omitempty"`
 }
 
 type bridgeServer struct {
 	cfg        Config
 	ln         net.Listener
 	srv        *http.Server
+	ctx        context.Context
+	cancel     context.CancelFunc
+	hub        *bridgeEventHub
 	baseURL    string
 	hostPort   string
 	sessionTok string
 	httpClient *http.Client
 	streamCli  *http.Client
 
-	mu          sync.RWMutex
-	booting     bool
-	bootErr     string
-	activeMode  RuleMode
-	onFocusFn   func()
-	onQuitFn    func()
-	onModeSync  func(RuleMode)
+	readyOnce   sync.Once
+	pageReadyCh chan struct{}
+
+	mu              sync.RWMutex
+	booting         bool
+	bootErr         string
+	activeMode      RuleMode
+	armedCache      []string
+	armedCacheAt    time.Time
+	onFocusFn       func()
+	onQuitFn        func()
+	onModeSync      func(RuleMode)
+}
+
+func (b *bridgeServer) srvContextFallback() context.Context {
+	return context.Background()
+}
+
+func (b *bridgeServer) markPageReady() {
+	if b == nil {
+		return
+	}
+	b.readyOnce.Do(func() {
+		if b.pageReadyCh != nil {
+			close(b.pageReadyCh)
+		}
+	})
+}
+
+func (b *bridgeServer) setBootState(booting bool, bootErr string) {
+	b.mu.Lock()
+	changed := b.booting != booting || b.bootErr != bootErr
+	b.booting = booting
+	b.bootErr = bootErr
+	b.mu.Unlock()
+	if changed {
+		b.publishHostEvent("host_boot", "updated", map[string]any{"booting": booting, "bootError": bootErr})
+	}
+	if !booting && bootErr == "" {
+		b.invalidateArmedCache()
+		b.ensureHub().wakeUpstreams()
+	}
+}
+
+func (b *bridgeServer) invalidateArmedCache() {
+	b.mu.Lock()
+	b.armedCacheAt = time.Time{}
+	b.mu.Unlock()
+}
+
+func (b *bridgeServer) cachedArmedClients() []string {
+	if b.cfg.DetectArmedClients == nil {
+		return nil
+	}
+	b.mu.RLock()
+	if !b.armedCacheAt.IsZero() && time.Since(b.armedCacheAt) < 15*time.Second {
+		cp := make([]string, len(b.armedCache))
+		copy(cp, b.armedCache)
+		b.mu.RUnlock()
+		return cp
+	}
+	b.mu.RUnlock()
+	fresh := b.cfg.DetectArmedClients()
+	b.mu.Lock()
+	b.armedCache = make([]string, len(fresh))
+	copy(b.armedCache, fresh)
+	b.armedCacheAt = time.Now()
+	b.mu.Unlock()
+	return fresh
 }
 
 func newBridgeServer(cfg Config) (*bridgeServer, error) {
@@ -66,16 +133,22 @@ func newBridgeServer(cfg Config) (*bridgeServer, error) {
 		return nil, err
 	}
 	hp := ln.Addr().String()
+	bCtx, bCancel := context.WithCancel(context.Background())
+	streamCli := &http.Client{Timeout: 0}
 	b := &bridgeServer{
-		cfg:        cfg,
-		ln:         ln,
-		baseURL:    "http://" + hp,
-		hostPort:   hp,
-		sessionTok: hex.EncodeToString(tokBytes),
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		streamCli:  &http.Client{Timeout: 0},
-		activeMode: computeActiveMode(cfg),
+		cfg:         cfg,
+		ln:          ln,
+		ctx:         bCtx,
+		cancel:      bCancel,
+		baseURL:     "http://" + hp,
+		hostPort:    hp,
+		sessionTok:  hex.EncodeToString(tokBytes),
+		httpClient:  &http.Client{Timeout: 15 * time.Second},
+		streamCli:   streamCli,
+		pageReadyCh: make(chan struct{}),
+		activeMode:  computeActiveMode(cfg),
 	}
+	b.hub = newBridgeEventHub(bCtx, b.resolveEndpoints, streamCli)
 	mux := http.NewServeMux()
 	sub, err := fs.Sub(embeddedAssets, "assets")
 	if err != nil {
@@ -111,6 +184,12 @@ func newBridgeServer(cfg Config) (*bridgeServer, error) {
 }
 
 func (b *bridgeServer) close() {
+	if b.cancel != nil {
+		b.cancel()
+	}
+	if b.hub != nil {
+		b.hub.close()
+	}
 	b.removeInstanceFile()
 	if b.srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -126,13 +205,35 @@ func (b *bridgeServer) instanceFilePath() string {
 	return filepath.Join(b.cfg.DataDir, instanceInfoFile)
 }
 
+func currentExecutableSHA256() string {
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return ""
+	}
+	f, err := os.Open(exe) //nolint:gosec // hashing own executable binary
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (b *bridgeServer) writeInstanceFile() {
 	p := b.instanceFilePath()
 	if p == "" {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	raw, err := json.Marshal(instanceInfo{PID: os.Getpid(), URL: b.baseURL, Session: b.sessionTok})
+	raw, err := json.Marshal(instanceInfo{
+		PID:       os.Getpid(),
+		URL:       b.baseURL,
+		Session:   b.sessionTok,
+		ExeSHA256: currentExecutableSHA256(),
+	})
 	if err == nil {
 		_ = os.WriteFile(p, raw, 0o600)
 	}
@@ -195,6 +296,40 @@ func IsInstanceAlive(dataDir string) bool {
 // StopRunningInstance asks any running localapp window/tray process in dataDir to remove its tray icon and exit.
 func StopRunningInstance(dataDir string) bool {
 	return callExistingInstance(dataDir, http.MethodPost, "/api/host/quit")
+}
+
+// ensureFreshOrFocusInstance reuses or focuses an existing localapp instance only when its executable
+// SHA-256 matches the current binary; if a stale pre-upgrade tray instance is running, it asks that
+// instance to exit cleanly so the newly built binary takes over without stale embedded UI assets.
+func ensureFreshOrFocusInstance(dataDir string, startMinimized bool) bool {
+	if strings.TrimSpace(dataDir) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, instanceInfoFile)) //nolint:gosec // local instance pointer
+	if err != nil {
+		return false
+	}
+	var cur instanceInfo
+	if json.Unmarshal(raw, &cur) != nil || cur.URL == "" || cur.Session == "" {
+		return false
+	}
+	selfSHA := currentExecutableSHA256()
+	if selfSHA != "" && cur.ExeSHA256 != selfSHA {
+		if StopRunningInstance(dataDir) {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if !IsInstanceAlive(dataDir) {
+					break
+				}
+				time.Sleep(60 * time.Millisecond)
+			}
+		}
+		return false
+	}
+	if startMinimized {
+		return IsInstanceAlive(dataDir)
+	}
+	return tryFocusExistingInstance(dataDir)
 }
 
 func (b *bridgeServer) withHostGuard(next http.Handler) http.Handler {
@@ -291,27 +426,30 @@ func (b *bridgeServer) handleQuit(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (b *bridgeServer) handleHostState(w http.ResponseWriter, _ *http.Request) {
+	b.markPageReady()
 	mode := computeActiveMode(b.cfg)
 	b.mu.Lock()
+	modeChanged := b.activeMode != mode
 	b.activeMode = mode
 	booting, bootErr := b.booting, b.bootErr
 	syncFn := b.onModeSync
 	b.mu.Unlock()
-	if syncFn != nil {
+	if modeChanged && syncFn != nil {
 		syncFn(mode)
 	}
 	var triggers []TriggerStat
-	if b.cfg.LoadTriggers != nil {
-		triggers = b.cfg.LoadTriggers()
-	}
 	var gate []GateDecision
-	if b.cfg.LoadGateDecisions != nil {
-		gate = b.cfg.LoadGateDecisions()
+	if b.cfg.LoadGateSnapshot != nil {
+		triggers, gate = b.cfg.LoadGateSnapshot()
+	} else {
+		if b.cfg.LoadTriggers != nil {
+			triggers = b.cfg.LoadTriggers()
+		}
+		if b.cfg.LoadGateDecisions != nil {
+			gate = b.cfg.LoadGateDecisions()
+		}
 	}
-	var armed []string
-	if b.cfg.DetectArmedClients != nil {
-		armed = b.cfg.DetectArmedClients()
-	}
+	armed := b.cachedArmedClients()
 	var disc DisciplineInfo
 	if b.cfg.LoadDiscipline != nil {
 		disc = b.cfg.LoadDiscipline()
@@ -374,6 +512,7 @@ func (b *bridgeServer) handleDismissAlert(w http.ResponseWriter, r *http.Request
 				_ = os.WriteFile(p, raw, 0o600)
 			}
 		}
+		b.publishHostEvent("host_dismissed", "updated", map[string]any{"key": strings.TrimSpace(req.Key)})
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "dismissed": m})
 }
@@ -385,13 +524,16 @@ func (b *bridgeServer) setModeInternal(ctx context.Context, mode RuleMode, arg s
 	detail, err := b.cfg.SetMode(ctx, mode, arg)
 	if err == nil {
 		b.mu.Lock()
-		b.activeMode = computeActiveMode(b.cfg)
+		next := computeActiveMode(b.cfg)
+		modeChanged := b.activeMode != next
+		b.activeMode = next
 		syncFn := b.onModeSync
-		cur := b.activeMode
 		b.mu.Unlock()
-		if syncFn != nil {
-			syncFn(cur)
+		b.invalidateArmedCache()
+		if modeChanged && syncFn != nil {
+			syncFn(next)
 		}
+		b.publishHostEvent("host_mode", "updated", map[string]any{"mode": next})
 	}
 	return detail, err
 }
@@ -443,6 +585,8 @@ func (b *bridgeServer) handleApplyPack(w http.ResponseWriter, r *http.Request) {
 			writeBridgeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		b.invalidateArmedCache()
+		b.publishHostEvent("host_pack", "applied", map[string]any{"packId": packID})
 		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
 		return
 	}
@@ -535,18 +679,25 @@ func (b *bridgeServer) handleTestRule(w http.ResponseWriter, r *http.Request) {
 
 func (b *bridgeServer) handleConnectAgent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		AgentID string `json:"agentId"`
+		AgentID    string `json:"agentId"`
+		Disconnect bool   `json:"disconnect"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
-	if b.cfg.ConnectAgent == nil {
-		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("connect agent handler unavailable"))
+	fn := b.cfg.ConnectAgent
+	if req.Disconnect {
+		fn = b.cfg.DisconnectAgent
+	}
+	if fn == nil {
+		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("agent connection handler unavailable"))
 		return
 	}
-	detail, err := b.cfg.ConnectAgent(r.Context(), req.AgentID)
+	detail, err := fn(r.Context(), req.AgentID)
 	if err != nil {
 		writeBridgeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	b.invalidateArmedCache()
+	b.publishHostEvent("host_agent", "updated", map[string]any{"agentId": req.AgentID, "disconnect": req.Disconnect})
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
 }
 
@@ -598,21 +749,14 @@ func (b *bridgeServer) handleStartEngines(w http.ResponseWriter, r *http.Request
 		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("start handler unavailable"))
 		return
 	}
-	b.mu.Lock()
-	b.booting = true
-	b.bootErr = ""
-	b.mu.Unlock()
+	b.setBootState(true, "")
 	detail, err := b.cfg.StartEngines(r.Context())
-	b.mu.Lock()
-	b.booting = false
 	if err != nil {
-		b.bootErr = err.Error()
-	}
-	b.mu.Unlock()
-	if err != nil {
+		b.setBootState(false, err.Error())
 		writeBridgeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	b.setBootState(false, "")
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
 }
 
@@ -627,6 +771,9 @@ func (b *bridgeServer) handleStopEngines(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail})
+	b.invalidateArmedCache()
+	b.publishHostEvent("host_stopped", "updated", nil)
+	b.ensureHub().wakeUpstreams()
 	b.mu.RLock()
 	qFn := b.onQuitFn
 	b.mu.RUnlock()

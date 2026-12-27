@@ -15,7 +15,11 @@ func (b *bridgeServer) registerUXHostRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/host/defense-webhook", b.withSession(b.handleHostDefenseWebhook))
 	mux.HandleFunc("/api/host/promote-public", b.withSession(b.handleHostPromotePublic))
 	mux.HandleFunc("/api/host/test-connections", b.withSession(b.handleHostTestConnections))
+	mux.HandleFunc("/api/host/hub-canary", b.withSession(b.handleHostHubCanary))
+	mux.HandleFunc("/api/host/local-hub", b.withSession(b.handleHostLocalHub))
+	mux.HandleFunc("/api/host/hub-moderate", b.withSession(b.handleHostHubModerate))
 	b.registerGlassWallHostRoutes(mux)
+	mux.HandleFunc("/api/host/events", b.withSessionQuery(b.handleHostEvents))
 	mux.HandleFunc("/api/host/memory-events", b.withSessionQuery(b.handleHostMemoryEvents))
 	mux.HandleFunc("/api/host/judge-events", b.withSessionQuery(b.handleHostJudgeEvents))
 	mux.HandleFunc("/api/host/gate-events", b.withSessionQuery(b.handleHostGateEvents))
@@ -115,4 +119,75 @@ func (b *bridgeServer) handleHostPromotePublic(w http.ResponseWriter, r *http.Re
 	}
 	ep := b.resolveEndpoints()
 	b.proxyLoopback(w, r, ep.MemoryURL, ep.MemoryToken, "/v1/spaces/"+url.PathEscape(space)+"/promote-public", false)
+}
+
+func (b *bridgeServer) handleHostHubCanary(w http.ResponseWriter, r *http.Request) {
+	if b.cfg.HubHost == nil || b.cfg.HubHost.Canary == nil {
+		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("hub canary handler unavailable"))
+		return
+	}
+	var req struct {
+		Hubs string `json:"hubs"`
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
+	}
+	out, err := b.cfg.HubHost.Canary(r.Context(), strings.TrimSpace(req.Hubs))
+	if err != nil {
+		writeBridgeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, out)
+}
+
+func (b *bridgeServer) handleHostLocalHub(w http.ResponseWriter, r *http.Request) {
+	if b.cfg.HubHost == nil || b.cfg.HubHost.LocalOp == nil {
+		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("local hub lifecycle handler unavailable"))
+		return
+	}
+	var req struct {
+		Op     string `json:"op"`
+		Port   string `json:"port"`
+		Domain string `json:"domain"`
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
+	}
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	if op == "" {
+		op = "status"
+	}
+	out, err := b.cfg.HubHost.LocalOp(r.Context(), op, strings.TrimSpace(req.Port), strings.TrimSpace(req.Domain))
+	if err != nil {
+		writeBridgeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, out)
+}
+
+func (b *bridgeServer) handleHostHubModerate(w http.ResponseWriter, r *http.Request) {
+	if b.cfg.HubHost == nil || b.cfg.HubHost.Moderate == nil {
+		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("hub moderation handler unavailable"))
+		return
+	}
+	var req struct {
+		Op     string `json:"op"`
+		Entry  string `json:"entry"`
+		Reason string `json:"reason"`
+		HubURL string `json:"hubUrl"`
+		Blind  bool   `json:"blind"`
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
+	}
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	if op == "" {
+		op = "list"
+	}
+	out, err := b.cfg.HubHost.Moderate(r.Context(), op, strings.TrimSpace(req.Entry), strings.TrimSpace(req.Reason), strings.TrimSpace(req.HubURL), req.Blind)
+	if err != nil {
+		writeBridgeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, out)
 }

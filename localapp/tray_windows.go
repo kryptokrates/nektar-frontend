@@ -191,6 +191,9 @@ func (tc *trayController) setActiveMode(m RuleMode) {
 	if tc == nil {
 		return
 	}
+	if prev, ok := tc.modeVal.Load().(RuleMode); ok && prev == m {
+		return
+	}
 	tc.modeVal.Store(m)
 	if tc.hwnd == 0 {
 		return
@@ -200,7 +203,7 @@ func (tc *trayController) setActiveMode(m RuleMode) {
 	nid.HWnd = tc.hwnd
 	nid.UID = 1
 	nid.UFlags = nifTip
-	copyUTF16(nid.SzTip[:], "Nektar — Protected")
+	copyUTF16(nid.SzTip[:], "Nektar — Protected ("+string(m)+")")
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 

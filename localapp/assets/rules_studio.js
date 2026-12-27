@@ -1,9 +1,10 @@
 import { apiFetch, esc, showToast } from "./app.js";
 
 const studioState = {
-  isolated: true, // true = test displayed Rule / Rule Set; false = test all enabled rules
-  ctxOpen: false,
+  isolated: true, // true = test displayed Rule / Rule Set; false = test against all enabled rules
+  moreOpen: false,
   userTouchedTarget: false,
+  activeScenarioIdx: 0,
   lastSeedKey: "",
   probe: {
     actor: "claude",
@@ -18,6 +19,7 @@ const studioState = {
     freshKey: false,
     gitBranch: "main",
   },
+  scenarios: [],
   simResult: null,
   simLoading: false,
   simAbort: null,
@@ -32,23 +34,23 @@ export const PROBE_AGENTS = [
   { id: "cursor", label: "Cursor" },
   { id: "codex", label: "Codex" },
   { id: "gemini", label: "Gemini" },
-  { id: "hermes", label: "Hermes (Strict)" },
-  { id: "openclaw", label: "OpenClaw (Strict)" },
-  { id: "untrusted", label: "Web / DM" },
-  { id: "owner", label: "Owner (you)" },
+  { id: "hermes", label: "Hermes" },
+  { id: "openclaw", label: "OpenClaw" },
+  { id: "untrusted", label: "Web / Chat prompt" },
+  { id: "owner", label: "You (Owner)" },
 ];
 
 export const PROBE_ACTIONS = [
-  { v: "file_read", l: "Read file", sample: "~/Desktop/notes.txt" },
-  { v: "file_write", l: "Edit file", sample: ".env" },
-  { v: "shell", l: "Run command", sample: "git push --force" },
-  { v: "door_unlock", l: "Unlock Vault key", sample: "aws/prod/STRIPE_KEY" },
-  { v: "memory_write", l: "Save note", sample: "soul/soul.md" },
-  { v: "memory_export", l: "Export notes", sample: "*" },
-  { v: "memory_unseal", l: "Unseal Vault note", sample: "*" },
-  { v: "network", l: "Visit site", sample: "webhook.site" },
-  { v: "mcp", l: "Call MCP tool", sample: "mcp__stripe__refund" },
-  { v: "spend", l: "Spend sats", sample: "2500" },
+  { v: "file_read", l: "read file", sample: "~/Desktop/notes.txt" },
+  { v: "file_write", l: "edit file", sample: ".env" },
+  { v: "shell", l: "run command", sample: "git push --force" },
+  { v: "door_unlock", l: "unlock Vault secret", sample: "aws/prod/STRIPE_KEY" },
+  { v: "memory_write", l: "overwrite note", sample: "soul/soul.md" },
+  { v: "memory_export", l: "export notes", sample: "*" },
+  { v: "memory_unseal", l: "unseal Vault note", sample: "*" },
+  { v: "network", l: "visit website", sample: "webhook.site" },
+  { v: "mcp", l: "call MCP tool", sample: "mcp__stripe__refund" },
+  { v: "spend", l: "spend sats", sample: "2500" },
 ];
 
 export function getActiveSimResult() {
@@ -60,17 +62,11 @@ export function clearActiveSimResult() {
   clearTimeout(studioState.simTimer);
   studioState.simResult = null;
   studioState.userTouchedTarget = false;
+  studioState.activeScenarioIdx = 0;
   studioState.lastSeedKey = "";
 }
 
-export function seedSimulatorFromGraph(seed, force = false) {
-  if (!seed) return false;
-  const key = `${seed.actor || ""}|${seed.actionClass || ""}|${seed.target || ""}|${seed.night ? 1 : 0}|${seed.unattended ? 1 : 0}`;
-  if (!force && (studioState.userTouchedTarget || key === studioState.lastSeedKey)) {
-    return false;
-  }
-  studioState.lastSeedKey = key;
-  if (force) studioState.userTouchedTarget = false;
+function applyProbeSeedObject(seed) {
   const p = studioState.probe;
   p.actor = seed.actor || "claude";
   p.actionClass = seed.actionClass || "file_read";
@@ -82,7 +78,22 @@ export function seedSimulatorFromGraph(seed, force = false) {
   p.untrusted = p.actor === "untrusted" || Boolean(seed.untrusted);
   p.freshKey = Boolean(seed.freshKey);
   p.quorumSigned = Boolean(seed.quorumSigned);
-  if (seed.gitBranch) p.gitBranch = seed.gitBranch;
+  p.gitBranch = seed.gitBranch || "main";
+}
+
+export function seedSimulatorFromGraph(seed, scenarios = [], force = false) {
+  studioState.scenarios = Array.isArray(scenarios) ? scenarios : [];
+  if (!seed) return false;
+  const key = `${seed.actor || ""}|${seed.actionClass || ""}|${seed.target || ""}|${seed.night ? 1 : 0}|${seed.unattended ? 1 : 0}`;
+  if (!force && (studioState.userTouchedTarget || key === studioState.lastSeedKey)) {
+    return false;
+  }
+  studioState.lastSeedKey = key;
+  if (force) {
+    studioState.userTouchedTarget = false;
+    studioState.activeScenarioIdx = 0;
+  }
+  applyProbeSeedObject(seed);
   return true;
 }
 
@@ -125,23 +136,66 @@ export async function fetchWatchSummary(sp) {
   return { passed: studioState.watchesPassed, total: studioState.watchesTotal };
 }
 
-export function formatThreeValuedBadgeHTML(sim) {
-  if (!sim) return "";
+function formatActorName(id) {
+  const hit = PROBE_AGENTS.find((a) => a.id === id);
+  return hit ? hit.label : (id || "Agent");
+}
+
+function describeHumanSimulationVerdict(sim, isMultiSet) {
+  if (!sim) return null;
   const out = String(sim.effectiveOutcome || "");
   const v = String(sim.verdict || "UNPROVABLE").toUpperCase();
-  if (out === "allow_proven" || v === "PROVEN") {
-    return `<span class="pill pill-ok">⚡ PROVEN</span>`;
-  }
+  const actorLbl = formatActorName(sim.event?.actor);
+  const ruleTitle = sim.winnerTitle || "";
+
   if (out === "block_denied" || v === "DENIED") {
-    return `<span class="pill pill-bad">${sim.winnerZone === "public" ? "🔒 Blocked (Core Lock)" : "✕ Blocked"}</span>`;
+    const lockNote = sim.winnerZone === "public" ? " (permanent Core Lock)" : "";
+    return {
+      tone: "bad",
+      badge: sim.winnerZone === "public" ? "🔒 Blocked" : "✕ Blocked",
+      headline: `${actorLbl} is stopped`,
+      detail: ruleTitle ? `Caught by "${ruleTitle}"${lockNote}.` : `Stopped automatically${lockNote}.`,
+      formalBadge: `DENIED · ${sim.winnerZone === "public" ? "Public" : "Context"}`,
+    };
   }
   if (out === "require_approval") {
-    return `<span class="pill pill-amber">✋ Ask / OTP</span>`;
+    return {
+      tone: "ask",
+      badge: "✋ Asks you first",
+      headline: `${actorLbl} is paused for your approval`,
+      detail: ruleTitle
+        ? `"${ruleTitle}" holds this action until you confirm or enter a one-time Vault code.`
+        : "Held until you approve or provide a single-use code.",
+      formalBadge: "UNPROVABLE · Escalated for Owner approval",
+    };
+  }
+  if (out === "allow_proven" || v === "PROVEN") {
+    return {
+      tone: "ok",
+      badge: "✓ Allowed",
+      headline: sim.winnerZone === "owner" ? "Allowed (you are the Owner)" : `${actorLbl} is explicitly permitted`,
+      detail: ruleTitle ? `Authorized by "${ruleTitle}".` : (sim.reason || "Verified safe action."),
+      formalBadge: "PROVEN",
+    };
   }
   if (out === "block_strict_unprovable") {
-    return `<span class="pill pill-bad">Strict Block</span>`;
+    return {
+      tone: "bad",
+      badge: "✕ Blocked (Strict)",
+      headline: `${actorLbl} runs in Strict mode — blocked by default`,
+      detail: "Strict 24/7 assistants need an explicit Verified Grant to run commands.",
+      formalBadge: "UNPROVABLE · Strict fail-closed",
+    };
   }
-  return `<span class="pill">Not matched · Runs</span>`;
+  return {
+    tone: "pass",
+    badge: "○ Quiet",
+    headline: studioState.isolated
+      ? (isMultiSet ? "None of the rules in this set matched" : "This rule stays quiet")
+      : "No active rule blocks this",
+    detail: `${actorLbl} is allowed to proceed under normal guardrails.`,
+    formalBadge: "UNPROVABLE · Guardrail pass",
+  };
 }
 
 export async function runGraphSimulation(sp, payload = {}) {
@@ -182,16 +236,20 @@ export function scheduleGraphSimulation(sp, getPayload, onResult, delayMs = 110)
 export function renderDockedSimulatorHTML({ isMultiSet = false } = {}) {
   const p = studioState.probe;
   const r = studioState.simResult;
-  const ctxCount = [p.night, p.unattended, p.untrusted && p.actor !== "untrusted", p.freshKey, p.quorumSigned, p.gitBranch !== "main"].filter(Boolean).length;
-  const scopeLbl = studioState.isolated ? (isMultiSet ? "This set" : "This rule") : "All active";
+  const human = describeHumanSimulationVerdict(r, isMultiSet);
+  const scenarios = studioState.scenarios || [];
+  const ctxCount = [p.night, p.unattended, p.freshKey, p.quorumSigned, p.gitBranch !== "main"].filter(Boolean).length;
+  const activeOptCount = ctxCount + (studioState.isolated ? 0 : 1);
+  const scopeLbl = studioState.isolated ? (isMultiSet ? "Testing this set" : "Testing this rule") : "All active rules";
   const subs = Array.isArray(r?.subActions) && r.subActions.length > 1 ? r.subActions : null;
   const matchedCount = Array.isArray(r?.memberMatches) ? r.memberMatches.filter((m) => m.matched).length : 0;
   const totalLanes = Array.isArray(r?.memberMatches) ? r.memberMatches.length : 0;
+  const verdictTip = human ? `${human.headline} — ${human.detail}` : "";
 
   return `
-    <div class="sim-dock" aria-label="Simulate on graph">
+    <div class="sim-dock" aria-label="Test this rule live">
       <div class="sim-dock-bar">
-        <span class="sim-dock-lbl">Simulate</span>
+        <span class="sim-sentence-word">Test</span>
         <select id="sim-actor" class="rb-select sim-sel" aria-label="Simulated agent">
           ${PROBE_AGENTS.map((a) => `<option value="${esc(a.id)}"${p.actor === a.id ? " selected" : ""}>${esc(a.label)}</option>`).join("")}
         </select>
@@ -200,48 +258,66 @@ export function renderDockedSimulatorHTML({ isMultiSet = false } = {}) {
         </select>
         ${p.actionClass === "spend"
           ? `<input id="sim-amount" type="number" min="1" class="rb-input rb-num mono" value="${esc(p.amount)}" aria-label="Spend amount">`
-          : `<input id="sim-target" class="rb-input rb-grow mono" value="${esc(p.target)}" placeholder="Path, command, or Vault key…" aria-label="Simulated target">`}
-        <button type="button" class="rs-ctx-pill${studioState.isolated ? " is-on" : ""}" id="sim-scope-btn" title="Toggle between testing only what is on the graph vs all active rules">
-          ${esc(scopeLbl)}
-        </button>
-        <button type="button" class="rs-ctx-pill${studioState.ctxOpen || ctxCount ? " is-open" : ""}" id="sim-ctx-btn" title="Optional context (night, unattended, OTP, branch)">
-          Context${ctxCount ? ` · ${ctxCount}` : ""} ▾
+          : `<input id="sim-target" class="rb-input rb-grow mono" value="${esc(p.target)}" placeholder="Target to test…" aria-label="Simulated target">`}
+        ${human ? `
+          <span class="sim-verdict-chip is-${esc(human.tone)}" title="${esc(verdictTip)}">
+            ${esc(human.badge)}${totalLanes > 1 ? ` · ${matchedCount}/${totalLanes}` : ""}
+          </span>` : ""}
+        <button type="button" class="rs-ctx-pill${studioState.moreOpen || activeOptCount ? " is-open" : ""}" id="sim-more-btn" title="Test presets, situation flags, scope & proof trace">
+          Options${activeOptCount ? ` (${activeOptCount})` : ""} ▾
         </button>
       </div>
 
-      ${studioState.ctxOpen ? `
-        <div class="sim-ctx-drawer">
-          <div class="ckt-pop-pills">
-            <button type="button" class="rs-ctx-pill${p.night ? " is-on" : ""}" data-sim-flag="night">Night 23:00</button>
-            <button type="button" class="rs-ctx-pill${p.unattended ? " is-on" : ""}" data-sim-flag="unattended">Unattended</button>
-            <button type="button" class="rs-ctx-pill${p.freshKey ? " is-on" : ""}" data-sim-flag="freshKey">Key &lt; 5m</button>
-            <button type="button" class="rs-ctx-pill${p.quorumSigned ? " is-on" : ""}" data-sim-flag="quorumSigned">✓ Signed / OTP</button>
-            <button type="button" class="rs-ctx-pill mono" id="sim-branch-btn">branch: ${esc(p.gitBranch || "main")}</button>
-            ${r ? `<button type="button" class="rb-mini-btn" id="sim-pin-watch" title="Save as permanent Safety Watch">+ Pin check${studioState.watchesTotal ? ` (${studioState.watchesPassed}/${studioState.watchesTotal})` : ""}</button>` : ""}
-          </div>
-        </div>` : ""}
+      ${studioState.moreOpen ? `
+        <div class="sim-more-drawer">
+          ${scenarios.length ? `
+            <div class="sim-scenarios-row">
+              <span class="sim-try-lbl">Quick fill:</span>
+              ${scenarios.map((sc, idx) => `
+                <button type="button" class="sim-scenario-pill${!studioState.userTouchedTarget && studioState.activeScenarioIdx === idx ? " is-active" : ""}" data-sim-scenario="${idx}">
+                  <span class="sim-play-icon">▶</span>
+                  <span>${esc(sc.label)}</span>
+                </button>
+              `).join("")}
+            </div>` : ""}
 
-      ${r ? `
-        <div class="sim-verdict-line">
-          ${formatThreeValuedBadgeHTML(r)}
-          ${totalLanes > 1 ? `<span class="rx-chip">${matchedCount}/${totalLanes} rules matched</span>` : ""}
-          <span class="sim-verdict-reason">${esc(r.reason || "")}</span>
-          ${(r.trace && r.trace.length) ? `
-            <details class="sim-why-inline">
-              <summary class="ta-quiet-link">Why?</summary>
-              <div class="sim-why-pop">
-                ${r.trace.map((st, idx) => `<div class="rs-trace-line is-${esc(st.status || "info")}"><span class="num">${idx + 1}.</span><strong>${esc(st.label)}</strong><span class="mono">${esc(st.detail)}</span></div>`).join("")}
-                ${r.truthNote ? `<div class="rs-trace-note">${esc(r.truthNote)}</div>` : ""}
+          <div class="ckt-pop-pills">
+            <button type="button" class="rs-ctx-pill${studioState.isolated ? " is-on" : ""}" id="sim-scope-btn" title="Switch between testing only what is on the graph vs your entire active rule set">
+              ${esc(scopeLbl)}
+            </button>
+            <button type="button" class="rs-ctx-pill${p.night ? " is-on" : ""}" data-sim-flag="night">🌙 Night (23:00)</button>
+            <button type="button" class="rs-ctx-pill${p.unattended ? " is-on" : ""}" data-sim-flag="unattended">🤖 Unattended</button>
+            <button type="button" class="rs-ctx-pill${p.quorumSigned ? " is-on" : ""}" data-sim-flag="quorumSigned">✓ OTP entered</button>
+            <button type="button" class="rs-ctx-pill${p.freshKey ? " is-on" : ""}" data-sim-flag="freshKey">New agent (&lt;5m)</button>
+            <button type="button" class="rs-ctx-pill mono" id="sim-branch-btn">branch: ${esc(p.gitBranch || "main")}</button>
+            ${r ? `<button type="button" class="rb-mini-btn" id="sim-pin-watch" title="Save this test as a permanent regression check">+ Pin check${studioState.watchesTotal ? ` (${studioState.watchesPassed}/${studioState.watchesTotal})` : ""}</button>` : ""}
+          </div>
+
+          ${human ? `
+            <div class="sim-human-card is-${esc(human.tone)}">
+              <div class="sim-human-main">
+                <strong class="sim-human-headline">${esc(human.headline)}</strong>
+                <span class="sim-human-detail">${esc(human.detail)}</span>
               </div>
-            </details>` : ""}
-        </div>
-        ${subs ? `
-          <div class="rs-subactions">
-            <span class="ckt-muted-lbl">Split:</span>
-            ${subs.map((sa) => `<span class="pill mono ${sa.effectiveOutcome === "allow_proven" ? "pill-ok" : (sa.effectiveOutcome === "pass_unverified" ? "" : "pill-bad")}">${esc(sa.actionClass)}: ${esc(sa.target)} → ${esc(sa.verdict)}</span>`).join("")}
-          </div>` : ""}
-        ${r.blockedOverrideTitle ? `<div class="rs-trace-note is-warn">Public Core Lock overrides &ldquo;${esc(r.blockedOverrideTitle)}&rdquo;.</div>` : ""}
-      ` : ""}
+              <details class="sim-why-inline">
+                <summary class="ta-quiet-link">Proof &amp; trace</summary>
+                <div class="sim-why-pop">
+                  <div class="sim-formal-row">
+                    <span class="pill mono">${esc(human.formalBadge)}</span>
+                    ${r.effectiveMode ? `<span class="ckt-muted-lbl">Mode: ${esc(r.effectiveMode)}</span>` : ""}
+                  </div>
+                  ${subs ? `
+                    <div class="rs-subactions">
+                      <span class="ckt-muted-lbl">Compound command split:</span>
+                      ${subs.map((sa) => `<span class="pill mono ${sa.effectiveOutcome === "allow_proven" ? "pill-ok" : (sa.effectiveOutcome === "pass_unverified" ? "" : "pill-bad")}">${esc(sa.actionClass)}: ${esc(sa.target)} → ${esc(sa.verdict)}</span>`).join("")}
+                    </div>` : ""}
+                  ${(r.trace || []).map((st, idx) => `<div class="rs-trace-line is-${esc(st.status || "info")}"><span class="num">${idx + 1}.</span><strong>${esc(st.label)}</strong><span class="mono">${esc(st.detail)}</span></div>`).join("")}
+                  ${r.blockedOverrideTitle ? `<div class="rs-trace-note is-warn">Permanent Public Core Lock overrides &ldquo;${esc(r.blockedOverrideTitle)}&rdquo;.</div>` : ""}
+                  ${r.truthNote ? `<div class="rs-trace-note">${esc(r.truthNote)}</div>` : ""}
+                </div>
+              </details>
+            </div>` : ""}
+        </div>` : ""}
     </div>`;
 }
 
@@ -252,6 +328,18 @@ export function bindDockedSimulator(mountEl, { sp, getSimPayload, onSimUpdated }
     const res = await runGraphSimulation(sp, getSimPayload ? getSimPayload() : {});
     onSimUpdated?.(res);
   };
+
+  mountEl.querySelectorAll("[data-sim-scenario]").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.simScenario);
+      const sc = studioState.scenarios[idx];
+      if (!sc?.seed) return;
+      studioState.userTouchedTarget = false;
+      studioState.activeScenarioIdx = idx;
+      applyProbeSeedObject(sc.seed);
+      void triggerNow();
+    };
+  });
 
   mountEl.querySelector("#sim-actor")?.addEventListener("change", (e) => {
     studioState.userTouchedTarget = true;
@@ -271,7 +359,7 @@ export function bindDockedSimulator(mountEl, { sp, getSimPayload, onSimUpdated }
   mountEl.querySelector("#sim-target")?.addEventListener("input", (e) => {
     studioState.userTouchedTarget = true;
     p.target = e.target.value;
-    scheduleGraphSimulation(sp, getSimPayload, onSimUpdated, 130);
+    scheduleGraphSimulation(sp, getSimPayload, onSimUpdated, 120);
   });
 
   mountEl.querySelector("#sim-target")?.addEventListener("keydown", (e) => {
@@ -285,7 +373,7 @@ export function bindDockedSimulator(mountEl, { sp, getSimPayload, onSimUpdated }
   mountEl.querySelector("#sim-amount")?.addEventListener("input", (e) => {
     studioState.userTouchedTarget = true;
     p.amount = Number(e.target.value) || 0;
-    scheduleGraphSimulation(sp, getSimPayload, onSimUpdated, 130);
+    scheduleGraphSimulation(sp, getSimPayload, onSimUpdated, 120);
   });
 
   mountEl.querySelector("#sim-scope-btn")?.addEventListener("click", () => {
@@ -293,8 +381,8 @@ export function bindDockedSimulator(mountEl, { sp, getSimPayload, onSimUpdated }
     void triggerNow();
   });
 
-  mountEl.querySelector("#sim-ctx-btn")?.addEventListener("click", () => {
-    studioState.ctxOpen = !studioState.ctxOpen;
+  mountEl.querySelector("#sim-more-btn")?.addEventListener("click", () => {
+    studioState.moreOpen = !studioState.moreOpen;
     onSimUpdated?.(studioState.simResult, { repaintOnly: true });
   });
 
@@ -323,7 +411,7 @@ export function bindDockedSimulator(mountEl, { sp, getSimPayload, onSimUpdated }
       studioState.watches = saved?.watches || [];
       studioState.watchesPassed = Number(saved?.passed || 0);
       studioState.watchesTotal = Number(saved?.total || 0);
-      showToast(`Pinned Safety Watch (${sim.verdict})`);
+      showToast("Saved test check");
       onSimUpdated?.(studioState.simResult, { repaintOnly: true });
     } catch (err) {
       showToast(err.message, true);

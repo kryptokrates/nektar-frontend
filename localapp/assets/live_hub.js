@@ -2,17 +2,21 @@ import {
   state,
   esc,
   formatAge,
-  renderMarkdownSafe,
   apiFetch,
   showToast,
   switchTab,
   openOverflowView,
   openNewFragmentModal,
-  refreshAll,
+  refreshSlices,
   syncShellSpaceControls,
   isSyntheticTestSpace,
 } from "./app.js";
-import { extractReadableTitle } from "./memory_view.js";
+import {
+  extractReadableTitle,
+  renderFriendlyMemoryBody,
+  resolveFragmentStratum,
+  formatStratumLabel,
+} from "./memory_view.js";
 import {
   KNOWN_AGENT_LABELS,
   normAgentID,
@@ -27,18 +31,29 @@ import {
 
 export { collectConnectedAgents };
 
+const RECENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_FALLBACK_ARCHIVE_ITEMS = 8;
+const MAX_LIVE_MEMORY_ITEMS = 28;
+
 const liveState = {
   lens: "all", // "all" | "memories" | "checks"
-  agentFilter: "", // "" = All verified AIs, or agent id ("codex", "claude", etc.)
+  agentFilter: "", // "" = All verified AIs, or agent id ("codex", "claude", "hermes", etc.)
   spaceFilter: "", // "" = All projects (excludes synthetic test spaces)
   fragments: [],
+  totalLibraryCount: 0,
+  lastFragFetchVersion: -1,
+  lastFragFetchSpace: "__init__",
+  lastSeenMemoryEventKey: "",
   selectedItemKey: "",
   selectedKind: "", // "memory" | "check"
   selectedSpace: "",
   selectedSeq: 0,
   explore: null,
+  exploreKey: "",
+  exploreVersion: 0,
   historyNodes: [],
   historyKey: "",
+  historyVersion: 0,
   historyExpandedVer: 0,
   recordOpen: false,
   navStack: [],
@@ -65,88 +80,43 @@ function shortHash(val, len = 16) {
   return s.length > len ? `${s.slice(0, len)}...` : s;
 }
 
-function parseStructuredLine(line) {
-  const t = String(line || "").trim();
-  const m = t.match(/^::([A-Z_]+)(?:\s+@([a-zA-Z0-9_./-]+))?\s*\{([\s\S]*)\}$/);
-  if (!m) return null;
-  const kind = m[1].toUpperCase();
-  const topic = m[2] || "";
-  const inner = m[3].trim();
-  const pairs = [];
-  const sep = inner.includes("|") ? "|" : ",";
-  for (const part of inner.split(sep)) {
-    const idx = part.indexOf(":");
-    if (idx > 0) {
-      const k = part.slice(0, idx).trim();
-      const v = part.slice(idx + 1).trim().replace(/^"(.*)"$/, "$1");
-      if (k && v) pairs.push({ k, v });
-    }
-  }
-  return { kind, topic, pairs };
+function capitalizeFirst(s) {
+  const str = String(s || "").trim();
+  return str ? str.charAt(0).toUpperCase() + str.slice(1) : "";
 }
 
-function renderCleanFragmentProse(rawText) {
-  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
-  const cards = [];
-  const proseLines = [];
-  let inCode = false;
+function timeBucketLabel(tsMs, nowMs) {
+  if (!tsMs) return "Earlier";
+  const ageMs = Math.max(0, nowMs - tsMs);
+  if (ageMs <= 15 * 60 * 1000) return "Just now";
+  if (ageMs <= 24 * 60 * 60 * 1000) return "Today";
+  return "Earlier";
+}
 
-  for (const ln of lines) {
-    const t = ln.trim();
-    if (t.startsWith("```")) {
-      inCode = !inCode;
-      proseLines.push(ln);
-      continue;
-    }
-    if (!inCode && t.startsWith("::")) {
-      const st = parseStructuredLine(t);
-      if (st && st.pairs.length > 0) {
-        cards.push(st);
-        continue;
-      }
-    }
-    proseLines.push(ln);
+function splitHeadlineAndBody(rawText, fallbackTitle) {
+  const title = extractReadableTitle(rawText, fallbackTitle);
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
+
+  // If the note is a single short plain sentence with no structured block, avoid echoing it twice.
+  if (nonEmpty.length === 1 && !nonEmpty[0].startsWith("::") && !nonEmpty[0].startsWith("```") && nonEmpty[0].length <= 120) {
+    const cleanSingle = nonEmpty[0].replace(/^#+\s*/, "").trim();
+    return { headline: cleanSingle || title, bodyText: "" };
   }
 
-  const kindMeta = {
-    EXCLUDE: { title: "Ruled out", tone: "is-bad" },
-    DECIDE: { title: "Decision", tone: "is-amber" },
-    BOUNDARY: { title: "Boundary", tone: "is-amber" },
-    FACT: { title: "Fact", tone: "is-ok" },
-    RULE: { title: "Rule", tone: "is-ok" },
-  };
-  const keyFriendly = {
-    rejected: "Avoid",
-    why: "Reason",
-    reason: "Reason",
-    use_instead: "Use instead",
-    instead: "Use instead",
-    choice: "Chosen",
-    key: "Topic",
-    never: "Never",
-    id: "Scope",
-  };
-
-  const cardsHTML = cards
-    .map((st) => {
-      const meta = kindMeta[st.kind] || { title: st.kind.charAt(0) + st.kind.slice(1).toLowerCase(), tone: "" };
-      const topicNote = st.topic ? ` · ${esc(st.topic)}` : "";
-      const rows = st.pairs
-        .map((p) => {
-          const kLabel = keyFriendly[p.k.toLowerCase()] || (p.k.charAt(0).toUpperCase() + p.k.slice(1).replace(/_/g, " "));
-          return `<div class="mem-struct-row"><span class="mem-struct-k">${esc(kLabel)}</span><span class="mem-struct-v">${esc(p.v)}</span></div>`;
-        })
-        .join("");
-      return `<div class="mem-struct-block ${meta.tone}">
-        <div class="mem-struct-head">${esc(meta.title)}${topicNote}</div>
-      ${rows}
-      </div>`;
-    })
-    .join("");
-
-  const remaining = proseLines.join("\n").trim();
-  const proseHTML = remaining ? renderMarkdownSafe(remaining) : "";
-  return `${cardsHTML}${proseHTML}`;
+  // Strip a leading Markdown heading if it matches the extracted title so the title is not printed twice.
+  let startIdx = 0;
+  while (startIdx < lines.length && !lines[startIdx].trim()) startIdx++;
+  if (startIdx < lines.length) {
+    const first = lines[startIdx].trim();
+    if (/^#{1,3}\s+/.test(first)) {
+      const stripped = first.replace(/^#{1,3}\s+/, "").trim();
+      if (stripped.toLowerCase() === title.toLowerCase()) {
+        startIdx++;
+      }
+    }
+  }
+  return { headline: title, bodyText: lines.slice(startIdx).join("\n").trim() };
 }
 
 function isRuledOutItem(f) {
@@ -173,13 +143,17 @@ function collectFragmentAgentTouches(space, seq, includeSpaceLevel = false) {
     const key = `${ag}|${verb}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const rawTs = Number(a.ts || 0);
+    const tsMs = rawTs > 1e11 ? rawTs : rawTs * 1000;
+    const tsSec = rawTs > 1e11 ? Math.floor(rawTs / 1000) : rawTs;
     touches.push({
       agentId: ag,
       label: KNOWN_AGENT_LABELS[ag] || ag,
       verb,
       op,
-      tsSec: Number(a.ts || 0),
-      tsMs: Number(a.ts || 0) > 1e11 ? Number(a.ts) : Number(a.ts || 0) * 1000,
+      spaceLevelOnly: aSeq === 0,
+      tsSec,
+      tsMs,
     });
   }
   touches.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
@@ -210,7 +184,7 @@ function friendlyToolClassLabel(tc) {
   return low ? `${low.charAt(0).toUpperCase() + low.slice(1)} action` : "Tool action";
 }
 
-function cleanTargetPreview(rawTarget, maxLen = 46) {
+function cleanTargetPreview(rawTarget, maxLen = 48) {
   let s = String(rawTarget || "").trim().replace(/^["'`]+|["'`]+$/g, "").trim();
   if (!s) return "";
   s = s.replace(/\s+/g, " ");
@@ -236,10 +210,10 @@ function parseRuleCheckPresentation(rawWhy, decision, toolClass, rawPrefix) {
     noun = friendlyToolClassLabel(mProven[2]);
     if (!target) target = cleanTargetPreview(mProven[3]);
     cleanReason = blocked
-      ? `Blocked by active Rules for ${noun.toLowerCase()}.`
+      ? `Blocked by your active Rules for ${noun.toLowerCase()}.`
       : held
-        ? `Held by active Rules pending confirmation.`
-        : `Checked against active Rules and permitted.`;
+        ? `Held by your active Rules waiting for confirmation.`
+        : `Checked against your active Rules and allowed.`;
   }
 
   const mFence = s.match(/self-protection fence blocked access to .*?\(([^)]+)\)/i);
@@ -263,8 +237,8 @@ function parseRuleCheckPresentation(rawWhy, decision, toolClass, rawPrefix) {
       target,
       title: target ? `${noun} blocked: ${target}` : `${noun} blocked`,
       reason: ruleSpace
-        ? `Active Rule in "${ruleSpace}" forbids this ${noun.toLowerCase()}.`
-        : `Active Rule forbids this ${noun.toLowerCase()}.`,
+        ? `Active Rule in "${ruleSpace}" blocks this ${noun.toLowerCase()}.`
+        : `Active Rule blocks this ${noun.toLowerCase()}.`,
     };
   }
 
@@ -274,7 +248,7 @@ function parseRuleCheckPresentation(rawWhy, decision, toolClass, rawPrefix) {
       ? `${noun} held for approval`
       : `${noun} allowed`;
 
-  const title = target && (blocked || held || target.length <= 28)
+  const title = target && (blocked || held || target.length <= 30)
     ? `${baseTitle}: ${target}`
     : baseTitle;
 
@@ -311,14 +285,13 @@ function buildRuleCheckItems(spaceFilter, agentFilter) {
       rawKey: dedupeKey,
       tsMs,
       agentId: agId,
-      agentLabel: agId ? (KNOWN_AGENT_LABELS[agId] || agId) : friendlyActorLabel(g.agent),
+      agentLabel: agId ? (KNOWN_AGENT_LABELS[agId] || agId) : capitalizeFirst(friendlyActorLabel(g.agent)),
       decision,
       tone: decision === "Blocked" ? "bad" : decision === "Held" ? "warn" : "ok",
       title: pres.title,
       actionNoun: pres.noun,
       target: pres.target || cleanTargetPreview(g.prefix, 80),
       reason: pres.reason,
-      rawDetail: String(g.why || ""),
       space: gSpace || "safety",
       toolClass: String(g.toolClass || ""),
       receipt: String(g.receipt || ""),
@@ -353,7 +326,6 @@ function buildRuleCheckItems(spaceFilter, agentFilter) {
       actionNoun: pres.noun,
       target: pres.target,
       reason: pres.reason,
-      rawDetail: String(ev.label || ""),
       space: spaceFilter || "safety",
       toolClass: "",
       receipt: String(ev.receipt || ""),
@@ -365,8 +337,7 @@ function buildRuleCheckItems(spaceFilter, agentFilter) {
 
   rawChecks.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
 
-  // Collapse repetitive routine "Allowed" bursts by (agentId, actionNoun, title) so 70 routine
-  // checks never drown out high-signal Blocked verdicts or shared Memory updates.
+  // Collapse repetitive routine "Allowed" bursts so high-signal Blocked/Held checks stand out clearly.
   const grouped = [];
   const allowedBuckets = new Map();
 
@@ -407,7 +378,7 @@ function buildRuleCheckItems(spaceFilter, agentFilter) {
     }
   }
 
-  return grouped.slice(0, 60).map((check) => ({
+  return grouped.slice(0, 50).map((check) => ({
     kind: "check",
     itemKey: check.itemKey,
     tsMs: check.tsMs,
@@ -415,7 +386,20 @@ function buildRuleCheckItems(spaceFilter, agentFilter) {
   }));
 }
 
-async function fetchLiveFragments(spaceFilter) {
+async function fetchLiveFragments(spaceFilter, isBackground = false) {
+  const latestMemEvent = (state.liveEvents || []).find((e) => e.source === "memory");
+  const latestMemKey = latestMemEvent ? latestMemEvent.key : "";
+  const curMemVer = Number(state.sliceVersions?.memory || 0);
+  if (
+    isBackground &&
+    liveState.lastFragFetchSpace === spaceFilter &&
+    latestMemKey === liveState.lastSeenMemoryEventKey &&
+    curMemVer === liveState.lastFragFetchVersion &&
+    liveState.fragments.length > 0
+  ) {
+    return liveState.fragments;
+  }
+
   const mapItem = (c) => ({
     space: c.space || spaceFilter || "personal",
     seq: Number(c.seq || 0),
@@ -424,12 +408,14 @@ async function fetchLiveFragments(spaceFilter) {
     domain: c.domain || "default",
     epoch: Number(c.epoch || 1),
     text: c.text || "",
+    class: c.class || "",
     createdAt: Number(c.createdAt || 0),
     anchorTxid: c.anchorTxid || "",
     version: Number(c.version || 1),
     hasHistory: Boolean(c.hasHistory || Number(c.version || 1) > 1),
     author: c.author || "",
     authorLabel: c.authorLabel || "",
+    stratum: resolveFragmentStratum(c),
     isAuthority: Boolean(c.isHumanTruth),
     epistemicBasis: c.epistemicBasis || (c.isHumanTruth ? "owner_asserted" : ""),
     freshnessStatus: c.freshnessStatus || "",
@@ -441,31 +427,32 @@ async function fetchLiveFragments(spaceFilter) {
       spaces: spaceFilter ? [spaceFilter] : [],
       zones: ["context", "public"],
       search: "",
-      limit: 120,
+      limit: 64,
     });
     const rawItems = Array.isArray(res && res.items) ? res.items : [];
     const filtered = spaceFilter
       ? rawItems
       : rawItems.filter((x) => !isSyntheticTestSpace(x.space));
+    liveState.totalLibraryCount = filtered.length;
+    liveState.lastFragFetchVersion = curMemVer;
+    liveState.lastFragFetchSpace = spaceFilter;
+    liveState.lastSeenMemoryEventKey = latestMemKey;
     return filtered.map(mapItem);
   } catch {
     return [];
   }
 }
 
-function buildLiveMemoryItems(frags, agentFilter) {
+function buildLiveMemoryItems(frags, agentFilter, nowMs = Date.now()) {
   const visible = frags.filter((f) => fragmentMatchesAgentFilter(f, agentFilter));
 
-  // Track which fragment is newest in each space so space-level AI recall queries (seq === 0)
-  // enrich that project's top memory instead of creating empty un-inspectable rows.
   const newestSeqBySpace = new Map();
   for (const f of visible) {
     const cur = newestSeqBySpace.get(f.space) || 0;
     if (f.seq > cur) newestSeqBySpace.set(f.space, f.seq);
   }
 
-  // Collapse identical duplicate text clones within the same project space so repeated automated
-  // test writes (e.g. 23 identical notes in one space) render as one crisp card with repeatCount.
+  // Collapse identical duplicate text clones within the same project space.
   const dedupedByContent = new Map();
   for (const f of visible) {
     const normText = String(f.text || "").trim().replace(/\s+/g, " ");
@@ -481,7 +468,9 @@ function buildLiveMemoryItems(frags, agentFilter) {
     dedupedByContent.set(contentKey, { frag: f, similarCount: 1 });
   }
 
-  const items = [];
+  const activeSessionItems = [];
+  const quietArchiveFallback = [];
+
   for (const { frag, similarCount } of dedupedByContent.values()) {
     const isTopInSpace = newestSeqBySpace.get(frag.space) === frag.seq;
     const touches = collectFragmentAgentTouches(frag.space, frag.seq, isTopInSpace);
@@ -490,7 +479,17 @@ function buildLiveMemoryItems(frags, agentFilter) {
     const recallNewer = Boolean(latestRecall && latestRecall.tsMs > createdMs);
     const tsMs = Math.max(createdMs, latestRecall ? latestRecall.tsMs : 0);
 
-    items.push({
+    const hasAiAuthor = Boolean(normAgentID(frag.author) || normAgentID(frag.authorLabel));
+    const isLiveSignal =
+      touches.length > 0 ||
+      hasAiAuthor ||
+      Number(frag.version || 1) > 1 ||
+      isRuledOutItem(frag) ||
+      frag.freshnessStatus === "drifted" ||
+      frag.freshnessStatus === "stale" ||
+      (createdMs > 0 && nowMs - createdMs <= RECENT_WINDOW_MS);
+
+    const record = {
       kind: "memory",
       itemKey: `mem:${frag.space}#${frag.seq}`,
       tsMs,
@@ -500,54 +499,80 @@ function buildLiveMemoryItems(frags, agentFilter) {
       similarCount,
       latestRecall: recallNewer ? latestRecall : null,
       touches,
-    });
+    };
+
+    if (isLiveSignal || agentFilter) {
+      activeSessionItems.push(record);
+    } else {
+      quietArchiveFallback.push(record);
+    }
   }
 
-  items.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0) || b.seq - a.seq);
-  return items;
+  activeSessionItems.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0) || b.seq - a.seq);
+  quietArchiveFallback.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0) || b.seq - a.seq);
+
+  // Avoid turning Live into a 120-note static library clone: keep live AI/recent events crisp,
+  // using a small recent fallback only when live events are sparse.
+  const combined = activeSessionItems.length >= MAX_FALLBACK_ARCHIVE_ITEMS
+    ? activeSessionItems.slice(0, MAX_LIVE_MEMORY_ITEMS)
+    : [...activeSessionItems, ...quietArchiveFallback.slice(0, MAX_FALLBACK_ARCHIVE_ITEMS - activeSessionItems.length)];
+
+  combined.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0) || b.seq - a.seq);
+  return combined;
 }
 
-async function fetchSelectedStory(space, seq, forceHistory = false) {
+async function fetchSelectedStory(space, seq, knownVersion = 0, forceReload = false) {
   if (!space || seq <= 0) {
     liveState.explore = null;
+    liveState.exploreKey = "";
     liveState.historyNodes = [];
     liveState.historyKey = "";
     return;
   }
   const key = `${space}#${seq}`;
+  const verHint = Number(knownVersion || 1);
   const encSp = encodeURIComponent(space);
-  const expPromise = apiFetch(`/api/memory/v1/spaces/${encSp}/fragments/${seq}/explore`).catch(async () => {
-    const lin = await apiFetch(`/api/memory/v1/spaces/${encSp}/fragments/${seq}/lineage`).catch(() => null);
-    if (!lin) return null;
-    return {
-      space,
-      seq,
-      root: { space, seq, commitHash: lin.commitHash || "" },
-      ancestors: [],
-      descendants: [],
-      backlinks: [],
-      freshness: lin.freshness || null,
-      epistemicBasis: lin.epistemicBasis || "",
-      decayRemainingSec: lin.decayRemainingSec || 0,
-      commitHash: lin.commitHash || "",
-    };
-  });
 
-  const needHist = forceHistory || liveState.historyKey !== key;
+  const needExplore = forceReload || liveState.exploreKey !== key || liveState.exploreVersion !== verHint;
+  const expPromise = needExplore
+    ? apiFetch(`/api/memory/v1/spaces/${encSp}/fragments/${seq}/explore`).catch(async () => {
+        const lin = await apiFetch(`/api/memory/v1/spaces/${encSp}/fragments/${seq}/lineage`).catch(() => null);
+        if (!lin) return null;
+        return {
+          space,
+          seq,
+          root: { space, seq, commitHash: lin.commitHash || "" },
+          ancestors: [],
+          descendants: [],
+          backlinks: [],
+          freshness: lin.freshness || null,
+          epistemicBasis: lin.epistemicBasis || "",
+          decayRemainingSec: lin.decayRemainingSec || 0,
+          commitHash: lin.commitHash || "",
+        };
+      })
+    : Promise.resolve(liveState.explore);
+
+  const needHist = forceReload || liveState.historyKey !== key || liveState.historyVersion !== verHint;
   const histPromise = needHist
     ? callMemoryRPC({ op: "memory.history", space, seq }).catch(() => ({ history: [] }))
     : Promise.resolve(null);
 
   const [expData, histRes] = await Promise.all([expPromise, histPromise]);
-  liveState.explore = expData;
+  if (needExplore) {
+    liveState.explore = expData;
+    liveState.exploreKey = key;
+    liveState.exploreVersion = verHint;
+  }
   if (histRes) {
     const list = Array.isArray(histRes.history)
       ? histRes.history
       : (Array.isArray(histRes.versions) ? histRes.versions : []);
     liveState.historyNodes = list;
     liveState.historyKey = key;
+    liveState.historyVersion = verHint;
     if (!liveState.historyExpandedVer || !list.some((n) => Number(n.version) === Number(liveState.historyExpandedVer))) {
-      liveState.historyExpandedVer = list.length ? Number(list[list.length - 1].version || list.length) : 0;
+      liveState.historyExpandedVer = list.length > 1 ? Number(list[list.length - 1].version || list.length) : 0;
     }
   }
 }
@@ -588,6 +613,7 @@ function computeLiveFingerprint(verified, repairs, available, memoryItems, check
     liveState.selectedSeq,
     liveState.historyNodes.length,
     liveState.historyExpandedVer,
+    liveState.recordOpen ? "rec1" : "rec0",
     (state.escalations || []).length,
     (state.undoQueue || []).length,
     (state.ruledOutCandidates || []).length,
@@ -624,7 +650,7 @@ export async function renderLiveView(opts = {}) {
   }
 
   const reqToken = ++liveState.loadingSeq;
-  const frags = await fetchLiveFragments(spaceFilter);
+  const frags = await fetchLiveFragments(spaceFilter, isBackground);
   if (reqToken !== liveState.loadingSeq) return;
   liveState.fragments = frags;
 
@@ -637,7 +663,7 @@ export async function renderLiveView(opts = {}) {
     liveState.agentFilter = "";
   }
 
-  const memoryItems = buildLiveMemoryItems(frags, liveState.agentFilter);
+  const memoryItems = buildLiveMemoryItems(frags, liveState.agentFilter, nowMs);
   const checkItems = buildRuleCheckItems(spaceFilter, liveState.agentFilter);
   const allItems = [...memoryItems, ...checkItems].sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
 
@@ -671,7 +697,13 @@ export async function renderLiveView(opts = {}) {
   }
 
   if (liveState.selectedKind === "memory" && liveState.selectedSeq > 0) {
-    await fetchSelectedStory(liveState.selectedSpace || spaceFilter || "personal", liveState.selectedSeq, false);
+    const knownFrag = frags.find((f) => f.space === liveState.selectedSpace && f.seq === liveState.selectedSeq);
+    await fetchSelectedStory(
+      liveState.selectedSpace || spaceFilter || "personal",
+      liveState.selectedSeq,
+      knownFrag ? knownFrag.version : 1,
+      false
+    );
     if (reqToken !== liveState.loadingSeq) return;
   }
 
@@ -686,9 +718,9 @@ export async function renderLiveView(opts = {}) {
 function paintLiveView(root, spaceFilter, verified, repairs, available, allItems, memoryItems, checkItems, activeItems) {
   root.innerHTML = `
     <div class="live-shell">
-      ${renderConnectionsStripHTML(verified, repairs, available)}
+      ${renderMastheadHTML(spaceFilter, verified, repairs, available)}
       ${renderActionableDecisionsHTML()}
-      ${renderLiveWorkspaceHTML(spaceFilter, verified, allItems, memoryItems, checkItems, activeItems)}
+      ${renderUnifiedStageHTML(spaceFilter, verified, memoryItems, activeItems)}
     </div>`;
 
   liveState.lastFingerprint = computeLiveFingerprint(verified, repairs, available, memoryItems, checkItems);
@@ -700,11 +732,29 @@ function paintLiveView(root, spaceFilter, verified, repairs, available, allItems
   }
 }
 
-/* ---------------- 1. VERIFIED AI CONNECTIONS STRIP (ZERO FALSE POSITIVES) ---------------- */
+/* ---------------- 1. OPEN BORDERLESS MASTHEAD & VERIFIED AI FILTER ---------------- */
 
-function renderConnectionsStripHTML(verified, repairs, available) {
+function renderMastheadHTML(spaceFilter, verified, repairs, available) {
   const testing = Boolean(state.connectionsTesting);
   const testedAge = state.connectionsLastTestedMs ? formatAge(state.connectionsLastTestedMs) : "";
+  const activeAgentObj = liveState.agentFilter ? verified.find((a) => a.id === liveState.agentFilter) : null;
+  const agName = activeAgentObj ? (activeAgentObj.shortLabel || activeAgentObj.label) : "";
+
+  let headingText = "Live activity";
+  if (agName && spaceFilter) headingText = `Live activity · ${agName} in ${spaceFilter}`;
+  else if (agName) headingText = `Live activity · ${agName}`;
+  else if (spaceFilter) headingText = `Live activity in ${spaceFilter}`;
+
+  const resetScopeHTML = spaceFilter
+    ? `<button type="button" class="live-scope-reset" id="live-reset-all-projects">All projects</button>`
+    : "";
+
+  const lensToggleHTML = `
+    <div class="seg-control" role="tablist" aria-label="Filter live activity">
+      <button type="button" class="seg-btn${liveState.lens === "all" ? " active" : ""}" role="tab" aria-selected="${liveState.lens === "all" ? "true" : "false"}" data-live-lens="all">All</button>
+      <button type="button" class="seg-btn${liveState.lens === "memories" ? " active" : ""}" role="tab" aria-selected="${liveState.lens === "memories" ? "true" : "false"}" data-live-lens="memories">Memories</button>
+      <button type="button" class="seg-btn${liveState.lens === "checks" ? " active" : ""}" role="tab" aria-selected="${liveState.lens === "checks" ? "true" : "false"}" data-live-lens="checks">Rule checks</button>
+    </div>`;
 
   let pillsHTML = "";
   if (verified.length > 0) {
@@ -744,26 +794,38 @@ function renderConnectionsStripHTML(verified, repairs, available) {
     .join("");
 
   const statusMeta = testing
-    ? "Testing live connections..."
+    ? "Testing..."
     : testedAge
-      ? `Tested ${testedAge} ago`
+      ? `Checked ${testedAge} ago`
       : "";
+  const connHubCount = Number((state.hubsSummary && state.hubsSummary.connectedCount) || 0);
+  const hubsBtnLabel = connHubCount > 0 ? `Hubs ${connHubCount}` : "Hubs";
 
   return `
-    <section class="live-conn-bar" aria-label="Verified AI connections">
-      <div class="live-conn-left">
-        ${pillsHTML}
-        ${repairPillsHTML}
-        ${!verified.length && available.length > 0 ? `<button type="button" class="primary-btn sm" id="live-connect-avail"${testing ? " disabled" : ""}>Connect &amp; test</button>` : ""}
+    <header class="live-masthead">
+      <div class="live-ws-head">
+        <div class="live-ws-title-group">
+          <h2 class="live-ws-title">${esc(headingText)}</h2>
+          ${resetScopeHTML}
+        </div>
+        ${lensToggleHTML}
       </div>
-      <div class="live-conn-right">
-        ${statusMeta ? `<span class="live-conn-meta num">${esc(statusMeta)}</span>` : ""}
-        <button type="button" class="live-quiet-action" id="live-test-conns"${testing ? " disabled" : ""}>
-          ${testing ? "Testing..." : "Test connections"}
-        </button>
-        <button type="button" class="live-quiet-action" id="live-manage-conns">Manage</button>
+      <div class="live-conn-strip" aria-label="Verified AI connections">
+        <div class="live-conn-left">
+          ${pillsHTML}
+          ${repairPillsHTML}
+          ${!verified.length && available.length > 0 ? `<button type="button" class="primary-btn sm" id="live-connect-avail"${testing ? " disabled" : ""}>Connect &amp; test</button>` : ""}
+        </div>
+        <div class="live-conn-right">
+          ${statusMeta ? `<span class="live-conn-meta num">${esc(statusMeta)}</span>` : ""}
+          <button type="button" class="live-quiet-action" id="live-test-conns"${testing ? " disabled" : ""}>
+            ${testing ? "Testing..." : "Test connections"}
+          </button>
+          <button type="button" class="live-quiet-action num" id="live-open-hubs">${esc(hubsBtnLabel)}</button>
+          <button type="button" class="live-quiet-action" id="live-manage-conns">Manage</button>
+        </div>
       </div>
-    </section>`;
+    </header>`;
 }
 
 /* ---------------- 2. CONDITIONAL HUMAN DECISIONS (ZERO CLUTTER AT REST) ---------------- */
@@ -826,55 +888,14 @@ function renderActionableDecisionsHTML() {
   return `<section class="live-decisions" aria-label="Items waiting for your decision">${rows.join("")}</section>`;
 }
 
-/* ---------------- 3. UNIFIED REAL-TIME ACTIVITY WORKSPACE (ZERO DUPLICATES WITH MEMORY TAB) ---------------- */
-
-function renderLiveWorkspaceHTML(spaceFilter, verified, allItems, memoryItems, checkItems, activeItems) {
-  const activeAgentObj = liveState.agentFilter ? verified.find((a) => a.id === liveState.agentFilter) : null;
-  const agName = activeAgentObj ? (activeAgentObj.shortLabel || activeAgentObj.label) : "";
-
-  let headingText = "Live activity";
-  if (agName && spaceFilter) headingText = `Live activity · ${agName} in ${spaceFilter}`;
-  else if (agName) headingText = `Live activity · ${agName}`;
-  else if (spaceFilter) headingText = `Live activity in ${spaceFilter}`;
-
-  const resetScopeHTML = spaceFilter
-    ? `<button type="button" class="live-scope-reset" id="live-reset-all-projects">Show all projects</button>`
-    : "";
-
-  const lensToggleHTML = `
-    <div class="seg-control" role="tablist" aria-label="Filter live activity">
-      <button type="button" class="seg-btn${liveState.lens === "all" ? " active" : ""}" role="tab" aria-selected="${liveState.lens === "all" ? "true" : "false"}" data-live-lens="all">
-        All${allItems.length ? ` <span class="num">${allItems.length}</span>` : ""}
-      </button>
-      <button type="button" class="seg-btn${liveState.lens === "memories" ? " active" : ""}" role="tab" aria-selected="${liveState.lens === "memories" ? "true" : "false"}" data-live-lens="memories">
-        Memories${memoryItems.length ? ` <span class="num">${memoryItems.length}</span>` : ""}
-      </button>
-      <button type="button" class="seg-btn${liveState.lens === "checks" ? " active" : ""}" role="tab" aria-selected="${liveState.lens === "checks" ? "true" : "false"}" data-live-lens="checks">
-        Rule checks${checkItems.length ? ` <span class="num">${checkItems.length}</span>` : ""}
-      </button>
-    </div>`;
-
-  const bodyHTML = renderUnifiedStageHTML(spaceFilter, activeItems, activeAgentObj);
-
-  return `
-    <section class="live-workspace">
-      <header class="live-ws-head">
-        <div class="live-ws-title-group">
-          <h2 class="live-ws-title">${esc(headingText)}</h2>
-          ${resetScopeHTML}
-        </div>
-        ${lensToggleHTML}
-      </header>
-      ${bodyHTML}
-    </section>`;
-}
+/* ---------------- 3. CHRONOLOGICAL LIVE STREAM & FOCUSED STORY SHEET ---------------- */
 
 function renderStreamRowHTML(item, isSelected, showSpaceName) {
   if (item.kind === "check") {
     const c = item.check;
-    const age = c.tsMs ? `${formatAge(c.tsMs)} ago` : "";
+    const age = c.tsMs ? formatAge(c.tsMs) : "";
     const metaBits = [esc(c.agentLabel)];
-    if (showSpaceName && c.space) metaBits.push(`<span class="mono">${esc(c.space)}</span>`);
+    if (showSpaceName && c.space && c.space !== "safety") metaBits.push(esc(c.space));
     if (age) metaBits.push(`<span class="num">${esc(age)}</span>`);
     if (c.repeatCount > 1) metaBits.push(`<span class="num">×${c.repeatCount}</span>`);
 
@@ -890,24 +911,21 @@ function renderStreamRowHTML(item, isSelected, showSpaceName) {
 
   const f = item.frag;
   const title = extractReadableTitle(f.text, `Memory #${f.seq}`);
-  const who = item.latestRecall
+  const writer = friendlyActorLabel(f.authorLabel || f.author);
+  const whoText = item.latestRecall
     ? `${item.latestRecall.label} recalled`
-    : (() => {
-        const w = friendlyActorLabel(f.authorLabel || f.author);
-        return w.charAt(0).toUpperCase() + w.slice(1);
-      })();
+    : `${capitalizeFirst(writer)}${Number(f.version || 1) > 1 ? " updated" : ""}`;
 
-  const metaBits = [esc(who)];
-  if (showSpaceName && f.space) metaBits.push(`<span class="mono">${esc(f.space)}</span>`);
-  if (item.tsMs) metaBits.push(`<span class="num">${esc(formatAge(item.tsMs))} ago</span>`);
-  if (Number(f.version || 1) > 1) metaBits.push(`<span class="num">v${Number(f.version)}</span>`);
+  const metaBits = [esc(whoText)];
+  if (showSpaceName && f.space) metaBits.push(esc(f.space));
+  if (item.tsMs) metaBits.push(`<span class="num">${esc(formatAge(item.tsMs))}</span>`);
 
-  let stateWord = `<span class="live-state-word is-muted">Memory</span>`;
+  let stateWord = `<span class="live-state-word is-muted">Saved</span>`;
   if (isRuledOutItem(f)) stateWord = `<span class="live-state-word is-bad">Ruled out</span>`;
   else if (f.freshnessStatus === "drifted" || f.freshnessStatus === "stale") stateWord = `<span class="live-state-word is-warn">Code changed</span>`;
   else if (item.latestRecall) stateWord = `<span class="live-state-word is-cond">Recalled</span>`;
+  else if (Number(f.version || 1) > 1) stateWord = `<span class="live-state-word is-warn num">v${Number(f.version)}</span>`;
   else if (f.zone === "Public") stateWord = `<span class="live-state-word is-ok">Public</span>`;
-  else if (Number(f.version || 1) > 1) stateWord = `<span class="live-state-word is-warn">Updated</span>`;
 
   return `<button type="button" class="live-row${isSelected ? " is-selected" : ""}" data-live-item="${esc(item.itemKey)}">
     <span class="live-row-title">${esc(title)}</span>
@@ -944,6 +962,7 @@ function resolveSelectedMemoryFromState(defaultSpace, activeItems) {
         hasHistory: Boolean(r.hasHistory || Number(r.version || 1) > 1),
         author: r.author || "",
         authorLabel: r.authorLabel || "",
+        stratum: resolveFragmentStratum(Object.assign({}, r, { stratum: liveState.explore.stratum || r.stratum, epistemicBasis: liveState.explore.epistemicBasis })),
         isAuthority: Boolean(r.isHumanTruth),
         epistemicBasis: liveState.explore.epistemicBasis || "owner_asserted",
         freshnessStatus: "",
@@ -954,7 +973,39 @@ function resolveSelectedMemoryFromState(defaultSpace, activeItems) {
   return { frag: null, item: null };
 }
 
-function renderUnifiedStageHTML(spaceFilter, activeItems, activeAgentObj) {
+function renderGroupedStreamHTML(activeItems, showSpaceName, memoryItemsCount) {
+  const nowMs = Date.now();
+  const buckets = new Set(activeItems.map((it) => timeBucketLabel(it.tsMs, nowMs)));
+  const showBucketHeaders = buckets.size > 1 && activeItems.length >= 4;
+
+  let lastBucket = "";
+  const chunks = [];
+  for (const it of activeItems) {
+    if (showBucketHeaders) {
+      const b = timeBucketLabel(it.tsMs, nowMs);
+      if (b !== lastBucket) {
+        lastBucket = b;
+        chunks.push(`<div class="live-time-divider">${esc(b)}</div>`);
+      }
+    }
+    const isSel =
+      it.itemKey === liveState.selectedItemKey ||
+      (liveState.selectedKind === "memory" && it.kind === "memory" && it.space === liveState.selectedSpace && it.seq === liveState.selectedSeq);
+    chunks.push(renderStreamRowHTML(it, isSel, showSpaceName));
+  }
+
+  if (liveState.lens !== "checks" && liveState.totalLibraryCount > memoryItemsCount) {
+    chunks.push(
+      `<button type="button" class="live-library-foot" id="live-browse-all-memories">
+        <span>Browse all <span class="num">${liveState.totalLibraryCount}</span> memories in Memory →</span>
+      </button>`
+    );
+  }
+  return chunks.join("");
+}
+
+function renderUnifiedStageHTML(spaceFilter, verified, memoryItems, activeItems) {
+  const activeAgentObj = liveState.agentFilter ? verified.find((a) => a.id === liveState.agentFilter) : null;
   const selItem = activeItems.find((it) => it.itemKey === liveState.selectedItemKey) || null;
   const memResolved = liveState.selectedKind === "memory"
     ? resolveSelectedMemoryFromState(spaceFilter, activeItems)
@@ -985,14 +1036,7 @@ function renderUnifiedStageHTML(spaceFilter, activeItems, activeAgentObj) {
   }
 
   const showSpaceName = !spaceFilter;
-  const streamHTML = activeItems
-    .map((it) => {
-      const isSel =
-        it.itemKey === liveState.selectedItemKey ||
-        (liveState.selectedKind === "memory" && it.kind === "memory" && it.space === liveState.selectedSpace && it.seq === liveState.selectedSeq);
-      return renderStreamRowHTML(it, isSel, showSpaceName);
-    })
-    .join("");
+  const streamHTML = renderGroupedStreamHTML(activeItems, showSpaceName, memoryItems.length);
 
   const rightPaneHTML =
     selItem && selItem.kind === "check"
@@ -1006,7 +1050,7 @@ function renderUnifiedStageHTML(spaceFilter, activeItems, activeAgentObj) {
     </div>`;
 }
 
-/* ---------------- RIGHT PANE A: MEMORY EVOLUTION & VERIFIABLE RECORD (arXiv:2506.13246v1) ---------------- */
+/* ---------------- RIGHT PANE A: AIRY MEMORY STORY & NON-DESTRUCTIVE LINEAGE (arXiv:2506.13246v1) ---------------- */
 
 function renderFragmentStoryHTML(defaultSpace, sel, streamItem = null) {
   if (!sel) {
@@ -1022,38 +1066,61 @@ function renderFragmentStoryHTML(defaultSpace, sel, streamItem = null) {
   const isPublic = sel.zone === "Public";
 
   const canBack = liveState.navIndex > 0;
+  const canFwd = liveState.navIndex >= 0 && liveState.navIndex < liveState.navStack.length - 1;
   const navTrailHTML = liveState.navStack.length > 1
     ? `<div class="live-crumb-bar">
-        <button type="button" class="live-quiet-action" id="live-nav-back"${canBack ? "" : " disabled"}>← Previous memory</button>
+        <div style="display:flex;gap:14px;align-items:center">
+          <button type="button" class="live-quiet-action" id="live-nav-back"${canBack ? "" : " disabled"}>← Back</button>
+          ${canFwd ? `<button type="button" class="live-quiet-action" id="live-nav-fwd">Forward →</button>` : ""}
+        </div>
         <span class="live-crumb-path mono">${esc(sp)}#${sel.seq}</span>
       </div>`
     : "";
 
+  // Calm, concise attribution line (at most 3 human facts, zero 6-item metadata soup).
   const verb = basis === "agent_unverified" ? "Drafted by" : verCount > 1 ? "Updated by" : "Saved by";
   const provParts = [];
   if (streamItem && streamItem.latestRecall) {
     const recAge = streamItem.latestRecall.tsMs ? ` ${formatAge(streamItem.latestRecall.tsMs)} ago` : "";
     provParts.push(`<strong class="live-recall-lead">Recalled by ${esc(streamItem.latestRecall.label)}${esc(recAge)}</strong>`);
+    provParts.push(`<span>${verb.toLowerCase()} ${esc(who)}</span>`);
+  } else {
+    const savedAge = sel.createdAt ? ` ${formatAge(sel.createdAt)} ago` : "";
+    provParts.push(`<strong>${verb} ${esc(who)}</strong>${savedAge ? `<span class="num">${esc(savedAge)}</span>` : ""}`);
   }
-  provParts.push(`<strong>${verb} ${esc(who)}</strong>`);
-  if (sp) provParts.push(`<span class="mono">${esc(sp)}</span>`);
-  if (sel.createdAt) provParts.push(`<span class="num">${esc(formatAge(sel.createdAt))} ago</span>`);
-  provParts.push(isPublic ? `<span class="live-pub-label">Public (shareable)</span>` : `<span>Private to your AIs</span>`);
-  if (sel.isAuthority) provParts.push(`<span class="live-pin-label">Pinned by you</span>`);
+  if (!liveState.spaceFilter && sp) provParts.push(`<span>in ${esc(sp)}</span>`);
+  if (isPublic) provParts.push(`<span class="live-pub-label">Public</span>`);
+  else if (sel.isAuthority) provParts.push(`<span class="live-pin-label">Pinned</span>`);
+
+  // Conditional exception notices ONLY when something needs attention.
+  const notices = [];
+  const replacedByNode = ((exp && exp.descendants) || []).find(
+    (d) => (d.relation === "superseded_by" || d.relation === "supersedes") && d.seq > 0 && !d.forgotten
+  );
+  if (replacedByNode) {
+    notices.push(
+      `<div class="live-calm-notice is-warn">
+        <span>Earlier snapshot (<code>#${sel.seq}</code>). A newer version replaced this note.</span>
+        <button type="button" class="live-inline-link" data-jump-frag-sp="${esc(replacedByNode.space || sp)}" data-jump-frag-seq="${replacedByNode.seq}">View latest →</button>
+      </div>`
+    );
+  }
 
   const fr = (exp && exp.freshness) || {};
-  let driftNotice = "";
   if (fr.driftedFiles && fr.driftedFiles.length > 0) {
-    driftNotice = `<div class="live-calm-notice is-warn">Workspace code changed since this memory was saved (<code>${esc(fr.driftedFiles.join(", "))}</code>).</div>`;
+    notices.push(`<div class="live-calm-notice is-warn"><span>Code changed since this memory was saved (<code>${esc(fr.driftedFiles.join(", "))}</code>).</span></div>`);
   } else if (fr.missingFiles && fr.missingFiles.length > 0) {
-    driftNotice = `<div class="live-calm-notice is-warn">Referenced code file was moved or removed (<code>${esc(fr.missingFiles.join(", "))}</code>).</div>`;
+    notices.push(`<div class="live-calm-notice is-warn"><span>Referenced file was moved or deleted (<code>${esc(fr.missingFiles.join(", "))}</code>).</span></div>`);
   } else if (sel.freshnessStatus === "drifted" || sel.freshnessStatus === "stale") {
-    driftNotice = `<div class="live-calm-notice is-warn">Workspace code changed since this memory was saved.</div>`;
+    notices.push(`<div class="live-calm-notice is-warn"><span>Workspace code changed since this memory was saved.</span></div>`);
   }
 
-  const evolutionHTML = renderEvolutionSectionHTML(sp, sel, verCount);
+  const { headline, bodyText } = splitHeadlineAndBody(sel.text, `Memory #${sel.seq}`);
+  const bodyProseHTML = renderFriendlyMemoryBody(bodyText);
+
+  const evolutionHTML = renderEvolutionSectionHTML(verCount);
   const connectionsHTML = renderConnectionsAndRecallsHTML(sp, sel, exp);
-  const recordHTML = renderVerifiableRecordHTML(sp, sel, exp, basis);
+  const recordHTML = renderVerifiableRecordHTML(sp, sel, exp, basis, verCount);
 
   return `
     ${navTrailHTML}
@@ -1061,8 +1128,11 @@ function renderFragmentStoryHTML(defaultSpace, sel, streamItem = null) {
       <div class="live-prov-line">${provParts.join(` <span class="mem-dot-sep">·</span> `)}</div>
       <button type="button" class="live-quiet-action" id="live-open-in-memory">Open in Memory →</button>
     </header>
-    ${driftNotice}
-    <div class="live-prose">${renderCleanFragmentProse(sel.text)}</div>
+    <div class="live-story-body">
+      ${notices.join("")}
+      <h3 class="live-story-title">${esc(headline)}</h3>
+      ${bodyProseHTML ? `<div class="live-prose">${bodyProseHTML}</div>` : ""}
+    </div>
     ${evolutionHTML}
     ${connectionsHTML}
     ${recordHTML}`;
@@ -1075,15 +1145,11 @@ function stripGitDiffHeaders(lines) {
   });
 }
 
-function renderEvolutionSectionHTML(sp, sel, verCount) {
+function renderEvolutionSectionHTML(verCount) {
   const nodes = liveState.historyNodes || [];
+  // Zero boilerplate when a memory is still on its original v1 snapshot.
   if (nodes.length <= 1 && verCount <= 1) {
-    return `
-      <section class="live-story-sec" aria-label="How this memory evolved">
-        <div class="live-origin-line">
-          <strong>History:</strong> Original version (<span class="num">v1</span>). Future updates add <span class="num">v2</span> without overwriting <span class="num">v1</span>.
-        </div>
-      </section>`;
+    return "";
   }
 
   const ordered = [...nodes].sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
@@ -1091,8 +1157,7 @@ function renderEvolutionSectionHTML(sp, sel, verCount) {
     .map((n) => {
       const ver = Number(n.version || 1);
       const isOpen = Number(liveState.historyExpandedVer) === ver;
-      const who = friendlyActorLabel(n.authorLabel || n.author);
-      const whoCap = who.charAt(0).toUpperCase() + who.slice(1);
+      const whoCap = capitalizeFirst(friendlyActorLabel(n.authorLabel || n.author));
       const age = n.createdAt ? `${formatAge(n.createdAt)} ago` : "";
       const summary = n.reason && n.reason !== "edited by human"
         ? n.reason
@@ -1102,7 +1167,7 @@ function renderEvolutionSectionHTML(sp, sel, verCount) {
       const diffHTML = isOpen && diffs.length > 0
         ? `<div class="mem-diff-box" aria-label="Changes in version ${ver}">
             ${diffs
-              .slice(0, 20)
+              .slice(0, 18)
               .map((ln) => {
                 const s = String(ln || "");
                 const cls = s.startsWith("+") ? "is-add" : s.startsWith("-") ? "is-del" : "";
@@ -1137,7 +1202,7 @@ function renderEvolutionSectionHTML(sp, sel, verCount) {
     <section class="live-story-sec" aria-label="How this memory evolved">
       <div class="live-sec-head">
         <h3 class="live-sec-title">How this memory evolved</h3>
-        <span class="live-sec-note">Updates add a new version instead of overwriting earlier history.</span>
+        <span class="live-sec-note">Earlier versions stay intact when a memory is updated.</span>
       </div>
       <div class="mem-vlist">${stepsHTML}</div>
     </section>`;
@@ -1191,11 +1256,11 @@ function renderConnectionsAndRecallsHTML(sp, sel, exp) {
   }
 
   const touches = collectFragmentAgentTouches(sp, sel.seq, false);
-  if (!links.length && !touches.length) return "";
+  if (!links.length && touches.length <= 1) return "";
 
-  const touchesLineHTML = touches.length > 0
+  const touchesLineHTML = touches.length > 1
     ? `<div class="live-touches-line">
-        <strong>Recent AI activity:</strong>
+        <strong>Shared across AIs:</strong>
         ${touches
           .slice(0, 4)
           .map((t) => `${esc(t.verb)} ${esc(t.label)}${t.tsSec ? ` <span class="num">${esc(formatAge(t.tsSec))} ago</span>` : ""}`)
@@ -1209,12 +1274,14 @@ function renderConnectionsAndRecallsHTML(sp, sel, exp) {
           .slice(0, 6)
           .map((lk) =>
             lk.isVault
-              ? `<button type="button" class="live-link-row" data-open-vault-sp="${esc(lk.space)}">
-                  <span><strong>${esc(lk.verb)}:</strong> ${esc(lk.title)}</span>
+              ? `<button type="button" class="live-graph-row" data-open-vault-sp="${esc(lk.space)}" data-open-vault-seq="${Number(lk.seq || 0)}">
+                  <span class="live-graph-verb">${esc(lk.verb)}</span>
+                  <span class="live-graph-title">${esc(lk.title)}</span>
                   <span class="live-link-arrow">Vault →</span>
                 </button>`
-              : `<button type="button" class="live-link-row" data-jump-frag-sp="${esc(lk.space)}" data-jump-frag-seq="${lk.seq}">
-                  <span><strong>${esc(lk.verb)}:</strong> ${esc(lk.title)}</span>
+              : `<button type="button" class="live-graph-row" data-jump-frag-sp="${esc(lk.space)}" data-jump-frag-seq="${lk.seq}">
+                  <span class="live-graph-verb">${esc(lk.verb)}</span>
+                  <span class="live-graph-title">${esc(lk.title)}</span>
                   <span class="live-link-arrow">→</span>
                 </button>`
           )
@@ -1229,7 +1296,7 @@ function renderConnectionsAndRecallsHTML(sp, sel, exp) {
     </section>`;
 }
 
-function renderVerifiableRecordHTML(sp, sel, exp, basis) {
+function renderVerifiableRecordHTML(sp, sel, exp, basis, verCount) {
   const r = (exp && exp.root) || {};
   const domain = r.domain || sel.domain || "default";
   const epoch = Number(r.epoch || sel.epoch || 1);
@@ -1238,18 +1305,26 @@ function renderVerifiableRecordHTML(sp, sel, exp, basis) {
   const commitHash = r.commitHash || (exp && exp.commitHash) || "";
   const anchorTxid = r.anchorTxid || sel.anchorTxid || "";
   const batchN = r.batchN !== undefined && r.batchN !== null && Number(r.batchN) >= 0 ? Number(r.batchN) : null;
+  const receipts = (exp && Array.isArray(exp.receipts)) ? exp.receipts : [];
+  const firstToken = receipts.find((rc) => rc && rc.token)?.token || "";
 
   const anchorShort = anchorTxid || batchN !== null ? "Timestamped on-chain" : "Signed on device";
+  const stratumCode = resolveFragmentStratum(Object.assign({}, sel, { stratum: exp?.stratum || sel.stratum, epistemicBasis: basis }));
+  const stratumLabel = formatStratumLabel(stratumCode);
   const basisLabel =
-    basis === "grounded"
-      ? "Checked against workspace code"
-      : basis === "agent_unverified"
-        ? "AI draft (fades after 14 days unless kept)"
-        : "Verified by you";
+    stratumCode === "verified"
+      ? `${stratumLabel} · Checked against code or proof`
+      : stratumCode === "agent"
+        ? `${stratumLabel} · 14-day AI note unless kept`
+        : `${stratumLabel} · Human or ingested source`;
+
+  const scopeParts = [sel.zone === "Public" ? "Public (shareable)" : "Context (private to your local AIs)"];
+  if (domain && domain !== "default" && domain !== "general") scopeParts.push(`Topic ${domain}`);
+  scopeParts.push(`Key epoch ${epoch}`);
 
   const rows = [
-    { k: "Fragment ID", v: `${sp}#${sel.seq}`, mono: true },
-    { k: "Access scope", v: `${sel.zone} · Topic ${domain} · Key epoch ${epoch}` },
+    { k: "Fragment ID", v: `${sp}#${sel.seq} (v${verCount})`, mono: true },
+    { k: "Visibility & scope", v: scopeParts.join(" · ") },
     { k: "Basis", v: basisLabel },
     {
       k: "Timestamp",
@@ -1269,8 +1344,8 @@ function renderVerifiableRecordHTML(sp, sel, exp, basis) {
   return `
     <details class="mem-record"${liveState.recordOpen ? " open" : ""}>
       <summary class="mem-record-summary">
-        <span>Verifiable record · <span class="mono">${esc(sp)}#${sel.seq}</span> · Key epoch <span class="num">${epoch}</span> · ${esc(anchorShort)}</span>
-        <span class="mem-record-toggle">Details</span>
+        <span>Verifiable record · <span class="mono">${esc(sp)}#${sel.seq}</span> · <span class="num">v${verCount}</span></span>
+        <span class="mem-record-toggle">${esc(anchorShort)}</span>
       </summary>
       <div class="mem-record-body">
         <div class="mem-record-dl">
@@ -1289,11 +1364,19 @@ function renderVerifiableRecordHTML(sp, sel, exp, basis) {
             )
             .join("")}
         </div>
+        ${
+          firstToken
+            ? `<div class="mem-record-foot">
+                <span class="section-sub">Signed proof linked to this memory.</span>
+                <button type="button" class="live-inline-link" data-verify-tok="${esc(firstToken)}">Inspect in Proofs →</button>
+              </div>`
+            : ""
+        }
       </div>
     </details>`;
 }
 
-/* ---------------- RIGHT PANE B: PLAIN-ENGLISH PRE-TOOL RULE VERDICT INSPECTOR ---------------- */
+/* ---------------- RIGHT PANE B: AIRY PRE-TOOL RULE VERDICT SHEET (ZERO NESTED BOXES) ---------------- */
 
 function renderRuleCheckStoryHTML(sel) {
   if (!sel) {
@@ -1302,24 +1385,33 @@ function renderRuleCheckStoryHTML(sel) {
 
   const explainSentence =
     sel.decision === "Blocked"
-      ? "Nektar stopped this action outside the AI model before it could run."
+      ? "Stopped outside the AI model before the action could run."
       : sel.decision === "Held"
-        ? "Nektar paused this action outside the AI model and is waiting for your approval."
-        : "Nektar checked your active Rules outside the AI model and allowed this action.";
+        ? "Paused outside the AI model waiting for your approval."
+        : "Checked against your active Rules outside the AI model and allowed.";
 
   const repeatBit = sel.repeatCount > 1
     ? `<span class="mem-dot-sep">·</span><span class="num">${sel.repeatCount} matching checks</span>`
     : "";
 
-  const structRows = [
-    { k: "AI connected", v: sel.agentLabel, mono: false },
-    { k: "Action checked", v: sel.actionNoun || "Tool action", mono: false },
+  const factRows = [
+    { k: "Connected AI", v: esc(sel.agentLabel) },
+    {
+      k: "Attempted",
+      v: sel.target
+        ? `${esc(sel.actionNoun || "Tool action")} · <code class="mono">${esc(sel.target)}</code>`
+        : esc(sel.actionNoun || "Tool action"),
+    },
+    { k: "Rules scope", v: `<span class="mono">${esc(sel.space || "safety")}</span>` },
+    { k: "Why", v: esc(sel.reason) },
   ];
-  if (sel.target) {
-    structRows.push({ k: "Target", v: sel.target, mono: true });
+
+  if (sel.seq > 0 && sel.space && sel.space !== "safety") {
+    factRows.push({
+      k: "Backing memory",
+      v: `<button type="button" class="live-inline-link mono" data-jump-frag-sp="${esc(sel.space)}" data-jump-frag-seq="${sel.seq}">${esc(sel.space)}#${sel.seq} →</button>`,
+    });
   }
-  structRows.push({ k: "Rules scope", v: sel.space || "safety", mono: true });
-  structRows.push({ k: "Why", v: sel.reason, mono: false });
 
   const hasRecord = Boolean(sel.receipt || sel.hdp);
   const recordRows = [];
@@ -1333,8 +1425,8 @@ function renderRuleCheckStoryHTML(sel) {
   const recordHTML = hasRecord
     ? `<details class="mem-record"${liveState.recordOpen ? " open" : ""}>
         <summary class="mem-record-summary">
-          <span>Verifiable record · <span class="mono">${esc(sel.space || "safety")}</span> · Signed outside AI model</span>
-          <span class="mem-record-toggle">Details</span>
+          <span>Verifiable record · <span class="mono">${esc(sel.space || "safety")}</span></span>
+          <span class="mem-record-toggle">Signed outside AI model</span>
         </summary>
         <div class="mem-record-body">
           <div class="mem-record-dl">
@@ -1362,24 +1454,24 @@ function renderRuleCheckStoryHTML(sel) {
         ${sel.tsMs ? `<span class="mem-dot-sep">·</span><span class="num">${esc(formatAge(sel.tsMs))} ago</span>` : ""}
         ${repeatBit}
       </div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap">
-        ${sel.receipt ? `<button type="button" class="live-quiet-action" data-verify-tok="${esc(sel.receipt)}">Verify proof →</button>` : ""}
-        <button type="button" class="live-quiet-action" id="live-open-in-rules">Open in Rules →</button>
+      <div style="display:flex;gap:14px;flex-wrap:wrap">
+        ${sel.receipt ? `<button type="button" class="live-quiet-action" data-verify-tok="${esc(sel.receipt)}">Inspect in Proofs →</button>` : ""}
+        <button type="button" class="live-quiet-action" id="live-open-in-rules">Adjust in Rules →</button>
       </div>
     </header>
-    <div class="live-check-hero">
-      <h3 class="live-check-heading">${esc(sel.title)}</h3>
+    <div class="live-story-body">
+      <h3 class="live-story-title">${esc(sel.title)}</h3>
       <p class="live-check-explain">${esc(explainSentence)}</p>
-    </div>
-    <div class="mem-struct-block ${sel.decision === "Blocked" ? "is-bad" : sel.decision === "Held" ? "is-amber" : "is-ok"}">
-      ${structRows
-        .map(
-          (r) => `<div class="mem-struct-row">
-            <span class="mem-struct-k">${esc(r.k)}</span>
-            <span class="mem-struct-v${r.mono ? " mono" : ""}">${esc(r.v)}</span>
-          </div>`
-        )
-        .join("")}
+      <div class="live-facts">
+        ${factRows
+          .map(
+            (r) => `<div class="live-fact-row">
+              <span class="live-fact-k">${esc(r.k)}</span>
+              <span class="live-fact-v">${r.v}</span>
+            </div>`
+          )
+          .join("")}
+      </div>
     </div>
     ${recordHTML}`;
 }
@@ -1415,8 +1507,8 @@ async function selectLiveFragmentInPlace(root, space, seq, pushNav = false, stre
     btn.classList.toggle("is-selected", btn.dataset.liveItem === liveState.selectedItemKey);
   });
 
-  await fetchSelectedStory(sp, n, false);
   const hit = (streamItem && streamItem.frag) || (liveState.fragments || []).find((f) => f.seq === n && f.space === sp) || null;
+  await fetchSelectedStory(sp, n, hit ? hit.version : 1, false);
   const pane = root.querySelector("#live-story-pane");
   if (pane) {
     let target = hit;
@@ -1436,6 +1528,7 @@ async function selectLiveFragmentInPlace(root, space, seq, pushNav = false, stre
         hasHistory: Boolean(r.hasHistory || Number(r.version || 1) > 1),
         author: r.author || "",
         authorLabel: r.authorLabel || "",
+        stratum: resolveFragmentStratum(Object.assign({}, r, { stratum: liveState.explore.stratum || r.stratum, epistemicBasis: liveState.explore.epistemicBasis })),
         isAuthority: Boolean(r.isHumanTruth),
         epistemicBasis: liveState.explore.epistemicBasis || "owner_asserted",
         freshnessStatus: "",
@@ -1489,9 +1582,14 @@ function bindLiveEvents(root, spaceFilter, activeItems) {
     };
   }
 
+  const openHubsBtn = root.querySelector("#live-open-hubs");
+  if (openHubsBtn) {
+    openHubsBtn.onclick = () => openOverflowView("agents", { subtab: "hubs" });
+  }
+
   const manageBtn = root.querySelector("#live-manage-conns");
   if (manageBtn) {
-    manageBtn.onclick = () => openOverflowView("agents");
+    manageBtn.onclick = () => openOverflowView("agents", { subtab: "ai" });
   }
 
   const connAvailBtn = root.querySelector("#live-connect-avail");
@@ -1516,7 +1614,7 @@ function bindLiveEvents(root, spaceFilter, activeItems) {
           body: { approve: b.dataset.act === "approve" },
         });
         showToast(b.dataset.act === "approve" ? "Allowed once" : "Denied action");
-        await refreshAll();
+        await refreshSlices(["host", "escalations", "rules"]);
       } catch (e) {
         showToast(e.message, true);
       }
@@ -1540,7 +1638,7 @@ function bindLiveEvents(root, spaceFilter, activeItems) {
           },
         });
         showToast(`Saved "${b.dataset.escPref}" to Rules`);
-        await refreshAll();
+        await refreshSlices(["host", "escalations", "rules"]);
       } catch (e) {
         showToast(e.message, true);
       }
@@ -1552,7 +1650,7 @@ function bindLiveEvents(root, spaceFilter, activeItems) {
       try {
         await apiFetch("/api/memory/v1/grace/undo", { method: "POST", body: { captureId: b.dataset.undo } });
         showToast("Undid auto-saved memory");
-        await refreshAll();
+        await refreshSlices(["grace", "memory", "hygiene"]);
       } catch (e) {
         showToast(e.message, true);
       }
@@ -1567,7 +1665,7 @@ function bindLiveEvents(root, spaceFilter, activeItems) {
           body: { sessionId: b.dataset.roSid, reason: "Failed in prior session (confirmed in Live)" },
         });
         showToast("Saved ruled-out warning");
-        await refreshAll();
+        await refreshSlices(["memory", "hygiene", "spaces"]);
       } catch (e) {
         showToast(e.message, true);
       }
@@ -1599,6 +1697,11 @@ function bindLiveEvents(root, spaceFilter, activeItems) {
 
   const emptyAllBtn = root.querySelector("#live-empty-all-projects");
   if (emptyAllBtn) emptyAllBtn.onclick = resetToAllProjects;
+
+  const browseMemBtn = root.querySelector("#live-browse-all-memories");
+  if (browseMemBtn) {
+    browseMemBtn.onclick = () => switchTab("memory", { space: spaceFilter || "" });
+  }
 
   const clearAg = root.querySelector("#live-clear-agent");
   if (clearAg) {
@@ -1690,6 +1793,16 @@ function bindStoryPaneEvents(root, defaultSpace, selFrag, selCheck = null, strea
     };
   }
 
+  const navFwd = pane.querySelector("#live-nav-fwd");
+  if (navFwd) {
+    navFwd.onclick = () => {
+      if (liveState.navIndex < 0 || liveState.navIndex >= liveState.navStack.length - 1) return;
+      liveState.navIndex++;
+      const next = liveState.navStack[liveState.navIndex];
+      void selectLiveFragmentInPlace(root, next.space, next.seq, false, null);
+    };
+  }
+
   pane.querySelectorAll("[data-live-ver]").forEach((btn) => {
     btn.onclick = () => {
       const ver = Number(btn.dataset.liveVer || 0);
@@ -1708,7 +1821,14 @@ function bindStoryPaneEvents(root, defaultSpace, selFrag, selCheck = null, strea
   });
 
   pane.querySelectorAll("[data-open-vault-sp]").forEach((btn) => {
-    btn.onclick = () => switchTab("vault", { space: btn.dataset.openVaultSp || fSp });
+    btn.onclick = () => {
+      const vSeq = Number(btn.dataset.openVaultSeq || 0);
+      switchTab("memory", {
+        zone: "Vault",
+        space: btn.dataset.openVaultSp || fSp,
+        selectSeq: vSeq > 0 ? vSeq : undefined,
+      });
+    };
   });
 
   const rec = pane.querySelector(".mem-record");

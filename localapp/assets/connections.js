@@ -1,4 +1,4 @@
-import { state, apiFetch, showToast, refreshAll } from "./app.js";
+import { state, apiFetch, showToast, refreshSlices } from "./app.js";
 
 export const KNOWN_AGENT_LABELS = {
   claude: "Claude Code",
@@ -329,7 +329,7 @@ function decorateWithPulse(rec, nowMs) {
   const hot = nowMs - pulseAt < 4000;
   let sub = "Verified";
   if (rec.liveVerified) {
-    sub = rec.mcpToolsCount > 0 ? `Verified · ${rec.mcpToolsCount} tools` : "Verified live";
+    sub = rec.mcpToolsCount > 0 ? `Verified · ${rec.mcpToolsCount} ${rec.mcpToolsCount === 1 ? "tool" : "tools"}` : "Verified live";
   } else if (rec.status === "configured") {
     sub = "Configured";
   } else if (rec.status === "needs_repair") {
@@ -478,12 +478,43 @@ export async function repairAndTestConnection(clientId = "", onUpdate = null) {
       method: "POST",
       body: { agentId: clientId || "" },
     });
-    await refreshAll();
+    await refreshSlices(["host", "connections", "dock"]);
     await runLiveConnectionProbe({ clientId, silent: false, onUpdate });
   } catch (err) {
     state.connectionsTesting = false;
     state.connectionsTestingClient = "";
     showToast(err.message || "Could not repair connection", true);
+    if (onUpdate) onUpdate();
+  }
+}
+
+// toggleAgentConnection implements the 1-click Connected switch for installed AI coding tools.
+export async function toggleAgentConnection(clientId, shouldConnect, onUpdate = null) {
+  const id = normAgentID(clientId) || String(clientId || "").toLowerCase();
+  if (!id) return;
+  if (shouldConnect) {
+    return repairAndTestConnection(id, onUpdate);
+  }
+  state.connectionsTesting = true;
+  state.connectionsTestingClient = id;
+  if (onUpdate) onUpdate();
+  try {
+    await apiFetch("/api/host/connect-agent", {
+      method: "POST",
+      body: { agentId: id, disconnect: true },
+    });
+    if (state.connectionProbesById) {
+      const next = Object.assign({}, state.connectionProbesById);
+      delete next[id];
+      state.connectionProbesById = next;
+    }
+    await refreshSlices(["host", "connections", "dock"]);
+    showToast(`Disconnected ${KNOWN_AGENT_LABELS[id] || id}`);
+  } catch (err) {
+    showToast(err.message || "Could not disconnect AI tool", true);
+  } finally {
+    state.connectionsTesting = false;
+    state.connectionsTestingClient = "";
     if (onUpdate) onUpdate();
   }
 }

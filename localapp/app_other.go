@@ -41,19 +41,16 @@ func Run(ctx context.Context, cfg Config) error {
 	defer bridge.close()
 
 	if cfg.AutoStartEngines && cfg.StartEngines != nil {
-		bridge.mu.Lock()
-		bridge.booting = true
-		bridge.mu.Unlock()
+		bridge.setBootState(true, "")
 		go func() {
 			sCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 			defer cancel()
 			_, sErr := cfg.StartEngines(sCtx)
-			bridge.mu.Lock()
-			bridge.booting = false
 			if sErr != nil {
-				bridge.bootErr = sErr.Error()
+				bridge.setBootState(false, sErr.Error())
+			} else {
+				bridge.setBootState(false, "")
 			}
-			bridge.mu.Unlock()
 		}()
 	}
 

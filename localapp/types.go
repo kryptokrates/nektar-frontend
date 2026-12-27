@@ -84,6 +84,7 @@ type Config struct {
 	ResolveEndpoints   func() Endpoints
 	LoadTriggers       func() []TriggerStat
 	LoadGateDecisions  func() []GateDecision
+	LoadGateSnapshot   func() ([]TriggerStat, []GateDecision)
 	DetectArmedClients func() []string
 	LoadDiscipline     func() DisciplineInfo
 	IsOffline          func() bool
@@ -95,11 +96,21 @@ type Config struct {
 	CopyHandoffSpace func(ctx context.Context, space string) (string, error)
 	ExportMarkdown   func(ctx context.Context, space, outDir string) (string, error)
 	ConnectAgent     func(ctx context.Context, agentID string) (string, error)
+	DisconnectAgent  func(ctx context.Context, agentID string) (string, error)
 	TestRule         func(ctx context.Context, space, input string) (RuleTestResult, error)
 	TestRuleWithTool func(ctx context.Context, space, tool, input string) (RuleTestResult, error)
 	VerifyToken      func(ctx context.Context, token string) (string, error)
 	VerifyPayload    func(ctx context.Context, filename string, rawBytes []byte, textInput string) (string, error)
 	GlassWall        *GlassWallHost
+	HubHost          *HubHost
+}
+
+// HubHost abstracts local Hub CLI operations (canary probe, zero-Docker self-hosted Hub lifecycle,
+// and local deny/tombstone moderation) so nektar-frontend carries zero Go imports of nektar.
+type HubHost struct {
+	Canary   func(ctx context.Context, hubsCSV string) (any, error)
+	LocalOp  func(ctx context.Context, op, port, domain string) (map[string]any, error)
+	Moderate func(ctx context.Context, op, entry, reason, hubURL string, blind bool) (map[string]any, error)
 }
 
 // GlassWallHost abstracts local Glass Wall config persistence so nektar-frontend

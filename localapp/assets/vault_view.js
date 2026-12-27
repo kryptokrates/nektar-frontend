@@ -7,18 +7,17 @@ import {
   openModal,
   closeModal,
   switchTab,
-  refreshAll,
+  openOverflowView,
+  refreshSlices,
+  isSyntheticTestSpace,
+  openNewProjectModal,
 } from "./app.js";
+import { getActiveMarketPolicy } from "./policy_view.js";
 
 const vaultState = {
-  spaceFilter: "",
-  subpathFilter: "",
-  kindFilter: "all", // "all" | "door" | "lock"
-  search: "",
-  items: [],
+  allItems: [],
   spaces: [],
   error: "",
-  selectedId: "",
   revealedId: "",
   revealedValue: "",
   revealSecondsLeft: 0,
@@ -26,28 +25,26 @@ const vaultState = {
   rotateShowPlain: false,
   rotateDraft: "",
   confirmShredId: "",
-  historyOpen: null, // null = auto (open when version > 1), boolean = explicit user toggle
+  historyOpen: null, // null = auto (open when version > 1), boolean = explicit toggle
   historyLoading: false,
   historyId: "",
   historyVersions: [],
   historyAudit: [],
+  historyExpandedVer: 0,
   recordOpen: false,
   menuOpen: false,
-  listScrollTop: 0,
-  lastFingerprint: "",
 };
 
 let revealInterval = null;
-let searchDebounce = null;
-let outsideDocBound = false;
+let outsideMenuBound = false;
 
-function bindVaultOutsideMenuClose() {
-  if (outsideDocBound) return;
-  outsideDocBound = true;
+function bindVaultMenuOutsideClose() {
+  if (outsideMenuBound) return;
+  outsideMenuBound = true;
   document.addEventListener("click", () => {
     if (!vaultState.menuOpen) return;
     vaultState.menuOpen = false;
-    const pop = document.getElementById("vt-item-pop");
+    const pop = document.getElementById("vt-frag-pop");
     if (pop) pop.classList.add("hidden");
   });
 }
@@ -62,21 +59,41 @@ export function clearVaultReveal() {
   vaultState.revealSecondsLeft = 0;
 }
 
+export function isVaultRevealedOrEditing() {
+  return Boolean(
+    vaultState.revealedId ||
+      vaultState.rotatingId ||
+      vaultState.confirmShredId ||
+      vaultState.menuOpen
+  );
+}
+
+export function resetVaultItemTransientState() {
+  clearVaultReveal();
+  vaultState.rotatingId = "";
+  vaultState.rotateDraft = "";
+  vaultState.rotateShowPlain = false;
+  vaultState.confirmShredId = "";
+  vaultState.menuOpen = false;
+  vaultState.historyOpen = null;
+  vaultState.historyExpandedVer = 0;
+}
+
 function startRevealCountdown(root, onExpireRepaint) {
   if (revealInterval) clearInterval(revealInterval);
   vaultState.revealSecondsLeft = 30;
   revealInterval = setInterval(() => {
     vaultState.revealSecondsLeft -= 1;
-    const stillInVault = state.activeTab === "memory" && state.memorySubtab === "vault" && !state.overflowView;
-    if (vaultState.revealSecondsLeft <= 0 || !stillInVault) {
+    const stillInMemory = state.activeTab === "memory" && !state.overflowView;
+    if (vaultState.revealSecondsLeft <= 0 || !stillInMemory) {
       clearVaultReveal();
-      if (stillInVault && onExpireRepaint) onExpireRepaint();
+      if (stillInMemory && onExpireRepaint) onExpireRepaint();
       return;
     }
     const timerEl = root && root.querySelector("#vault-reveal-timer");
     if (timerEl) timerEl.textContent = `${vaultState.revealSecondsLeft}s`;
     const btnEl = root && root.querySelector("#vt-act-reveal");
-    if (btnEl) btnEl.textContent = `Hide (${vaultState.revealSecondsLeft}s)`;
+    if (btnEl) btnEl.textContent = `Hide · ${vaultState.revealSecondsLeft}s`;
   }, 1000);
 }
 
@@ -94,7 +111,7 @@ function normalizeDisplaySpace(raw) {
   return s;
 }
 
-function humanizeRawVaultTitle(it) {
+export function humanizeRawVaultTitle(it) {
   if (it.title && !/^fragment-[0-9a-f]+#__lock_/i.test(it.title)) {
     return String(it.title);
   }
@@ -136,142 +153,150 @@ function inferItemSubpath(it) {
   return idx > 0 ? nm.slice(0, idx).toLowerCase() : "";
 }
 
-function collectVaultSubpathPrefixes(items) {
-  const set = new Set();
-  for (const it of items || []) {
-    const sub = inferItemSubpath(it);
-    if (!sub) continue;
-    const parts = sub.split("/").filter(Boolean);
-    let cur = "";
-    for (const p of parts) {
-      cur = cur ? `${cur}/${p}` : p;
-      set.add(cur);
-    }
-  }
-  return Array.from(set).sort();
-}
-
-function matchesSubpathFilter(it, pref) {
-  if (!pref) return true;
-  const sub = inferItemSubpath(it);
-  if (!sub) return false;
-  return sub === pref || sub.startsWith(`${pref}/`);
-}
-
-function shortHash(val, len = 16) {
+function shortHash(val, len = 18) {
   const s = String(val || "").trim();
   if (!s) return "";
   return s.length > len ? `${s.slice(0, len)}...` : s;
 }
 
-function collectModalSpaces() {
-  const set = new Set();
-  for (const s of state.spaces || []) {
-    const n = String(s.repo || s.name || "").trim();
-    if (n && !n.startsWith("__") && !n.startsWith("proof-") && n.toLowerCase() !== "brain") set.add(n);
-  }
-  for (const sp of vaultState.spaces || []) {
-    if (sp.name && !sp.name.startsWith("__") && sp.name.toLowerCase() !== "brain") set.add(sp.name);
-  }
-  if (!set.size) set.add(state.activeSpace || "personal");
-  return Array.from(set).sort();
-}
-
-export function getVaultProjectChips() {
-  if (vaultState.spaces.length) {
-    return vaultState.spaces.map((s) => ({
-      name: s.name,
-      totalCount: Number(s.totalCount || 0),
-    }));
-  }
-  const bySpace = new Map();
-  for (const s of state.spaces || []) {
-    const n = String(s.repo || s.name || "").trim();
-    if (n && !n.startsWith("__") && !n.startsWith("proof-") && n.toLowerCase() !== "brain") {
-      bySpace.set(n, 0);
-    }
-  }
-  for (const it of vaultState.items || []) {
-    const sp = normalizeDisplaySpace(it.space);
-    bySpace.set(sp, (bySpace.get(sp) || 0) + 1);
-  }
-  return Array.from(bySpace.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, totalCount]) => ({ name, totalCount }));
-}
-
 export function getVaultTotalCount() {
   if (vaultState.spaces.length) {
-    return vaultState.spaces.reduce((acc, s) => acc + Number(s.totalCount || 0), 0);
+    return vaultState.spaces
+      .filter((s) => s && s.name && !isSyntheticTestSpace(s.name))
+      .reduce((acc, s) => acc + Number(s.totalCount || 0), 0);
   }
   const h = state.hygiene || {};
   const fallback = Number(h.lockedVaultNotes || 0) + Object.keys((state.doorsHall && state.doorsHall.doors) || {}).length;
-  return vaultState.items.length || fallback;
+  return vaultState.allItems.length || fallback;
 }
 
-function filteredVaultItems() {
-  const q = vaultState.search.trim().toLowerCase();
-  return (vaultState.items || []).filter((it) => {
-    if (vaultState.kindFilter !== "all" && it.kind !== vaultState.kindFilter) return false;
-    if (!matchesSubpathFilter(it, vaultState.subpathFilter)) return false;
-    if (!q) return true;
-    const title = humanizeRawVaultTitle(it).toLowerCase();
-    return (
-      title.includes(q) ||
-      String(it.name || "").toLowerCase().includes(q) ||
-      String(it.subpath || "").toLowerCase().includes(q) ||
-      String(it.handle || "").toLowerCase().includes(q) ||
-      String(it.space || "").toLowerCase().includes(q) ||
-      String(it.why || "").toLowerCase().includes(q)
+export async function fetchUnifiedVaultData(spaceFilter = "") {
+  vaultState.error = "";
+  try {
+    const res = await callVaultRPC({
+      op: "vault.list",
+      space: "",
+    });
+    const rawItems = (Array.isArray(res.items) ? res.items : []).map((it) =>
+      Object.assign({}, it, { space: normalizeDisplaySpace(it.space) })
     );
-  });
-}
-
-function computeVaultFingerprint(visible) {
-  const head = visible
-    .slice(0, 40)
-    .map((it) => `${it.id}:${it.version || 1}:${it.ehShort || ""}:${it.top ? 1 : 0}:${it.stale ? 1 : 0}:${(it.linkedMemories || []).length}`)
-    .join("|");
-  return [
-    vaultState.spaceFilter,
-    vaultState.kindFilter,
-    vaultState.subpathFilter,
-    vaultState.search,
-    vaultState.selectedId,
-    visible.length,
-    head,
-    vaultState.historyVersions.length,
-    vaultState.historyAudit.length,
-    vaultState.error,
-  ].join("::");
-}
-
-function captureVaultListScroll(root) {
-  const listEl = root && root.querySelector(".mem-list");
-  if (listEl) vaultState.listScrollTop = listEl.scrollTop;
-}
-
-function restoreVaultListScroll(root) {
-  const listEl = root && root.querySelector(".mem-list");
-  if (listEl && vaultState.listScrollTop > 0) {
-    listEl.scrollTop = vaultState.listScrollTop;
+    const rawSpaces = Array.isArray(res.spaces) ? res.spaces : [];
+    vaultState.allItems = rawItems.filter(
+      (it) => !isSyntheticTestSpace(it.space) || it.space === spaceFilter
+    );
+    vaultState.spaces = rawSpaces.filter(
+      (s) => s && s.name && (!isSyntheticTestSpace(s.name) || s.name === spaceFilter)
+    );
+  } catch (err) {
+    vaultState.error = String(err?.message || "");
+    vaultState.allItems = [];
+    vaultState.spaces = [];
   }
+
+  const spacesByName = new Map();
+  for (const s of vaultState.spaces) {
+    const spName = normalizeDisplaySpace(s.name);
+    spacesByName.set(spName, (spacesByName.get(spName) || 0) + Number(s.totalCount || 0));
+  }
+  if (!spacesByName.size) {
+    for (const it of vaultState.allItems) {
+      spacesByName.set(it.space, (spacesByName.get(it.space) || 0) + 1);
+    }
+  }
+
+  const items = spaceFilter
+    ? vaultState.allItems.filter((it) => it.space.toLowerCase() === spaceFilter.toLowerCase())
+    : vaultState.allItems;
+
+  return {
+    items,
+    spacesByName,
+    totalCount: vaultState.allItems.length,
+    error: vaultState.error,
+  };
 }
 
-async function fetchSelectedVaultHistory(sel, force = false) {
-  if (!sel) {
+export function mapVaultItemToMemoryEntry(it, viewerKind = "owner") {
+  const sp = normalizeDisplaySpace(it.space);
+  const title = humanizeRawVaultTitle(it);
+  const subpath = inferItemSubpath(it);
+  const handle = it.handle || (it.kind === "door" ? `bsecret://${it.name}` : "");
+  const isOwner = viewerKind === "owner";
+  const itemKey = String(it.id || (it.kind === "door" ? `door:${sp}:${it.name}` : `lock:${sp}#${Number(it.seq || 0)}`));
+
+  let sealReason = "Stored separately in Vault";
+  if (!isOwner && viewerKind === "agent" && it.kind === "door") {
+    sealReason = `${title} (handle only, secret hidden)`;
+  }
+
+  return {
+    itemKey,
+    isVaultItem: true,
+    vaultKind: it.kind === "door" ? "door" : "lock",
+    space: sp,
+    seq: Number(it.seq || 0),
+    name: String(it.name || ""),
+    title,
+    subpath,
+    handle,
+    zone: "vault",
+    accessZone: "Vault",
+    domain: subpath || "vault",
+    epoch: Number(it.epoch || 1),
+    hdp: String(it.contentHash || ""),
+    leaf: String(it.leaf || ""),
+    ehShort: String(it.ehShort || ""),
+    anchorTxid: String(it.anchorTxid || ""),
+    batchN: it.batchN,
+    version: Math.max(Number(it.version || 1), 1),
+    hasHistory: Boolean(it.hasHistory || Number(it.version || 1) > 1),
+    author: "owner",
+    authorLabel: it.authorLabel || "you",
+    why: String(it.why || ""),
+    previewText: title,
+    createdAt: Number(it.createdAt || 0),
+    vaultTop: Boolean(it.top),
+    vaultStale: Boolean(it.stale),
+    linkedMemories: Array.isArray(it.linkedMemories) ? it.linkedMemories : [],
+    visible: isOwner,
+    sealReason,
+  };
+}
+
+export function matchesVaultSearchQuery(entry, rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  if (!q) return true;
+  const kindWords = entry.vaultKind === "door" ? "vault secret handle token key" : "vault secret locked note passage";
+  return (
+    String(entry.title || "").toLowerCase().includes(q) ||
+    String(entry.name || "").toLowerCase().includes(q) ||
+    String(entry.subpath || "").toLowerCase().includes(q) ||
+    String(entry.handle || "").toLowerCase().includes(q) ||
+    String(entry.space || "").toLowerCase().includes(q) ||
+    String(entry.why || "").toLowerCase().includes(q) ||
+    kindWords.includes(q)
+  );
+}
+
+export async function loadVaultEntryHistory(entry, viewerKind = "owner", force = false) {
+  bindVaultMenuOutsideClose();
+  if (!entry || !entry.isVaultItem || viewerKind !== "owner") {
     vaultState.historyId = "";
     vaultState.historyVersions = [];
     vaultState.historyAudit = [];
     return;
   }
-  if (!force && vaultState.historyId === sel.id && (vaultState.historyVersions.length || vaultState.historyAudit.length)) {
+  if (
+    !force &&
+    vaultState.historyId === entry.itemKey &&
+    (vaultState.historyVersions.length > 0 || vaultState.historyAudit.length > 0)
+  ) {
     return;
   }
-  const verCount = Number(sel.version || 1);
-  const wantLoad = force || vaultState.historyOpen === true || verCount > 1 || Boolean(sel.hasHistory);
+  const verCount = Number(entry.version || 1);
+  const wantLoad = force || vaultState.historyOpen === true || verCount > 1 || Boolean(entry.hasHistory);
   if (!wantLoad) {
-    vaultState.historyId = sel.id;
+    vaultState.historyId = entry.itemKey;
     vaultState.historyVersions = [];
     vaultState.historyAudit = [];
     return;
@@ -279,47 +304,765 @@ async function fetchSelectedVaultHistory(sel, force = false) {
   try {
     const res = await callVaultRPC({
       op: "vault.history",
-      kind: sel.kind,
-      space: sel.space,
-      name: sel.name,
-      seq: sel.seq || 0,
+      kind: entry.vaultKind,
+      space: entry.space,
+      name: entry.name,
+      seq: entry.seq || 0,
     });
-    vaultState.historyId = sel.id;
-    vaultState.historyVersions = Array.isArray(res.versions) ? res.versions : [];
+    vaultState.historyId = entry.itemKey;
+    const vers = Array.isArray(res.versions) ? res.versions : [];
+    vaultState.historyVersions = vers;
     vaultState.historyAudit = Array.isArray(res.audit) ? res.audit : [];
+    if (
+      !vaultState.historyExpandedVer ||
+      !vers.some((v) => Number(v.version) === Number(vaultState.historyExpandedVer))
+    ) {
+      const activeNode = vers.find((v) => v.isActive) || vers[vers.length - 1];
+      vaultState.historyExpandedVer = activeNode ? Number(activeNode.version || 1) : 0;
+    }
   } catch {
-    vaultState.historyId = sel.id;
+    vaultState.historyId = entry.itemKey;
     vaultState.historyVersions = [];
     vaultState.historyAudit = [];
   }
+}
+
+export function getVaultHistorySignature() {
+  return [
+    vaultState.revealedId,
+    vaultState.rotatingId,
+    vaultState.confirmShredId,
+    vaultState.historyId,
+    vaultState.historyVersions.length,
+    vaultState.historyAudit.length,
+    vaultState.historyOpen === null ? "auto" : String(vaultState.historyOpen),
+    vaultState.historyExpandedVer,
+    vaultState.recordOpen ? "rec1" : "rec0",
+  ].join(":");
 }
 
 function openVaultTargetInRules(space, pattern) {
   clearVaultReveal();
   switchTab("law", {
     draftVaultTarget: {
-      space: space || vaultState.spaceFilter || "",
+      space: space || state.activeSpace || "personal",
       pattern: pattern || "*",
     },
   });
 }
 
-/* ---------------- + SECRET MODAL (NAMED HANDLE OR LOCKED NOTE) ---------------- */
+/* ---------------- PURE MEMORY-STYLED SHEET RENDERER FOR VAULT ITEMS ---------------- */
+
+export function renderVaultEntrySheetHTML(entry, ctx = {}) {
+  bindVaultMenuOutsideClose();
+  const viewerKind = ctx.viewerKind || "owner";
+  const viewerLabel = ctx.viewerLabel || "this viewer";
+  const trailHTML = ctx.trailHTML || "";
+  const isOwner = viewerKind === "owner";
+
+  const isRev = isOwner && vaultState.revealedId === entry.itemKey;
+  const isRot = isOwner && vaultState.rotatingId === entry.itemKey;
+  const isShredding = isOwner && vaultState.confirmShredId === entry.itemKey;
+  const verCount = Math.max(Number(entry.version || 1), vaultState.historyVersions.length || 1);
+  const hasMultiVer = Boolean(entry.hasHistory || verCount > 1 || vaultState.historyAudit.length > 0);
+  const isHistoryVisible = isOwner && (vaultState.historyOpen === null ? hasMultiVer : Boolean(vaultState.historyOpen));
+  const rawAuthor = String(entry.authorLabel || "you").trim();
+  const author = rawAuthor.toLowerCase() === "you" || rawAuthor.toLowerCase() === "owner" ? "you" : rawAuthor;
+
+  // 1. Calm Provenance Line & 3-Control Action Cluster (matching Memory sheet head 1:1)
+  const provBits = [`<strong>Sealed by ${esc(author)}</strong>`];
+  if (entry.createdAt) provBits.push(`<span class="num">${esc(formatAge(entry.createdAt))} ago</span>`);
+  provBits.push(`<span>Vault</span>`);
+  if (entry.subpath) provBits.push(`<span>Folder: ${esc(entry.subpath)}</span>`);
+  if (entry.vaultTop) {
+    provBits.push(`<span class="mem-pin-word" title="Requires human approval before any AI tool can use this handle">Requires approval</span>`);
+  }
+
+  const actionsHTML =
+    isOwner && !isRot
+      ? `<div class="mem-sheet-actions">
+          <button id="vt-act-reveal" class="${isRev ? "ghost-btn" : "primary-btn"} sm" type="button">${
+            isRev ? `Hide · ${vaultState.revealSecondsLeft}s` : "Reveal 30s"
+          }</button>
+          <button id="vt-act-hist" class="ghost-btn sm${isHistoryVisible ? " is-active-new" : ""}" type="button" title="Inspect non-destructive encrypted version history">
+            History${verCount > 1 ? ` · v${verCount}` : ""}
+          </button>
+          <button id="vt-act-marketize" class="ghost-btn sm" type="button" title="Sell E2E to a verified buyer (redacted teaser only on public Hubs)">Marketize (E2E)</button>
+          <div class="menu-wrap">
+            <button id="vt-frag-menu-btn" class="icon-btn sm" type="button" aria-label="More actions for this Vault secret" title="More actions">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
+            <div id="vt-frag-pop" class="popover${vaultState.menuOpen ? "" : " hidden"}" style="min-width:236px">
+              <button id="vt-act-rotate" class="pop-item" type="button"><span>Rotate secret value...</span></button>
+              ${
+                entry.vaultKind === "door"
+                  ? `<button id="vt-act-copy-handle" class="pop-item" type="button"><span>Copy bsecret:// handle</span></button>`
+                  : ""
+              }
+              <button id="vt-act-guard-rules" class="pop-item" type="button">
+                <span>${entry.subpath ? `Guard ${esc(entry.subpath)}/* in Rules...` : "Guard in Rules..."}</span>
+              </button>
+              <div class="pop-sep"></div>
+              <button id="vt-act-shred-ask" class="pop-item danger" type="button"><span>Shred permanently...</span></button>
+            </div>
+          </div>
+        </div>`
+      : "";
+
+  // 2. Conditional Notice Bars (zero banners when healthy)
+  const notices = [];
+  if (isOwner && entry.vaultStale && !isRot) {
+    notices.push(`<div class="mem-notice is-warn">
+      <span>90+ days since last rotation. Rotate when convenient to keep credentials fresh.</span>
+      <button id="vt-stale-rot-btn" type="button" class="link-inline-btn">Rotate</button>
+    </div>`);
+  }
+  if (isShredding) {
+    notices.push(`<div class="mem-notice is-bad">
+      <span>Permanently shred <strong>${esc(entry.title)}</strong>? Active ciphertext is erased and cannot be recovered.</span>
+      <div style="display:flex;gap:8px">
+        <button id="vt-shred-cancel" type="button" class="ghost-btn sm">Cancel</button>
+        <button id="vt-shred-confirm" type="button" class="primary-btn sm">Shred</button>
+      </div>
+    </div>`);
+  }
+
+  // 3. Main Prose / Inline Rotation Editor / Simulated Viewer Sealed State (exact .mem-prose & .mem-struct-block rhythm)
+  let bodyHTML = "";
+  if (!isOwner) {
+    const isAgentDoor = viewerKind === "agent" && entry.vaultKind === "door";
+    bodyHTML = `<div class="mem-sealed-sheet">
+      <strong>${isAgentDoor ? `Secret value hidden from ${esc(viewerLabel)}` : "Stored separately in Vault"}</strong>
+      <p class="section-sub">${
+        isAgentDoor
+          ? `${esc(viewerLabel)} never sees the real secret in prompts. When your Rules allow it, tools only reference the safe handle <code>${esc(entry.handle)}</code>.`
+          : `${esc(viewerLabel)} cannot read or recall Vault secrets under your privacy scope.`
+      }</p>
+    </div>`;
+  } else if (isRot) {
+    const inputControl =
+      entry.vaultKind === "door"
+        ? `<div class="section-head" style="margin-bottom:4px">
+            <label class="field-label" for="vt-rot-input" style="margin:0">New secret value for <code>${esc(entry.name)}</code></label>
+            <button id="vt-rot-vis" type="button" class="mem-quiet-btn">${vaultState.rotateShowPlain ? "Hide" : "Show"}</button>
+          </div>
+          <input id="vt-rot-input" class="text-input mono" type="${vaultState.rotateShowPlain ? "text" : "password"}" value="${esc(vaultState.rotateDraft)}" autocomplete="off" spellcheck="false" placeholder="Paste replacement API key, token, or password...">`
+        : `<label class="field-label" for="vt-rot-ta">Updated locked note</label>
+          <textarea id="vt-rot-ta" class="textarea-input mem-edit-ta" rows="6" placeholder="Enter replacement locked note or recovery codes...">${esc(vaultState.rotateDraft)}</textarea>`;
+
+    bodyHTML = `<form id="vt-rotate-form" class="mem-editor-box">
+      ${inputControl}
+      <div class="mem-editor-foot">
+        <span class="section-sub">Saves as version <strong class="num">v${verCount + 1}</strong> without erasing earlier ciphertext commitments.</span>
+        <div style="display:flex;gap:8px">
+          <button id="vt-rot-cancel" class="ghost-btn sm" type="button">Cancel</button>
+          <button class="primary-btn sm" type="submit">Save version</button>
+        </div>
+      </div>
+    </form>`;
+  } else {
+    const kindLabel = entry.vaultKind === "door" ? "Secret handle" : "Locked note";
+    const headRight = isRev
+      ? `<span class="section-sub">Auto-hides in <strong id="vault-reveal-timer" class="num">${vaultState.revealSecondsLeft}s</strong> · <button type="button" class="link-inline-btn" data-vt-copy="${esc(vaultState.revealedValue)}">Copy value</button></span>`
+      : `<button type="button" class="mem-quiet-btn" id="vt-inline-rot-link">Rotate</button>`;
+
+    const valueRowHTML = isRev
+      ? `<div class="mem-struct-row">
+          <span class="mem-struct-k">Value</span>
+          <span class="mem-struct-v mono mem-vault-plain">${esc(vaultState.revealedValue)}</span>
+        </div>`
+      : `<div class="mem-struct-row">
+          <span class="mem-struct-k">Value</span>
+          <span class="mem-struct-v"><span class="mono">••••••••••••</span> <span class="section-sub">· Encrypted on device</span></span>
+        </div>`;
+
+    const handleRowHTML =
+      entry.vaultKind === "door" && entry.handle
+        ? `<div class="mem-struct-row">
+            <span class="mem-struct-k">AI handle</span>
+            <span class="mem-struct-v"><button type="button" class="mem-copy-hash mono" data-vt-copy="${esc(entry.handle)}" title="Click to copy bsecret:// handle">${esc(entry.handle)}</button></span>
+          </div>`
+        : "";
+
+    const visibilityRowHTML = `<div class="mem-struct-row">
+      <span class="mem-struct-k">AI access</span>
+      <span class="mem-struct-v">${
+        entry.vaultKind === "door"
+          ? "Handle only (secret value never enters AI prompts)"
+          : "Isolated from AI recall, prompts, and shared packs"
+      }</span>
+    </div>`;
+
+    bodyHTML = `<div class="mem-prose">
+      <div class="md-body">
+        <p><strong>${formatBreakableHeading(entry.title)}</strong></p>
+        ${entry.why ? `<p>${esc(entry.why)}</p>` : ""}
+      </div>
+      <div class="mem-struct-block${isRev ? " is-amber" : ""}" style="margin-top:14px;margin-bottom:0">
+        <div class="mem-struct-head" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <span>${esc(kindLabel)}${entry.subpath ? ` · ${esc(entry.subpath)}` : ""}</span>
+          ${headRight}
+        </div>
+        ${valueRowHTML}
+        ${handleRowHTML}
+        ${visibilityRowHTML}
+      </div>
+    </div>`;
+  }
+
+  // 4. Non-Destructive Version Timeline + Connected Memories + Record Details (exact Memory section order)
+  const timelineHTML = isHistoryVisible ? renderVaultVersionTimelineHTML(entry) : "";
+  const connectionsHTML = isOwner ? renderVaultConnectedMemoriesHTML(entry) : "";
+  const recordFooterHTML = renderVaultRecordDisclosureHTML(entry);
+
+  return `
+    ${trailHTML}
+    <div class="mem-sheet-head">
+      <div class="mem-prov-line">${provBits.join(` <span class="mem-dot-sep">·</span> `)}</div>
+      ${actionsHTML}
+    </div>
+    ${notices.join("")}
+    ${bodyHTML}
+    ${timelineHTML}
+    ${connectionsHTML}
+    ${recordFooterHTML}`;
+}
+
+function renderVaultVersionTimelineHTML(entry) {
+  if (vaultState.historyLoading) {
+    return `<section class="mem-section" aria-label="Version history">
+      <div class="mem-sec-head"><h3 class="mem-sec-title">Version history</h3></div>
+      <div class="section-sub">Loading encrypted version chain...</div>
+    </section>`;
+  }
+
+  const versions = vaultState.historyVersions || [];
+  const audit = vaultState.historyAudit || [];
+  const ordered = [...versions].sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
+
+  const stepsHTML = ordered.length
+    ? ordered
+        .map((v) => {
+          const ver = Number(v.version || 1);
+          const isExpanded = Number(vaultState.historyExpandedVer) === ver;
+          const who = v.authorLabel || "You";
+          const age = v.createdAt ? `${formatAge(v.createdAt)} ago` : "";
+          const summary = v.summary || (ver === 1 ? "Initial sealed version" : "Rotated sealed version");
+          const snapMeta = [
+            v.seq ? `Snapshot ${v.space || entry.space}#${Number(v.seq)}` : "",
+            v.epoch ? `Key epoch ${Number(v.epoch)}` : "",
+            v.ehShort ? `Ciphertext ${v.ehShort}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+
+          const snapshotBlock = isExpanded
+            ? `<div class="mem-vstep-body">
+                <div class="section-sub">${esc(snapMeta || "Sealed on device")} · Secret value never stored in history.</div>
+              </div>`
+            : "";
+
+          return `
+            <div class="mem-vstep${isExpanded ? " is-open" : ""}${v.isActive ? " is-current" : ""}">
+              <div class="mem-vrail"><span class="mem-vnode"></span></div>
+              <div class="mem-vcontent">
+                <button type="button" class="mem-vhead" data-vt-hist-ver="${ver}" aria-expanded="${isExpanded ? "true" : "false"}">
+                  <span class="mem-vnum num">v${ver}</span>
+                  <strong class="mem-vwho">${esc(who)}</strong>
+                  ${v.isActive ? `<span class="mem-vtag">Current</span>` : ""}
+                  <span class="mem-vsum">${esc(summary)}</span>
+                  ${age ? `<span class="mem-vage num">${esc(age)}</span>` : ""}
+                </button>
+                ${snapshotBlock}
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="section-sub">Original sealed version (<code>v${Number(entry.version || 1)}</code>). Future rotations append a new encrypted version without overwriting history.</div>`;
+
+  const auditHTML = audit.length
+    ? `<div class="mem-conn-group" style="padding-top:6px;border-top:1px solid var(--line)">
+        <div class="mem-conn-label">Recent activity</div>
+        <div class="mem-conn-list">
+          ${audit
+            .slice(0, 5)
+            .map((a) => {
+              const age = a.createdAt ? `${formatAge(a.createdAt)} ago` : "";
+              return `<div class="vault-audit-row">
+                <span><strong>${esc(a.label)}</strong> · ${esc(a.actorLabel || "You")}${a.fingerprint ? ` · <span class="mono section-sub">${esc(a.fingerprint)}</span>` : ""}</span>
+                <span class="section-sub num">${esc(age)}</span>
+              </div>`;
+            })
+            .join("")}
+        </div>
+      </div>`
+    : "";
+
+  return `
+    <section class="mem-section" aria-label="Version history">
+      <div class="mem-sec-head">
+        <div>
+          <h3 class="mem-sec-title">Version history</h3>
+          <p class="mem-sec-sub">Rotations append a new ciphertext commitment so past states stay verifiable.</p>
+        </div>
+      </div>
+      <div class="mem-vlist">${stepsHTML}</div>
+      ${auditHTML}
+    </section>`;
+}
+
+function renderVaultConnectedMemoriesHTML(entry) {
+  const links = Array.isArray(entry.linkedMemories) ? entry.linkedMemories : [];
+  if (!links.length) return "";
+
+  const extracted = links.filter((lk) => lk.relation === "extracted_from");
+  const referenced = links.filter((lk) => lk.relation !== "extracted_from");
+  const groups = [
+    ["Extracted from", extracted, "Parent memory"],
+    ["Referenced by", referenced, "Placeholder in"],
+  ].filter(([, arr]) => arr.length > 0);
+
+  const groupsHTML = groups
+    .map(([groupLabel, arr, verb]) => {
+      const rows = arr
+        .map((lk) => {
+          const loc = `${lk.space}#${Number(lk.seq)}`;
+          return `<button type="button" class="mem-conn-row" data-explore-space="${esc(lk.space)}" data-explore-seq="${Number(lk.seq)}">
+            <div class="mem-conn-main">
+              <span class="mem-conn-title">${esc(lk.title || loc)}</span>
+              <span class="mem-conn-meta">${esc(verb)} · <span class="mono">${esc(loc)}</span></span>
+            </div>
+            <span class="mem-conn-arrow">→</span>
+          </button>`;
+        })
+        .join("");
+      return `<div class="mem-conn-group">
+        <div class="mem-conn-label">${esc(groupLabel)}</div>
+        <div class="mem-conn-list">${rows}</div>
+      </div>`;
+    })
+    .join("");
+
+  return `
+    <section class="mem-section" aria-label="Connected memories">
+      <div class="mem-sec-head">
+        <h3 class="mem-sec-title">Connected memories</h3>
+      </div>
+      <div class="mem-conn-groups">${groupsHTML}</div>
+    </section>`;
+}
+
+function renderVaultRecordDisclosureHTML(entry) {
+  const epoch = Number(entry.epoch || 1);
+  const recordRef =
+    entry.vaultKind === "lock" && entry.seq > 0
+      ? `${entry.space}#${entry.seq}`
+      : (entry.handle || entry.name);
+  const hasBatch = entry.batchN !== undefined && entry.batchN !== null && Number(entry.batchN) > 0;
+  const isAnchored = Boolean(entry.anchorTxid || hasBatch);
+  const anchorLabel = isAnchored ? "Timestamped" : "Sealed on device";
+
+  const rows = [
+    { k: "Record ID", v: recordRef, mono: true, copy: recordRef, full: String(recordRef || "").length > 30 },
+    { k: "Privacy scope", v: `Vault · Project ${entry.space} · Key epoch ${epoch}` },
+    {
+      k: "AI visibility",
+      v: entry.vaultKind === "door" ? "Handle only (value never enters prompts)" : "Hidden from AI recall and exports",
+    },
+    { k: "Encryption", v: "ECDH + AES-256-GCM sealed on device (CLKA GGM lattice)" },
+  ];
+
+  const cipherCommit = entry.hdp || entry.ehShort || "";
+  if (cipherCommit) {
+    rows.push({
+      k: entry.vaultKind === "lock" ? "Content hash (HDP)" : "Ciphertext commitment",
+      v: shortHash(cipherCommit, 22),
+      mono: true,
+      copy: cipherCommit,
+    });
+  }
+  if (entry.leaf) {
+    rows.push({ k: "Merkle leaf", v: shortHash(entry.leaf, 22), mono: true, copy: entry.leaf });
+  }
+  if (entry.vaultKind === "lock") {
+    rows.push({
+      k: "Timestamp status",
+      v: entry.anchorTxid
+        ? `${hasBatch ? `Batch #${Number(entry.batchN)} · ` : ""}Tx ${shortHash(entry.anchorTxid, 18)}`
+        : "Signed on device (zero plaintext on-chain)",
+      mono: Boolean(entry.anchorTxid),
+      copy: entry.anchorTxid || "",
+    });
+  }
+
+  const footHTML =
+    entry.vaultKind === "lock" && entry.seq > 0
+      ? `<div class="mem-record-foot">
+          <span class="section-sub">Check offline commitments in the Proofs tab.</span>
+          <button id="vt-go-proofs-tab" type="button" class="link-inline-btn">Open in Proofs →</button>
+        </div>`
+      : `<div class="mem-record-foot">
+          <span class="section-sub">Control which AI agents may use this handle in Rules.</span>
+          <button id="vt-go-rules-tab" type="button" class="link-inline-btn">Guard in Rules →</button>
+        </div>`;
+
+  return `
+    <details class="mem-record"${vaultState.recordOpen ? " open" : ""}>
+      <summary class="mem-record-summary">
+        <span>Record <span class="mono">${esc(shortHash(recordRef, 32))}</span> · Epoch <span class="num">${epoch}</span> · ${esc(anchorLabel)}</span>
+        <span class="mem-record-toggle">Record details</span>
+      </summary>
+      <div class="mem-record-body">
+        <div class="mem-record-dl">
+          ${rows
+            .map(
+              (row) => `<div class="mem-record-row${row.full ? " is-full" : ""}">
+                <span class="mem-record-k">${esc(row.k)}</span>
+                <span class="mem-record-v${row.mono ? " mono" : ""}">
+                  ${
+                    row.copy
+                      ? `<button type="button" class="mem-copy-hash mono" data-vt-copy="${esc(row.copy)}" title="Click to copy full value">${esc(row.v)}</button>`
+                      : esc(row.v)
+                  }
+                </span>
+              </div>`
+            )
+            .join("")}
+        </div>
+        ${footHTML}
+      </div>
+    </details>`;
+}
+
+/* ---------------- SHEET EVENT BINDINGS FOR VAULT ITEMS ---------------- */
+
+export function bindVaultEntrySheetEvents(root, sheet, entry, callbacks = {}) {
+  if (!sheet || !entry) return;
+  const repaintSheet = callbacks.repaintSheet || (() => {});
+  const onReloadAfterMutation = callbacks.onReloadAfterMutation || (async () => {});
+
+  const revBtn = sheet.querySelector("#vt-act-reveal");
+  if (revBtn) {
+    revBtn.onclick = async () => {
+      if (vaultState.revealedId === entry.itemKey) {
+        clearVaultReveal();
+        repaintSheet();
+        return;
+      }
+      revBtn.disabled = true;
+      try {
+        const res = await callVaultRPC({
+          op: "vault.reveal",
+          kind: entry.vaultKind,
+          space: entry.space,
+          name: entry.name,
+          seq: entry.seq || 0,
+        });
+        vaultState.revealedId = entry.itemKey;
+        vaultState.revealedValue = String(res.value ?? "");
+        vaultState.rotatingId = "";
+        vaultState.confirmShredId = "";
+        startRevealCountdown(root, () => repaintSheet());
+        repaintSheet();
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        revBtn.disabled = false;
+      }
+    };
+  }
+
+  const histBtn = sheet.querySelector("#vt-act-hist");
+  if (histBtn) {
+    histBtn.onclick = async () => {
+      const verCount = Math.max(Number(entry.version || 1), vaultState.historyVersions.length || 1);
+      const hasMulti = Boolean(entry.hasHistory || verCount > 1 || vaultState.historyAudit.length > 0);
+      const curOpen = vaultState.historyOpen === null ? hasMulti : Boolean(vaultState.historyOpen);
+      if (curOpen) {
+        vaultState.historyOpen = false;
+        repaintSheet();
+        return;
+      }
+      vaultState.historyOpen = true;
+      vaultState.historyLoading = true;
+      repaintSheet();
+      await loadVaultEntryHistory(entry, "owner", true);
+      vaultState.historyLoading = false;
+      repaintSheet();
+    };
+  }
+
+  const mktBtn = sheet.querySelector("#vt-act-marketize");
+  if (mktBtn) {
+    mktBtn.onclick = () => {
+      clearVaultReveal();
+      vaultState.menuOpen = false;
+      const pol = getActiveMarketPolicy();
+      if (!pol.capabilities.human.publishVault || pol.publish.vaultSaleMode === "disabled") {
+        showToast("Vault E2E sales are locked by default. Enable Vault sale mode in Market Policy first.");
+        openOverflowView("policy");
+        return;
+      }
+      if (pol.publish.vaultSaleMode === "locked_notes_only" && entry.vaultKind === "door") {
+        showToast("Raw bsecret:// handles are locked in Locked Notes Only mode. Adjust Market Policy to allow.");
+        openOverflowView("policy");
+        return;
+      }
+      const targetSeq = Number(entry.seq || entry.linkedMemories?.[0]?.seq || 0);
+      const targetSpace = entry.seq ? entry.space : (entry.linkedMemories?.[0]?.space || entry.space);
+      if (targetSeq <= 0) {
+        showToast("Save this credential inside a [!LOCK] Vault note fragment to package as an E2E MemoryPacket.", true);
+        return;
+      }
+      switchTab("market", {
+        marketizeItems: [
+          {
+            space: targetSpace,
+            seq: targetSeq,
+            zone: "vault",
+            accessLevel: 80,
+            vaultKind: entry.vaultKind === "door" ? "door" : "locked_note",
+            title: entry.title,
+            domain: entry.domain || "vault",
+            epistemicBasis: "owner_asserted",
+          },
+        ],
+      });
+    };
+  }
+
+  sheet.querySelectorAll("[data-vt-hist-ver]").forEach((btn) => {
+    btn.onclick = () => {
+      const ver = Number(btn.dataset.vtHistVer || 0);
+      vaultState.historyExpandedVer = vaultState.historyExpandedVer === ver ? 0 : ver;
+      repaintSheet();
+    };
+  });
+
+  const menuBtn = sheet.querySelector("#vt-frag-menu-btn");
+  const menuPop = sheet.querySelector("#vt-frag-pop");
+  if (menuBtn && menuPop) {
+    menuBtn.onclick = (e) => {
+      e.stopPropagation();
+      const morePop = root.querySelector("#br-more-pop");
+      if (morePop) morePop.classList.add("hidden");
+      vaultState.menuOpen = !vaultState.menuOpen;
+      menuPop.classList.toggle("hidden", !vaultState.menuOpen);
+    };
+    menuPop.onclick = (e) => e.stopPropagation();
+  }
+
+  const openRotateEditor = () => {
+    clearVaultReveal();
+    vaultState.menuOpen = false;
+    vaultState.confirmShredId = "";
+    vaultState.rotatingId = entry.itemKey;
+    vaultState.rotateDraft = "";
+    vaultState.rotateShowPlain = false;
+    repaintSheet();
+    const inp = sheet.querySelector("#vt-rot-input, #vt-rot-ta");
+    if (inp) inp.focus();
+  };
+
+  sheet.querySelectorAll("#vt-act-rotate, #vt-stale-rot-btn, #vt-inline-rot-link").forEach((b) => {
+    b.onclick = openRotateEditor;
+  });
+
+  const rotVis = sheet.querySelector("#vt-rot-vis");
+  if (rotVis) {
+    rotVis.onclick = () => {
+      const inp = sheet.querySelector("#vt-rot-input");
+      if (inp) vaultState.rotateDraft = inp.value;
+      vaultState.rotateShowPlain = !vaultState.rotateShowPlain;
+      repaintSheet();
+    };
+  }
+
+  const rotCancel = sheet.querySelector("#vt-rot-cancel");
+  if (rotCancel) {
+    rotCancel.onclick = () => {
+      vaultState.rotatingId = "";
+      vaultState.rotateDraft = "";
+      repaintSheet();
+    };
+  }
+
+  const rotForm = sheet.querySelector("#vt-rotate-form");
+  if (rotForm) {
+    rotForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const inp = sheet.querySelector("#vt-rot-input, #vt-rot-ta");
+      const nextVal = inp ? inp.value.trim() : "";
+      if (!nextVal) {
+        showToast("Enter a replacement secret value", true);
+        return;
+      }
+      try {
+        const res = await callVaultRPC({
+          op: "vault.rotate",
+          kind: entry.vaultKind,
+          space: entry.space,
+          name: entry.name,
+          seq: entry.seq || 0,
+          value: nextVal,
+        });
+        vaultState.rotatingId = "";
+        vaultState.rotateDraft = "";
+        vaultState.historyId = "";
+        const nextKey =
+          entry.vaultKind === "lock" && res.seq
+            ? `lock:${entry.space}#${Number(res.seq)}`
+            : `door:${entry.space}:${res.name || entry.name}`;
+        showToast(`Rotated ${entry.title}`);
+        await refreshSlices(["vault", "hygiene"]);
+        await onReloadAfterMutation(nextKey);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+  }
+
+  const copyHandleMenu = sheet.querySelector("#vt-act-copy-handle");
+  if (copyHandleMenu && entry.handle) {
+    copyHandleMenu.onclick = async () => {
+      vaultState.menuOpen = false;
+      try {
+        await navigator.clipboard.writeText(entry.handle);
+        showToast("Copied bsecret:// handle");
+      } catch {
+        showToast("Could not copy automatically", true);
+      }
+      repaintSheet();
+    };
+  }
+
+  sheet.querySelectorAll("#vt-act-guard-rules, #vt-go-rules-tab").forEach((b) => {
+    b.onclick = () => {
+      vaultState.menuOpen = false;
+      const pattern = entry.subpath ? `${entry.subpath}/*` : (entry.name || "*");
+      openVaultTargetInRules(entry.space, pattern);
+    };
+  });
+
+  const shredAsk = sheet.querySelector("#vt-act-shred-ask");
+  if (shredAsk) {
+    shredAsk.onclick = () => {
+      clearVaultReveal();
+      vaultState.menuOpen = false;
+      vaultState.rotatingId = "";
+      vaultState.confirmShredId = entry.itemKey;
+      repaintSheet();
+    };
+  }
+
+  const shredCancel = sheet.querySelector("#vt-shred-cancel");
+  if (shredCancel) {
+    shredCancel.onclick = () => {
+      vaultState.confirmShredId = "";
+      repaintSheet();
+    };
+  }
+
+  const shredConfirm = sheet.querySelector("#vt-shred-confirm");
+  if (shredConfirm) {
+    shredConfirm.onclick = async () => {
+      try {
+        await callVaultRPC({
+          op: "vault.shred",
+          kind: entry.vaultKind,
+          space: entry.space,
+          name: entry.name,
+          seq: entry.seq || 0,
+        });
+        clearVaultReveal();
+        vaultState.confirmShredId = "";
+        vaultState.historyId = "";
+        showToast(`Shredded ${entry.title}`);
+        await refreshSlices(["vault", "hygiene"]);
+        await onReloadAfterMutation("");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+  }
+
+  const goProofs = sheet.querySelector("#vt-go-proofs-tab");
+  if (goProofs && entry.seq > 0) {
+    goProofs.onclick = () => {
+      clearVaultReveal();
+      state.activeSpace = entry.space;
+      switchTab("proofs", {
+        label: `${entry.space}#${entry.seq}`,
+        space: entry.space,
+        seq: Number(entry.seq),
+      });
+    };
+  }
+
+  const recDetails = sheet.querySelector(".mem-record");
+  if (recDetails) {
+    recDetails.ontoggle = () => {
+      vaultState.recordOpen = recDetails.open;
+    };
+  }
+
+  sheet.querySelectorAll("[data-vt-copy]").forEach((btn) => {
+    btn.onclick = async () => {
+      const val = btn.dataset.vtCopy || "";
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast("Copied to clipboard");
+      } catch {
+        showToast("Could not copy automatically", true);
+      }
+    };
+  });
+}
+
+/* ---------------- SEAL SECRET MODAL & COMPATIBILITY ENTRYPOINTS ---------------- */
+
+function collectModalSpaces() {
+  const set = new Set();
+  for (const s of state.spaces || []) {
+    const n = String(s.repo || s.name || "").trim();
+    if (n && !isSyntheticTestSpace(n) && n.toLowerCase() !== "brain") set.add(n);
+  }
+  for (const sp of vaultState.spaces || []) {
+    if (sp.name && !isSyntheticTestSpace(sp.name) && sp.name.toLowerCase() !== "brain") set.add(sp.name);
+  }
+  if (!set.size) set.add(state.activeSpace || "personal");
+  return Array.from(set).sort();
+}
+
+export function collectKnownVaultFolders(spaceFilter = "") {
+  const folders = new Set();
+  const lowSp = String(spaceFilter || "").trim().toLowerCase();
+  for (const it of vaultState.allItems || []) {
+    if (lowSp && String(it.space || "").toLowerCase() !== lowSp) continue;
+    const sub = inferItemSubpath(it);
+    if (sub) folders.add(sub);
+  }
+  return Array.from(folders).sort();
+}
 
 export function openNewVaultSecretModal(opts = {}) {
   const spaces = collectModalSpaces();
-  const initialSpace = opts.space || vaultState.spaceFilter || state.activeSpace || spaces[0] || "personal";
-  const defaultPrefix = opts.subpath ? `${opts.subpath}/` : (vaultState.subpathFilter ? `${vaultState.subpathFilter}/` : "");
+  let initialSpace = opts.space || state.memorySpaceFilter || state.activeSpace || spaces[0] || "personal";
+  if (!spaces.includes(initialSpace)) spaces.unshift(initialSpace);
+  const initFolder = String(opts.subpath || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const existingFolders = collectKnownVaultFolders(initialSpace);
 
   openModal(
     `Seal a secret in Vault`,
     `<form id="vt-create-form" class="form-stack">
-      <div class="section-sub">Stored encrypted on your machine and excluded from AI prompts, search, and shared packs.</div>
+      <div class="section-sub">Encrypted inside the selected project's <strong>Vault</strong> and excluded from AI prompts, search, and shared packs.</div>
       <div class="mid-grid">
         <div>
           <label class="field-label" for="vtc-space">Project</label>
           <select id="vtc-space" class="select-input">
             ${spaces.map((sp) => `<option value="${esc(sp)}"${sp === initialSpace ? " selected" : ""}>${esc(sp)}</option>`).join("")}
+            <option value="__new_project__">+ New project…</option>
           </select>
         </div>
         <div>
@@ -331,10 +1074,23 @@ export function openNewVaultSecretModal(opts = {}) {
         </div>
       </div>
 
-      <div id="vtc-name-wrap">
-        <label class="field-label" for="vtc-name">Handle name (supports folders like <code>aws/prod/STRIPE_KEY</code>)</label>
-        <input id="vtc-name" class="text-input mono" type="text" value="${esc(defaultPrefix)}" placeholder="e.g. STRIPE_API_KEY or aws/prod/DB_URL" autocomplete="off" spellcheck="false">
-        <div class="section-sub" style="margin-top:4px">AI agents only ever see <code>bsecret://project/NAME</code> when permitted by your Rules.</div>
+      <div id="vtc-name-wrap" class="form-stack" style="gap:8px">
+        <div class="mid-grid">
+          <div>
+            <label class="field-label" for="vtc-folder">Vault folder (optional)</label>
+            <input id="vtc-folder" class="text-input mono" type="text" value="${esc(initFolder)}" placeholder="e.g. aws/prod or github" autocomplete="off" spellcheck="false">
+          </div>
+          <div>
+            <label class="field-label" for="vtc-name">Handle name</label>
+            <input id="vtc-name" class="text-input mono" type="text" value="${esc(opts.name || "")}" placeholder="e.g. STRIPE_API_KEY" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        ${existingFolders.length ? `
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="section-sub">Existing folders:</span>
+            ${existingFolders.slice(0, 8).map((f) => `<button type="button" class="mem-proj-chip" style="padding:2px 9px;font-size:12px" data-vtc-pick-folder="${esc(f)}">📁 ${esc(f)}</button>`).join("")}
+          </div>` : ""}
+        <div class="section-sub">AI agents only see <code>bsecret://project/[folder/]NAME</code> when permitted by your Rules.</div>
       </div>
 
       <div id="vtc-door-val-wrap">
@@ -362,17 +1118,42 @@ export function openNewVaultSecretModal(opts = {}) {
     </form>`,
     (mroot) => {
       let curKind = "door";
+      const spaceSel = mroot.querySelector("#vtc-space");
       const nameWrap = mroot.querySelector("#vtc-name-wrap");
       const doorValWrap = mroot.querySelector("#vtc-door-val-wrap");
       const lockValWrap = mroot.querySelector("#vtc-lock-val-wrap");
       const whyWrap = mroot.querySelector("#vtc-why-wrap");
+      const folderInp = mroot.querySelector("#vtc-folder");
       const nameInp = mroot.querySelector("#vtc-name");
       const valInp = mroot.querySelector("#vtc-val");
       const lockTa = mroot.querySelector("#vtc-lock-ta");
       const visBtn = mroot.querySelector("#vtc-toggle-vis");
 
-      mroot.querySelector("#vtc-cancel").onclick = closeModal;
+      spaceSel.onchange = () => {
+        if (spaceSel.value === "__new_project__") {
+          spaceSel.value = initialSpace;
+          openNewProjectModal({
+            onCreated: (createdSp) => {
+              openNewVaultSecretModal(Object.assign({}, opts, {
+                space: createdSp,
+                subpath: folderInp?.value || opts.subpath,
+                name: nameInp?.value || opts.name,
+              }));
+            },
+          });
+          return;
+        }
+        initialSpace = spaceSel.value || "personal";
+      };
 
+      mroot.querySelectorAll("[data-vtc-pick-folder]").forEach((chip) => {
+        chip.onclick = () => {
+          if (folderInp) folderInp.value = chip.dataset.vtcPickFolder || "";
+          nameInp?.focus();
+        };
+      });
+
+      mroot.querySelector("#vtc-cancel").onclick = closeModal;
       visBtn.onclick = () => {
         const nextType = valInp.type === "password" ? "text" : "password";
         valInp.type = nextType;
@@ -397,7 +1178,9 @@ export function openNewVaultSecretModal(opts = {}) {
         ev.preventDefault();
         const sp = mroot.querySelector("#vtc-space").value || "personal";
         if (curKind === "door") {
-          const nm = nameInp.value.trim();
+          const cleanFolder = (folderInp?.value || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          const rawName = nameInp.value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          const nm = cleanFolder && rawName ? `${cleanFolder}/${rawName}` : rawName;
           const vl = valInp.value;
           const why = mroot.querySelector("#vtc-why").value.trim();
           if (!nm || !vl) {
@@ -408,8 +1191,12 @@ export function openNewVaultSecretModal(opts = {}) {
             const res = await callVaultRPC({ op: "vault.add", space: sp, name: nm, value: vl, reason: why });
             closeModal();
             showToast(`Sealed ${res.name || nm} in Vault`);
-            await refreshAll();
-            switchTab("vault", { space: vaultState.spaceFilter, selectId: `door:${sp}:${res.name || nm}` });
+            await refreshSlices(["vault", "hygiene"]);
+            switchTab("memory", {
+              space: state.memorySpaceFilter || "",
+              zone: "Vault",
+              selectKey: `door:${sp}:${res.name || nm}`,
+            });
           } catch (err) {
             showToast(err.message, true);
           }
@@ -423,8 +1210,12 @@ export function openNewVaultSecretModal(opts = {}) {
             const res = await callVaultRPC({ op: "vault.add", space: sp, value: txt });
             closeModal();
             showToast(`Sealed locked note ${sp}#${res.seq}`);
-            await refreshAll();
-            switchTab("vault", { space: vaultState.spaceFilter, selectSeq: res.seq, selectSpace: sp });
+            await refreshSlices(["vault", "hygiene"]);
+            switchTab("memory", {
+              space: state.memorySpaceFilter || "",
+              zone: "Vault",
+              selectKey: `lock:${sp}#${Number(res.seq)}`,
+            });
           } catch (err) {
             showToast(err.message, true);
           }
@@ -436,931 +1227,10 @@ export function openNewVaultSecretModal(opts = {}) {
   );
 }
 
-/* ---------------- MAIN RENDER INSIDE UNIFIED MEMORY TAB ---------------- */
+export async function renderVaultInsideMemory(_root, opts = {}) {
+  switchTab("memory", Object.assign({}, opts, { zone: "Vault" }));
+}
 
 export async function renderVaultView(opts = {}) {
-  switchTab("vault", opts);
-}
-
-export async function renderVaultInsideMemory(root, opts = {}, hooks = {}) {
-  bindVaultOutsideMenuClose();
-  if (!root) return;
-
-  if (opts.background) {
-    if (
-      vaultState.revealedId ||
-      vaultState.rotatingId ||
-      vaultState.confirmShredId ||
-      vaultState.menuOpen
-    ) {
-      return;
-    }
-    const selText = window.getSelection ? String(window.getSelection() || "") : "";
-    if (selText.length > 0) return;
-  }
-
-  captureVaultListScroll(root);
-
-  if (opts.space !== undefined) {
-    if (vaultState.spaceFilter !== (opts.space || "")) {
-      clearVaultReveal();
-      vaultState.subpathFilter = "";
-      vaultState.rotatingId = "";
-      vaultState.confirmShredId = "";
-      vaultState.listScrollTop = 0;
-    }
-    vaultState.spaceFilter = opts.space || "";
-  }
-  if (opts.selectId) {
-    vaultState.selectedId = String(opts.selectId);
-  } else if (opts.selectSeq || opts.seq) {
-    const sp = opts.selectSpace || opts.space || vaultState.spaceFilter || state.activeSpace || "personal";
-    vaultState.selectedId = `lock:${sp}#${Number(opts.selectSeq || opts.seq)}`;
-  }
-
-  vaultState.error = "";
-  try {
-    const res = await callVaultRPC({
-      op: "vault.list",
-      space: vaultState.spaceFilter || "",
-    });
-    vaultState.items = (Array.isArray(res.items) ? res.items : []).map((it) =>
-      Object.assign({}, it, { space: normalizeDisplaySpace(it.space) })
-    );
-    vaultState.spaces = Array.isArray(res.spaces) ? res.spaces : [];
-  } catch (err) {
-    vaultState.error = String(err?.message || "Could not load Vault secrets.");
-    vaultState.items = [];
-  }
-
-  const subpaths = collectVaultSubpathPrefixes(vaultState.items);
-  if (vaultState.subpathFilter && !subpaths.includes(vaultState.subpathFilter)) {
-    vaultState.subpathFilter = "";
-  }
-
-  const visible = filteredVaultItems();
-  if (!vaultState.selectedId || !visible.some((it) => it.id === vaultState.selectedId)) {
-    if (opts.selectSeq || opts.seq) {
-      const wantSeq = Number(opts.selectSeq || opts.seq);
-      const bySeq = visible.find((it) => it.kind === "lock" && Number(it.seq) === wantSeq);
-      vaultState.selectedId = bySeq ? bySeq.id : (visible[0]?.id || "");
-    } else {
-      vaultState.selectedId = visible[0]?.id || "";
-    }
-  }
-
-  const sel = visible.find((it) => it.id === vaultState.selectedId) || null;
-  await fetchSelectedVaultHistory(sel, false);
-
-  if (opts.background) {
-    const fp = computeVaultFingerprint(visible);
-    if (fp === vaultState.lastFingerprint && root.children.length > 0) {
-      return;
-    }
-  }
-
-  paintVaultInsideMemory(root, visible, sel, subpaths, hooks, Boolean(opts.preserveSearchInput));
-}
-
-function paintVaultInsideMemory(root, visible, sel, subpaths, hooks, onlyUpdateWorkspace = false) {
-  if (onlyUpdateWorkspace && root.querySelector("#mem-workspace-mount")) {
-    const wsMount = root.querySelector("#mem-workspace-mount");
-    wsMount.innerHTML = renderVaultWorkspaceHTML(visible, sel);
-    const clearBtn = root.querySelector("#vt-q-clear");
-    if (clearBtn) clearBtn.classList.toggle("hidden", !vaultState.search);
-    bindVaultWorkspaceEvents(root, visible, sel, subpaths, hooks);
-    restoreVaultListScroll(root);
-    vaultState.lastFingerprint = computeVaultFingerprint(visible);
-    return;
-  }
-
-  const headerHTML = hooks.renderHeaderHTML ? hooks.renderHeaderHTML(getVaultProjectChips(), getVaultTotalCount()) : "";
-  const subpathSelectHTML = subpaths.length
-    ? `<select id="vt-subpath" class="select-input mem-viewas-select mono" aria-label="Filter by Vault folder">
-        <option value=""${vaultState.subpathFilter === "" ? " selected" : ""}>All folders</option>
-        ${subpaths.map((sp) => `<option value="${esc(sp)}"${vaultState.subpathFilter === sp ? " selected" : ""}>${esc(sp)}/*</option>`).join("")}
-      </select>`
-    : "";
-
-  root.innerHTML = `
-    <header class="mem-header">
-      ${headerHTML}
-      <div class="mem-bar">
-        <div class="mem-search-wrap">
-          <svg class="mem-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="vt-q" class="mem-search-input" type="text" value="${esc(vaultState.search)}" placeholder="Search secrets by name, folder, or handle..." autocomplete="off" spellcheck="false" aria-label="Search Vault secrets">
-          <button id="vt-q-clear" class="rb-icon-x${vaultState.search ? "" : " hidden"}" type="button" title="Clear search" aria-label="Clear search">×</button>
-        </div>
-
-        <div class="seg-control mem-lens-seg" role="group" aria-label="Secret type filter">
-          <button type="button" class="seg-btn${vaultState.kindFilter === "all" ? " active" : ""}" data-vt-kind="all">All</button>
-          <button type="button" class="seg-btn${vaultState.kindFilter === "door" ? " active" : ""}" data-vt-kind="door">Handles</button>
-          <button type="button" class="seg-btn${vaultState.kindFilter === "lock" ? " active" : ""}" data-vt-kind="lock">Locked notes</button>
-        </div>
-
-        <div class="mem-bar-right">
-          ${subpathSelectHTML}
-        </div>
-      </div>
-    </header>
-
-    <div id="mem-workspace-mount">
-      ${renderVaultWorkspaceHTML(visible, sel)}
-    </div>`;
-
-  if (hooks.bindHeaderEvents) hooks.bindHeaderEvents(root);
-  bindVaultToolbarEvents(root, subpaths, hooks);
-  bindVaultWorkspaceEvents(root, visible, sel, subpaths, hooks);
-  restoreVaultListScroll(root);
-  vaultState.lastFingerprint = computeVaultFingerprint(visible);
-}
-
-function renderVaultWorkspaceHTML(visible, sel) {
-  const errBanner = vaultState.error
-    ? `<div class="banner banner-bad">
-        <div><strong>Could not load Vault:</strong> ${esc(vaultState.error)}</div>
-        <button id="vt-retry-load" class="ghost-btn sm" type="button">Retry</button>
-      </div>`
-    : "";
-
-  if (!visible.length) {
-    const hasFilters = Boolean(vaultState.search || vaultState.kindFilter !== "all" || vaultState.subpathFilter || vaultState.spaceFilter);
-    const totalAny = getVaultTotalCount();
-    const showFilterReset = hasFilters && totalAny > 0;
-    return `
-      ${errBanner}
-      <section class="mem-empty-canvas">
-        <h2 class="mem-empty-heading">${showFilterReset ? "No secrets match this filter" : "Keep passwords and API keys out of AI prompts"}</h2>
-        <p class="mem-empty-copy">${
-          showFilterReset
-            ? "Try clearing your search or switching back to all projects."
-            : "Secrets saved here or wrapped in > [!LOCK] stay encrypted on your machine. Your AI agents never read the real values and only use safe bsecret:// handles when your Rules allow it."
-        }</p>
-        <div class="mem-empty-actions">
-          ${
-            showFilterReset
-              ? `<button id="vt-clear-filters" class="primary-btn" type="button">Clear filters</button>`
-              : `<button id="vt-empty-add" class="primary-btn" type="button">+ Seal a secret</button>`
-          }
-        </div>
-      </section>`;
-  }
-
-  const listHTML = visible.map((it) => renderVaultListItemHTML(it, sel)).join("");
-  return `
-    ${errBanner}
-    <div class="mem-grid">
-      <nav class="mem-list" aria-label="Vault secrets">${listHTML}</nav>
-      <article class="mem-sheet" id="vt-detail-stage">${renderVaultSheetHTML(sel)}</article>
-    </div>`;
-}
-
-function renderVaultListItemHTML(it, sel) {
-  const isSel = Boolean(sel && sel.id === it.id);
-  const title = humanizeRawVaultTitle(it);
-  const metaParts = [];
-  if (!vaultState.spaceFilter && it.space) metaParts.push(esc(it.space));
-  metaParts.push(it.kind === "door" ? "Handle" : "Locked note");
-  if (Number(it.version || 1) > 1) metaParts.push(`<span class="num">v${Number(it.version)}</span>`);
-  const age = formatAge(it.createdAt);
-  if (age) metaParts.push(`<span class="num">${esc(age)}</span>`);
-
-  let statusHTML = "";
-  if (it.top) {
-    statusHTML = `<span class="mem-state-tag is-warn"><span class="mem-dot is-warn"></span>Ask first</span>`;
-  } else if (it.stale) {
-    statusHTML = `<span class="mem-state-tag is-warn"><span class="mem-dot is-warn"></span>90d+ old</span>`;
-  }
-
-  return `
-    <button type="button" class="mem-item is-vault-item${isSel ? " is-selected" : ""}" data-vt-id="${esc(it.id)}">
-      <div class="mem-item-title">${esc(title)}</div>
-      <div class="mem-item-sub">
-        <span>${metaParts.join(" · ")}</span>
-        ${statusHTML}
-      </div>
-    </button>`;
-}
-
-function renderVaultSheetHTML(sel) {
-  if (!sel) {
-    return `<div class="mem-empty-sheet">
-      <p class="section-sub">Select a secret on the left to inspect its status, safe handle, or rotation history.</p>
-    </div>`;
-  }
-
-  const title = humanizeRawVaultTitle(sel);
-  const isRev = vaultState.revealedId === sel.id;
-  const isRot = vaultState.rotatingId === sel.id;
-  const isShredding = vaultState.confirmShredId === sel.id;
-  const sub = inferItemSubpath(sel);
-  const verCount = Math.max(Number(sel.version || 1), vaultState.historyVersions.length || 1);
-  const hasHistory = Boolean(sel.hasHistory || verCount > 1 || vaultState.historyAudit.length > 0);
-  const isHistoryVisible = vaultState.historyOpen === null ? verCount > 1 : Boolean(vaultState.historyOpen);
-  const author = (sel.authorLabel || "you").toLowerCase() === "you" ? "you" : (sel.authorLabel || "you");
-
-  const provBits = [`<strong>Sealed by ${esc(author)}</strong>`];
-  if (sel.createdAt) provBits.push(`<span class="num">${esc(formatAge(sel.createdAt))} ago</span>`);
-  provBits.push(`<span class="vault-scope-word">Hidden from AI</span>`);
-  if (sub) provBits.push(`<span>Folder: <span class="mono">${esc(sub)}</span></span>`);
-  if (sel.top) provBits.push(`<span class="mem-pin-word">Requires approval</span>`);
-
-  const handleURI = sel.kind === "door" ? (sel.handle || `bsecret://${sel.space}/${sel.name}`) : "";
-
-  const actionsHTML = `
-    <div class="mem-sheet-actions">
-      <button id="vt-act-reveal" class="primary-btn sm" type="button">${
-        isRev ? `Hide (${vaultState.revealSecondsLeft}s)` : "Reveal 30s"
-      }</button>
-      <button id="vt-act-rotate" class="ghost-btn sm${isRot ? " is-active-new" : ""}" type="button">Rotate</button>
-      <button id="vt-act-hist" class="ghost-btn sm${isHistoryVisible ? " is-active-new" : ""}" type="button" title="Inspect encrypted version and access history">
-        History${verCount > 1 ? ` · v${verCount}` : (hasHistory ? "" : "")}
-      </button>
-      <div class="menu-wrap">
-        <button id="vt-item-menu-btn" class="icon-btn sm" type="button" aria-label="More actions for this secret" title="More actions">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
-        </button>
-        <div id="vt-item-pop" class="popover${vaultState.menuOpen ? "" : " hidden"}" style="min-width:236px">
-          ${handleURI ? `<button id="vt-pop-copy-handle" class="pop-item" type="button"><span>Copy safe AI handle</span></button>` : ""}
-          ${
-            sel.kind === "door"
-              ? `<button id="vt-pop-rule-item" class="pop-item" type="button"><span>Protect handle in Rules...</span></button>`
-              : `<button id="vt-pop-rule-unseal" class="pop-item" type="button"><span>Protect Vault in Rules...</span></button>`
-          }
-          ${sub ? `<button id="vt-pop-rule-sub" class="pop-item" type="button"><span>Protect folder ${esc(sub)}/* in Rules...</span></button>` : ""}
-          <div class="pop-sep"></div>
-          <button id="vt-pop-shred" class="pop-item danger" type="button"><span>Permanently shred...</span></button>
-        </div>
-      </div>
-    </div>`;
-
-  const staleNoticeHTML = sel.stale
-    ? `<div class="mem-notice is-warn">
-        <span>This key has not been rotated in over 90 days.</span>
-        <button id="vt-inline-rot-link" type="button" class="link-inline-btn">Rotate now</button>
-      </div>`
-    : "";
-
-  const shredConfirmHTML = isShredding
-    ? `<div class="mem-notice is-bad">
-        <span>Permanently shred <strong>${esc(title)}</strong> from <code>${esc(sel.space)}</code>? This cannot be undone.</span>
-        <div style="display:flex;gap:8px">
-          <button id="vt-shred-cancel" type="button" class="ghost-btn xs">Cancel</button>
-          <button id="vt-shred-confirm" type="button" class="primary-btn xs">Shred permanently</button>
-        </div>
-      </div>`
-    : "";
-
-  const secretStageHTML = isRev
-    ? `<div class="vault-secret-box is-revealed">
-        <div class="vault-secret-head">
-          <span>Revealed in memory only · Auto-hides in <strong id="vault-reveal-timer" class="num">${vaultState.revealSecondsLeft}s</strong></span>
-          <div style="display:flex;gap:8px">
-            <button id="vt-copy-revealed" type="button" class="ghost-btn xs">Copy value</button>
-            <button id="vt-hide-revealed" type="button" class="mem-quiet-btn">Hide</button>
-          </div>
-        </div>
-        <pre class="vault-reveal-pre mono">${esc(vaultState.revealedValue)}</pre>
-      </div>`
-    : `<div class="vault-secret-box">
-        <span class="vault-mask-dots mono">${esc(sel.masked || "••••••••••••")}</span>
-        <span class="vault-mask-note">Encrypted on this machine. Never sent to AI prompts, search, or shared packs.</span>
-      </div>`;
-
-  const handleRowHTML = handleURI
-    ? `<div class="vault-handle-row">
-        <span class="vault-handle-label">Safe handle for AI</span>
-        <code class="vault-handle-code mono">${esc(handleURI)}</code>
-        <button id="vt-copy-handle-inline" type="button" class="link-inline-btn" data-handle="${esc(handleURI)}">Copy handle</button>
-      </div>`
-    : `<div class="vault-handle-row">
-        <span class="vault-handle-label">Isolation</span>
-        <span class="section-sub">Extracted from a <code>&gt; [!LOCK]</code> passage before indexing so AI agents never see or reference it.</span>
-      </div>`;
-
-  const rotateEditorHTML = isRot
-    ? `<form id="vt-rotate-form" class="vault-rotate-box">
-        <div class="section-head" style="margin-bottom:4px">
-          <label class="field-label" for="vt-rot-input" style="margin:0">New secret value for ${esc(title)}</label>
-          ${sel.kind === "door" ? `<button id="vt-rot-vis" type="button" class="mem-quiet-btn">${vaultState.rotateShowPlain ? "Hide" : "Show"}</button>` : ""}
-        </div>
-        ${
-          sel.kind === "lock"
-            ? `<textarea id="vt-rot-input" class="textarea-input mem-edit-ta" rows="4" required placeholder="Enter updated locked note or secret...">${esc(vaultState.rotateDraft)}</textarea>`
-            : `<input id="vt-rot-input" class="text-input mono" type="${vaultState.rotateShowPlain ? "text" : "password"}" required autocomplete="off" value="${esc(vaultState.rotateDraft)}" placeholder="Paste rotated API key, token, or password...">`
-        }
-        <div class="mem-editor-foot">
-          <span class="section-sub">Seals as version <strong class="num">v${verCount + 1}</strong> while keeping prior encrypted commitments verifiable.</span>
-          <div style="display:flex;gap:8px">
-            <button id="vt-rot-cancel" type="button" class="ghost-btn sm">Cancel</button>
-            <button type="submit" class="primary-btn sm">Save rotated secret</button>
-          </div>
-        </div>
-      </form>`
-    : "";
-
-  const connectedHTML = renderVaultConnectedMemoriesHTML(sel);
-  const historyHTML = isHistoryVisible ? renderVaultHistorySectionHTML(sel) : "";
-  const recordHTML = renderVaultRecordDisclosureHTML(sel, handleURI);
-
-  return `
-    <div class="mem-sheet-head">
-      <div class="mem-prov-line">${provBits.join(` <span class="mem-dot-sep">·</span> `)}</div>
-      ${actionsHTML}
-    </div>
-    ${staleNoticeHTML}
-    ${shredConfirmHTML}
-    <div class="vault-sheet-body">
-      <div class="vault-title-block">
-        <h2 class="vault-item-heading">${formatBreakableHeading(title)}</h2>
-        ${sel.why ? `<p class="vault-item-why">${esc(sel.why)}</p>` : ""}
-      </div>
-      ${secretStageHTML}
-      ${handleRowHTML}
-      ${rotateEditorHTML}
-    </div>
-    ${connectedHTML}
-    ${historyHTML}
-    ${recordHTML}`;
-}
-
-function renderVaultConnectedMemoriesHTML(sel) {
-  const links = Array.isArray(sel.linkedMemories) ? sel.linkedMemories : [];
-  if (!links.length) return "";
-
-  const rowsHTML = links
-    .map((lk) => {
-      const relLabel = lk.relation === "extracted_from" ? "Extracted from memory" : "Referenced by placeholder in";
-      const loc = `${lk.space}#${lk.seq}`;
-      return `
-        <button type="button" class="mem-conn-row" data-vt-jump-space="${esc(lk.space)}" data-vt-jump-seq="${Number(lk.seq)}">
-          <div class="mem-conn-main">
-            <span class="mem-conn-title">${esc(lk.title || loc)}</span>
-            <span class="mem-conn-meta">${esc(relLabel)} · <span class="mono">${esc(loc)}</span></span>
-          </div>
-          <span class="mem-conn-arrow">Read note →</span>
-        </button>`;
-    })
-    .join("");
-
-  return `
-    <section class="mem-section" aria-label="Connected memories">
-      <div class="mem-sec-head">
-        <h3 class="mem-sec-title">Connected in Memory</h3>
-      </div>
-      <div class="mem-conn-list">${rowsHTML}</div>
-    </section>`;
-}
-
-function renderVaultHistorySectionHTML(sel) {
-  if (vaultState.historyLoading) {
-    return `
-      <section class="mem-section">
-        <div class="mem-sec-head"><h3 class="mem-sec-title">Version history</h3></div>
-        <div class="section-sub">Loading encrypted revision chain...</div>
-      </section>`;
-  }
-
-  const versions = vaultState.historyVersions || [];
-  const audit = vaultState.historyAudit || [];
-  const orderedVers = [...versions].sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
-
-  const versionStepsHTML = orderedVers.length
-    ? orderedVers
-        .map((v) => {
-          const ver = Number(v.version || 1);
-          const who = v.authorLabel || "You";
-          const age = v.createdAt ? `${formatAge(v.createdAt)} ago` : "";
-          const fp = v.ehShort ? `Ciphertext ${v.ehShort}` : "";
-          const ep = v.epoch ? `Epoch ${v.epoch}` : "";
-          const ref = v.seq ? `${v.space || sel.space}#${v.seq}` : "";
-          const metaBits = [v.summary || (ver === 1 ? "Initial sealed version" : "Rotated sealed version"), ref, ep, fp].filter(Boolean);
-          return `
-            <div class="mem-vstep${v.isActive ? " is-current" : ""}">
-              <div class="mem-vrail"><span class="mem-vnode"></span></div>
-              <div class="mem-vcontent">
-                <div class="vault-vrow">
-                  <span class="mem-vnum num">v${ver}</span>
-                  <strong class="mem-vwho">${esc(who)}</strong>
-                  ${v.isActive ? `<span class="mem-vtag">Current</span>` : ""}
-                  <span class="mem-vsum">${esc(metaBits.join(" · "))}</span>
-                  ${age ? `<span class="mem-vage num">${esc(age)}</span>` : ""}
-                </div>
-              </div>
-            </div>`;
-        })
-        .join("")
-    : `<div class="section-sub">Original sealed version (<code>v${Number(sel.version || 1)}</code>). Future rotations append a new encrypted version without exposing secret values.</div>`;
-
-  const auditHTML = audit.length
-    ? `<div class="vault-audit-block">
-        <div class="mem-conn-label">Recent Vault activity</div>
-        <div class="vault-audit-list">
-          ${audit
-            .slice(0, 6)
-            .map((a) => {
-              const age = a.createdAt ? `${formatAge(a.createdAt)} ago` : "";
-              return `<div class="vault-audit-row">
-                <span><strong>${esc(a.label)}</strong> · ${esc(a.actorLabel || "You")}${a.fingerprint ? ` · <span class="mono">${esc(a.fingerprint)}</span>` : ""}</span>
-                <span class="section-sub num">${esc(age)}</span>
-              </div>`;
-            })
-            .join("")}
-        </div>
-      </div>`
-    : "";
-
-  return `
-    <section class="mem-section" aria-label="Version history">
-      <div class="mem-sec-head">
-        <div>
-          <h3 class="mem-sec-title">Version history</h3>
-          <p class="mem-sec-sub">Rotations append a new ciphertext commitment while keeping secret values hidden.</p>
-        </div>
-      </div>
-      <div class="mem-vlist">${versionStepsHTML}</div>
-      ${auditHTML}
-    </section>`;
-}
-
-function renderVaultRecordDisclosureHTML(sel, handleURI) {
-  const epoch = Number(sel.epoch || 1);
-  const recordRef = sel.kind === "lock" && sel.seq ? `${sel.space}#${sel.seq}` : (handleURI || sel.name);
-  const hasBatch = sel.batchN !== undefined && sel.batchN !== null && Number(sel.batchN) > 0;
-  const isAnchored = Boolean(sel.anchorTxid || hasBatch);
-  const anchorLabel = isAnchored ? "Timestamped" : "Sealed on device";
-
-  const rows = [
-    { k: "Record ID", v: recordRef, mono: true, copy: recordRef, full: String(recordRef || "").length > 30 },
-    { k: "Privacy scope", v: `Vault · Project ${sel.space} · Key epoch ${epoch}` },
-    { k: "AI visibility", v: sel.kind === "door" ? "Handle only (value never enters prompts)" : "Completely hidden from AI recall & exports" },
-    { k: "Encryption", v: "ECDH + AES-256-GCM sealed on device (CLKA GGM lattice)" },
-  ];
-
-  const cipherCommit = sel.contentHash || sel.ehShort || "";
-  if (cipherCommit) {
-    rows.push({
-      k: sel.kind === "lock" ? "Content hash (HDP)" : "Ciphertext commitment",
-      v: shortHash(cipherCommit, 22),
-      mono: true,
-      copy: cipherCommit,
-    });
-  }
-  if (sel.ehShort && sel.contentHash && sel.ehShort !== sel.contentHash.slice(0, sel.ehShort.length)) {
-    rows.push({ k: "Envelope fingerprint", v: sel.ehShort, mono: true, copy: sel.ehShort });
-  }
-  if (sel.leaf) {
-    rows.push({ k: "Merkle leaf", v: shortHash(sel.leaf, 22), mono: true, copy: sel.leaf });
-  }
-  if (sel.kind === "lock") {
-    rows.push({
-      k: "Timestamp status",
-      v: sel.anchorTxid
-        ? `${hasBatch ? `Batch #${Number(sel.batchN)} · ` : ""}Tx ${shortHash(sel.anchorTxid, 18)}`
-        : "Signed on device (zero plaintext on-chain)",
-      mono: Boolean(sel.anchorTxid),
-      copy: sel.anchorTxid || "",
-    });
-  }
-
-  return `
-    <details class="mem-record"${vaultState.recordOpen ? " open" : ""}>
-      <summary class="mem-record-summary">
-        <span>Record <span class="mono">${esc(shortHash(recordRef, 32))}</span> · Epoch <span class="num">${epoch}</span> · ${esc(anchorLabel)}</span>
-        <span class="mem-record-toggle">Record details</span>
-      </summary>
-      <div class="mem-record-body">
-        <div class="mem-record-dl">
-          ${rows
-            .map(
-              (row) => `<div class="mem-record-row${row.full ? " is-full" : ""}">
-                <span class="mem-record-k">${esc(row.k)}</span>
-                <span class="mem-record-v${row.mono ? " mono" : ""}">
-                  ${
-                    row.copy
-                      ? `<button type="button" class="mem-copy-hash mono" data-vt-copy="${esc(row.copy)}" title="Click to copy full value">${esc(row.v)}</button>`
-                      : esc(row.v)
-                  }
-                </span>
-              </div>`
-            )
-            .join("")}
-        </div>
-      </div>
-    </details>`;
-}
-
-/* ---------------- FAST IN-PLACE SELECTION & EVENT HANDLERS ---------------- */
-
-async function selectVaultItemFast(root, id, subpaths, hooks) {
-  if (!id || id === vaultState.selectedId) return;
-  clearVaultReveal();
-  captureVaultListScroll(root);
-  vaultState.selectedId = id;
-  vaultState.rotatingId = "";
-  vaultState.rotateDraft = "";
-  vaultState.confirmShredId = "";
-  vaultState.menuOpen = false;
-  vaultState.historyOpen = null;
-
-  root.querySelectorAll("[data-vt-id]").forEach((btn) => {
-    btn.classList.toggle("is-selected", btn.dataset.vtId === id);
-  });
-
-  const visible = filteredVaultItems();
-  const sel = visible.find((it) => it.id === id) || null;
-  await fetchSelectedVaultHistory(sel, false);
-
-  const sheet = root.querySelector("#vt-detail-stage");
-  if (sheet && sel) {
-    sheet.innerHTML = renderVaultSheetHTML(sel);
-    bindVaultSheetEvents(root, visible, sel, subpaths, hooks);
-    vaultState.lastFingerprint = computeVaultFingerprint(visible);
-  } else {
-    paintVaultInsideMemory(root, visible, sel, subpaths, hooks, true);
-  }
-}
-
-function bindVaultToolbarEvents(root, subpaths, hooks) {
-  const qIn = root.querySelector("#vt-q");
-  const qClear = root.querySelector("#vt-q-clear");
-  if (qIn) {
-    qIn.oninput = () => {
-      const val = qIn.value;
-      if (qClear) qClear.classList.toggle("hidden", !val);
-      clearTimeout(searchDebounce);
-      searchDebounce = setTimeout(async () => {
-        vaultState.search = val;
-        vaultState.listScrollTop = 0;
-        const visible = filteredVaultItems();
-        if (!visible.some((it) => it.id === vaultState.selectedId)) {
-          clearVaultReveal();
-          vaultState.selectedId = visible[0]?.id || "";
-        }
-        const sel = visible.find((it) => it.id === vaultState.selectedId) || null;
-        await fetchSelectedVaultHistory(sel, false);
-        paintVaultInsideMemory(root, visible, sel, subpaths, hooks, true);
-      }, 90);
-    };
-    qIn.onkeydown = (e) => {
-      if (e.key === "Escape" && qIn.value) {
-        e.stopPropagation();
-        qIn.value = "";
-        vaultState.search = "";
-        const visible = filteredVaultItems();
-        vaultState.selectedId = visible[0]?.id || "";
-        paintVaultInsideMemory(root, visible, visible[0] || null, subpaths, hooks, true);
-      }
-    };
-  }
-  if (qClear) {
-    qClear.onclick = () => {
-      if (qIn) {
-        qIn.value = "";
-        qIn.focus();
-      }
-      vaultState.search = "";
-      const visible = filteredVaultItems();
-      vaultState.selectedId = visible[0]?.id || "";
-      paintVaultInsideMemory(root, visible, visible[0] || null, subpaths, hooks, true);
-    };
-  }
-
-  root.querySelectorAll("[data-vt-kind]").forEach((btn) => {
-    btn.onclick = async () => {
-      clearVaultReveal();
-      vaultState.kindFilter = btn.dataset.vtKind || "all";
-      vaultState.listScrollTop = 0;
-      const visible = filteredVaultItems();
-      if (!visible.some((it) => it.id === vaultState.selectedId)) {
-        vaultState.selectedId = visible[0]?.id || "";
-      }
-      const sel = visible.find((it) => it.id === vaultState.selectedId) || null;
-      await fetchSelectedVaultHistory(sel, false);
-      paintVaultInsideMemory(root, visible, sel, subpaths, hooks, false);
-    };
-  });
-
-  const subSel = root.querySelector("#vt-subpath");
-  if (subSel) {
-    subSel.onchange = async (e) => {
-      clearVaultReveal();
-      vaultState.subpathFilter = e.target.value || "";
-      vaultState.listScrollTop = 0;
-      const visible = filteredVaultItems();
-      if (!visible.some((it) => it.id === vaultState.selectedId)) {
-        vaultState.selectedId = visible[0]?.id || "";
-      }
-      const sel = visible.find((it) => it.id === vaultState.selectedId) || null;
-      await fetchSelectedVaultHistory(sel, false);
-      paintVaultInsideMemory(root, visible, sel, subpaths, hooks, false);
-    };
-  }
-}
-
-function bindVaultWorkspaceEvents(root, visible, sel, subpaths, hooks) {
-  const retry = root.querySelector("#vt-retry-load");
-  if (retry) retry.onclick = () => void renderVaultInsideMemory(root, {}, hooks);
-
-  const clearBtn = root.querySelector("#vt-clear-filters");
-  if (clearBtn) {
-    clearBtn.onclick = () => {
-      vaultState.search = "";
-      vaultState.kindFilter = "all";
-      vaultState.subpathFilter = "";
-      if (hooks.onSelectProject) {
-        hooks.onSelectProject("");
-      } else {
-        vaultState.spaceFilter = "";
-        void renderVaultInsideMemory(root, { space: "" }, hooks);
-      }
-    };
-  }
-
-  const empAdd = root.querySelector("#vt-empty-add");
-  if (empAdd) {
-    empAdd.onclick = () => openNewVaultSecretModal({ space: vaultState.spaceFilter || state.activeSpace });
-  }
-
-  const items = Array.from(root.querySelectorAll("[data-vt-id]"));
-  items.forEach((btn, idx) => {
-    btn.onclick = () => void selectVaultItemFast(root, btn.dataset.vtId, subpaths, hooks);
-    btn.onkeydown = (ev) => {
-      if (ev.key === "ArrowDown" && idx + 1 < items.length) {
-        ev.preventDefault();
-        items[idx + 1].focus();
-        items[idx + 1].click();
-      } else if (ev.key === "ArrowUp" && idx - 1 >= 0) {
-        ev.preventDefault();
-        items[idx - 1].focus();
-        items[idx - 1].click();
-      }
-    };
-  });
-
-  bindVaultSheetEvents(root, visible, sel, subpaths, hooks);
-}
-
-function bindVaultSheetEvents(root, visible, sel, subpaths, hooks) {
-  const sheet = root.querySelector("#vt-detail-stage");
-  if (!sheet || !sel) return;
-
-  const repaintSheet = () => {
-    sheet.innerHTML = renderVaultSheetHTML(sel);
-    bindVaultSheetEvents(root, visible, sel, subpaths, hooks);
-  };
-
-  // Reveal 30s RAM-only
-  const revBtn = sheet.querySelector("#vt-act-reveal");
-  if (revBtn) {
-    revBtn.onclick = async () => {
-      if (vaultState.revealedId === sel.id) {
-        clearVaultReveal();
-        repaintSheet();
-        return;
-      }
-      try {
-        const res = await callVaultRPC({
-          op: "vault.reveal",
-          kind: sel.kind,
-          space: sel.space,
-          name: sel.name,
-          seq: sel.seq || 0,
-        });
-        vaultState.revealedId = sel.id;
-        vaultState.revealedValue = String(res.value || "");
-        startRevealCountdown(root, () => {
-          const curSheet = root.querySelector("#vt-detail-stage");
-          if (curSheet) {
-            curSheet.innerHTML = renderVaultSheetHTML(sel);
-            bindVaultSheetEvents(root, visible, sel, subpaths, hooks);
-          }
-        });
-        repaintSheet();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    };
-  }
-
-  const hideNow = sheet.querySelector("#vt-hide-revealed");
-  if (hideNow) {
-    hideNow.onclick = () => {
-      clearVaultReveal();
-      repaintSheet();
-    };
-  }
-
-  const copyRev = sheet.querySelector("#vt-copy-revealed");
-  if (copyRev) {
-    copyRev.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(vaultState.revealedValue);
-        showToast("Copied secret from RAM");
-      } catch {
-        showToast("Clipboard unavailable", true);
-      }
-    };
-  }
-
-  // Copy handle or hash
-  const copyHandle = async (val, msg) => {
-    try {
-      await navigator.clipboard.writeText(val);
-      showToast(msg);
-    } catch {
-      showToast("Clipboard unavailable", true);
-    }
-  };
-  const inlineCopyHandle = sheet.querySelector("#vt-copy-handle-inline");
-  if (inlineCopyHandle) {
-    inlineCopyHandle.onclick = () => void copyHandle(inlineCopyHandle.dataset.handle, "Copied safe AI handle");
-  }
-  sheet.querySelectorAll("[data-vt-copy]").forEach((btn) => {
-    btn.onclick = () => void copyHandle(btn.dataset.vtCopy, "Copied to clipboard");
-  });
-
-  // Rotate (supports BOTH Door handles and [!LOCK] notes!)
-  const toggleRotate = () => {
-    vaultState.menuOpen = false;
-    vaultState.confirmShredId = "";
-    vaultState.rotatingId = vaultState.rotatingId === sel.id ? "" : sel.id;
-    vaultState.rotateDraft = "";
-    vaultState.rotateShowPlain = false;
-    repaintSheet();
-    const inp = sheet.querySelector("#vt-rot-input");
-    if (inp) inp.focus();
-  };
-  const rotBtn = sheet.querySelector("#vt-act-rotate");
-  if (rotBtn) rotBtn.onclick = toggleRotate;
-  const rotLink = sheet.querySelector("#vt-inline-rot-link");
-  if (rotLink) rotLink.onclick = toggleRotate;
-
-  const rotCancel = sheet.querySelector("#vt-rot-cancel");
-  if (rotCancel) {
-    rotCancel.onclick = () => {
-      vaultState.rotatingId = "";
-      vaultState.rotateDraft = "";
-      repaintSheet();
-    };
-  }
-  const rotVis = sheet.querySelector("#vt-rot-vis");
-  if (rotVis) {
-    rotVis.onclick = () => {
-      const inp = sheet.querySelector("#vt-rot-input");
-      if (inp) vaultState.rotateDraft = inp.value;
-      vaultState.rotateShowPlain = !vaultState.rotateShowPlain;
-      repaintSheet();
-    };
-  }
-  const rotForm = sheet.querySelector("#vt-rotate-form");
-  if (rotForm) {
-    rotForm.onsubmit = async (ev) => {
-      ev.preventDefault();
-      const inp = sheet.querySelector("#vt-rot-input");
-      const nextVal = inp ? inp.value.trim() : "";
-      if (!nextVal) return;
-      try {
-        const res = await callVaultRPC({
-          op: "vault.rotate",
-          kind: sel.kind,
-          space: sel.space,
-          name: sel.name,
-          seq: sel.seq || 0,
-          value: nextVal,
-        });
-        vaultState.rotatingId = "";
-        vaultState.rotateDraft = "";
-        vaultState.historyId = "";
-        vaultState.historyOpen = true;
-        clearVaultReveal();
-        const nextId = sel.kind === "lock" && res.seq ? `lock:${sel.space}#${Number(res.seq)}` : sel.id;
-        showToast(`Rotated ${humanizeRawVaultTitle(sel)}`);
-        await renderVaultInsideMemory(root, { selectId: nextId }, hooks);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    };
-  }
-
-  // History toggle
-  const histBtn = sheet.querySelector("#vt-act-hist");
-  if (histBtn) {
-    histBtn.onclick = async () => {
-      const verCount = Math.max(Number(sel.version || 1), vaultState.historyVersions.length || 1);
-      const curOpen = vaultState.historyOpen === null ? verCount > 1 : Boolean(vaultState.historyOpen);
-      if (curOpen) {
-        vaultState.historyOpen = false;
-        repaintSheet();
-        return;
-      }
-      vaultState.historyOpen = true;
-      vaultState.historyLoading = true;
-      repaintSheet();
-      await fetchSelectedVaultHistory(sel, true);
-      vaultState.historyLoading = false;
-      repaintSheet();
-    };
-  }
-
-  // Overflow Menu (Rules deep-link + Shred)
-  const menuBtn = sheet.querySelector("#vt-item-menu-btn");
-  const menuPop = sheet.querySelector("#vt-item-pop");
-  if (menuBtn && menuPop) {
-    menuBtn.onclick = (e) => {
-      e.stopPropagation();
-      vaultState.menuOpen = !vaultState.menuOpen;
-      menuPop.classList.toggle("hidden", !vaultState.menuOpen);
-    };
-    menuPop.onclick = (e) => e.stopPropagation();
-  }
-
-  const popCopy = sheet.querySelector("#vt-pop-copy-handle");
-  if (popCopy) {
-    popCopy.onclick = () => {
-      vaultState.menuOpen = false;
-      void copyHandle(sel.handle || `bsecret://${sel.space}/${sel.name}`, "Copied safe AI handle");
-      repaintSheet();
-    };
-  }
-  const popRuleItem = sheet.querySelector("#vt-pop-rule-item");
-  if (popRuleItem) {
-    popRuleItem.onclick = () => {
-      vaultState.menuOpen = false;
-      openVaultTargetInRules(sel.space, sel.name);
-    };
-  }
-  const popRuleUnseal = sheet.querySelector("#vt-pop-rule-unseal");
-  if (popRuleUnseal) {
-    popRuleUnseal.onclick = () => {
-      vaultState.menuOpen = false;
-      openVaultTargetInRules(sel.space, "*");
-    };
-  }
-  const popRuleSub = sheet.querySelector("#vt-pop-rule-sub");
-  if (popRuleSub) {
-    popRuleSub.onclick = () => {
-      vaultState.menuOpen = false;
-      const sub = inferItemSubpath(sel);
-      openVaultTargetInRules(sel.space, sub ? `${sub}/*` : "*");
-    };
-  }
-  const popShred = sheet.querySelector("#vt-pop-shred");
-  if (popShred) {
-    popShred.onclick = () => {
-      vaultState.menuOpen = false;
-      vaultState.rotatingId = "";
-      vaultState.confirmShredId = sel.id;
-      repaintSheet();
-    };
-  }
-
-  const shredCancel = sheet.querySelector("#vt-shred-cancel");
-  if (shredCancel) {
-    shredCancel.onclick = () => {
-      vaultState.confirmShredId = "";
-      repaintSheet();
-    };
-  }
-  const shredConfirm = sheet.querySelector("#vt-shred-confirm");
-  if (shredConfirm) {
-    shredConfirm.onclick = async () => {
-      try {
-        await callVaultRPC({
-          op: "vault.shred",
-          kind: sel.kind,
-          space: sel.space,
-          name: sel.name,
-          seq: sel.seq || 0,
-        });
-        vaultState.confirmShredId = "";
-        vaultState.selectedId = "";
-        clearVaultReveal();
-        showToast(`Shredded ${humanizeRawVaultTitle(sel)}`);
-        await refreshAll();
-        await renderVaultInsideMemory(root, {}, hooks);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    };
-  }
-
-  // Jump to Connected Memory note in Memories sub-tab
-  sheet.querySelectorAll("[data-vt-jump-seq]").forEach((btn) => {
-    btn.onclick = () => {
-      clearVaultReveal();
-      const targetSpace = btn.dataset.vtJumpSpace || sel.space;
-      const targetSeq = Number(btn.dataset.vtJumpSeq || 0);
-      if (targetSeq > 0) {
-        switchTab("memory", { subtab: "notes", space: vaultState.spaceFilter ? targetSpace : "", selectSeq: targetSeq, selectSpace: targetSpace });
-      }
-    };
-  });
-
-  const recDetails = sheet.querySelector(".mem-record");
-  if (recDetails) {
-    recDetails.ontoggle = () => {
-      vaultState.recordOpen = recDetails.open;
-    };
-  }
+  switchTab("memory", Object.assign({}, opts, { zone: "Vault" }));
 }

@@ -8,17 +8,27 @@ import {
   openModal,
   closeModal,
   switchTab,
+  openNewProjectModal,
   openNewFragmentModal,
   openNewRuledOutModal,
   openPromoteToLawModal,
-  refreshAll,
+  refreshSlices,
   syncShellSpaceControls,
   isSyntheticTestSpace,
 } from "./app.js";
 import {
-  renderVaultInsideMemory,
   clearVaultReveal,
-  getVaultTotalCount,
+  isVaultRevealedOrEditing,
+  resetVaultItemTransientState,
+  fetchUnifiedVaultData,
+  mapVaultItemToMemoryEntry,
+  matchesVaultSearchQuery,
+  loadVaultEntryHistory,
+  getVaultHistorySignature,
+  renderVaultEntrySheetHTML,
+  bindVaultEntrySheetEvents,
+  collectKnownVaultFolders,
+  openNewVaultSecretModal,
 } from "./vault_view.js";
 import {
   KNOWN_AGENT_LABELS,
@@ -42,9 +52,12 @@ const memoryState = {
   query: "",
   since: "",
   domain: "",
+  sourceFilter: "",
+  vaultSubpath: "",
   zone: "",
   ruledOutOnly: false,
   whyOpen: false,
+  selectedKey: "",
   selectedSpace: "",
   selectedSeq: 0,
   editingInline: false,
@@ -58,6 +71,10 @@ const memoryState = {
   moreOpen: false,
   fragMenuOpen: false,
   feedSpaces: [],
+  vaultSpacesByName: new Map(),
+  allNoteFrags: [],
+  allVaultEntries: [],
+  allEntries: [],
   vaultTotal: 0,
   keyrings: [],
   viewRes: null,
@@ -148,14 +165,29 @@ function bindGlobalOutsideMenuClose() {
   });
 }
 
-function pushNavEntry(space, seq) {
+function makeNavCrumb(entry) {
+  if (!entry) return "";
+  if (entry.isVaultItem && entry.vaultKind === "door") {
+    const leaf = String(entry.name || "").split("/").pop() || entry.name;
+    return `${entry.space}:${leaf}`;
+  }
+  return `${entry.space}#${Number(entry.seq || 0)}`;
+}
+
+function pushNavEntry(space, seq, itemKey = "", crumb = "") {
   const sp = String(space || "").trim();
   const n = Number(seq || 0);
-  if (!sp || n <= 0) return;
+  const key = itemKey || (sp && n > 0 ? `frag:${sp}#${n}` : "");
+  if (!key) return;
   const cur = memoryState.navStack[memoryState.navIndex];
-  if (cur && cur.space === sp && cur.seq === n) return;
+  if (cur && cur.itemKey === key) return;
   const next = memoryState.navStack.slice(0, memoryState.navIndex + 1);
-  next.push({ space: sp, seq: n });
+  next.push({
+    itemKey: key,
+    space: sp,
+    seq: n,
+    crumb: crumb || (n > 0 ? `${sp}#${n}` : key),
+  });
   if (next.length > 32) next.shift();
   memoryState.navStack = next;
   memoryState.navIndex = next.length - 1;
@@ -178,7 +210,7 @@ function computeStateFingerprint() {
   const frags = vr.fragments || [];
   const head = frags
     .slice(0, 40)
-    .map((f) => `${f.space}#${f.seq}:${f.version || 1}:${f.accessZone}:${f.freshnessStatus || ""}:${f.isAuthority ? 1 : 0}:${f.paused ? 1 : 0}:${f.visible ? 1 : 0}`)
+    .map((f) => `${f.itemKey || `${f.space}#${f.seq}`}:${f.version || 1}:${f.accessZone}:${f.freshnessStatus || ""}:${f.isAuthority ? 1 : 0}:${f.paused ? 1 : 0}:${f.visible ? 1 : 0}:${f.ehShort || ""}`)
     .join("|");
   const exp = memoryState.explore;
   const expSig = exp
@@ -191,16 +223,31 @@ function computeStateFingerprint() {
     memoryState.viewerKeyring,
     memoryState.query,
     memoryState.since,
+    memoryState.domain,
+    memoryState.sourceFilter,
+    memoryState.vaultSubpath,
     memoryState.zone,
     memoryState.ruledOutOnly ? "ro" : "all",
+    memoryState.selectedKey,
     memoryState.selectedSpace,
     memoryState.selectedSeq,
     frags.length,
     head,
     expSig,
     memoryState.historyNodes.length,
+    getVaultHistorySignature(),
     memoryState.viewError,
   ].join("::");
+}
+
+function normalizeRequestedZone(rawZone) {
+  const z = String(rawZone ?? "").trim();
+  const low = z.toLowerCase();
+  if (!z || low === "all") return "";
+  if (low.includes("vault") || low.includes("secret") || low.includes("lock")) return "Vault";
+  if (low === "public") return "Public";
+  if (low === "context" || low.includes("working")) return "Context";
+  return "";
 }
 
 export async function renderMemoryView(opts = {}) {
@@ -208,20 +255,26 @@ export async function renderMemoryView(opts = {}) {
   const root = document.getElementById("view-memory");
   if (!root) return;
 
-  if (opts.subtab === "vault" || String(opts.zone || "").toLowerCase().includes("vault")) {
-    state.memorySubtab = "vault";
-  } else if (
-    opts.subtab === "notes" ||
-    opts.zone !== undefined ||
-    opts.selectSeq ||
-    opts.seq ||
-    opts.viewer
-  ) {
-    state.memorySubtab = "notes";
-    clearVaultReveal();
+  // Background refresh guard: never disrupt active inline editing, 30s Vault reveal, open menus, or text selection.
+  if (opts.background) {
+    if (
+      memoryState.editingInline ||
+      memoryState.moreOpen ||
+      memoryState.fragMenuOpen ||
+      isVaultRevealedOrEditing()
+    ) {
+      return;
+    }
+    const selText = window.getSelection ? String(window.getSelection() || "") : "";
+    if (selText.length > 0) return;
   }
 
+  captureListScroll(root);
+
   if (opts.space !== undefined) {
+    if (memoryState.spaceFilter !== (opts.space || "")) {
+      resetVaultItemTransientState();
+    }
     memoryState.spaceFilter = opts.space || "";
     state.memorySpaceFilter = memoryState.spaceFilter;
     if (opts.space) state.activeSpace = opts.space;
@@ -234,52 +287,60 @@ export async function renderMemoryView(opts = {}) {
     memoryState.spaceFilter = state.memorySpaceFilter || "";
   }
 
-  syncShellSpaceControls();
-
-  if (state.memorySubtab === "vault") {
-    const notesTotalFallback = collectProjectChips().reduce((acc, c) => acc + Number(c.totalCount || 0), 0) ||
-      (Number(state.hygiene?.publicNotes || 0) + Number(state.hygiene?.workingMemoryNotes || 0));
-    await renderVaultInsideMemory(
-      root,
-      Object.assign({}, opts, { space: memoryState.spaceFilter }),
-      {
-        renderHeaderHTML: (vaultChips, vaultTotal) =>
-          renderUnifiedMemorySubnavHTML("vault", vaultChips, notesTotalFallback, vaultTotal),
-        bindHeaderEvents: (r) => bindUnifiedSubnavEvents(r),
-        onSelectProject: (nextSp) => applySharedProjectSelection(nextSp),
-      }
-    );
-    return;
-  }
-
-  // Background 5s refresh guard: never disrupt active inline editing, open menus, or active text selection.
-  if (opts.background) {
-    if (memoryState.editingInline || memoryState.moreOpen || memoryState.fragMenuOpen) return;
-    const selText = window.getSelection ? String(window.getSelection() || "") : "";
-    if (selText.length > 0) return;
-  }
-
-  captureListScroll(root);
-
   if (opts.viewer) {
+    clearVaultReveal();
     memoryState.viewerKind = opts.viewer;
     memoryState.viewerClient = opts.clientId || "claude";
     memoryState.viewerKeyring = opts.clearanceRoot || "";
   }
-  if (opts.zone !== undefined && !String(opts.zone).toLowerCase().includes("vault")) {
-    memoryState.zone = opts.zone;
+
+  if (opts.subtab === "vault") {
+    memoryState.zone = "Vault";
+    memoryState.ruledOutOnly = false;
+  } else if (opts.subtab === "notes" && opts.zone === undefined) {
+    memoryState.zone = "";
+    memoryState.ruledOutOnly = false;
+    clearVaultReveal();
+  } else if (opts.zone !== undefined) {
+    const nextZone = normalizeRequestedZone(opts.zone);
+    if (memoryState.zone === "Vault" && nextZone !== "Vault") {
+      clearVaultReveal();
+    }
+    memoryState.zone = nextZone;
     memoryState.ruledOutOnly = false;
   }
+  state.memoryZone = memoryState.zone;
+  syncShellSpaceControls();
+
+  const selKeyOpt = opts.selectKey || opts.selectId;
   const selSeqOpt = opts.selectSeq || opts.seq;
-  if (selSeqOpt) {
+  if (selKeyOpt) {
+    resetVaultItemTransientState();
+    memoryState.selectedKey = String(selKeyOpt);
+    const mLock = memoryState.selectedKey.match(/^(?:frag|lock):([^#]+)#(\d+)$/);
+    if (mLock) {
+      memoryState.selectedSpace = mLock[1];
+      memoryState.selectedSeq = Number(mLock[2]);
+    } else {
+      memoryState.selectedSeq = 0;
+    }
+    memoryState.pinnedJump = true;
+    memoryState.editingInline = false;
+    memoryState.historyOpen = null;
+  } else if (selSeqOpt) {
+    resetVaultItemTransientState();
     const targetSp = opts.selectSpace || opts.space || memoryState.spaceFilter || state.activeSpace || "personal";
     memoryState.selectedSpace = targetSp;
     memoryState.selectedSeq = Number(selSeqOpt);
+    memoryState.selectedKey =
+      memoryState.zone === "Vault"
+        ? `lock:${targetSp}#${memoryState.selectedSeq}`
+        : `frag:${targetSp}#${memoryState.selectedSeq}`;
     memoryState.pinnedJump = true;
     memoryState.editingInline = false;
     memoryState.historyOpen = null;
     if (!opts.skipNavPush) {
-      pushNavEntry(targetSp, memoryState.selectedSeq);
+      pushNavEntry(targetSp, memoryState.selectedSeq, memoryState.selectedKey);
     }
   }
 
@@ -368,6 +429,8 @@ async function fetchHistoryForSelected(sp, seq, forceFetch = false) {
 function mapRPCCardToFragment(c) {
   const zLabel = c.zone === "public" || c.zoneLabel === "Public" ? "Public" : "Context";
   return {
+    itemKey: `frag:${c.space}#${Number(c.seq)}`,
+    isVaultItem: false,
     space: c.space,
     seq: Number(c.seq),
     hdp: c.hdp || "",
@@ -382,6 +445,7 @@ function mapRPCCardToFragment(c) {
     hasHistory: Boolean(c.hasHistory || Number(c.version || 1) > 1),
     author: c.author || "",
     authorLabel: c.authorLabel || "",
+    stratum: resolveFragmentStratum(c),
     isHumanTruth: Boolean(c.isHumanTruth),
     isAuthority: Boolean(c.isHumanTruth),
     epistemicBasis: c.epistemicBasis || (c.isHumanTruth ? "owner_asserted" : ""),
@@ -389,6 +453,8 @@ function mapRPCCardToFragment(c) {
     canEdit: c.canEdit !== false,
     canMakePublic: c.canMakePublic !== false,
     publicBlockReason: c.publicBlockReason || "",
+    tainted: Boolean(c.tainted),
+    provenance: c.provenance || null,
     visible: true,
   };
 }
@@ -442,16 +508,17 @@ async function loadMemoryData(sp) {
   memoryState.viewError = "";
   const krSpace = memoryState.spaceFilter || sp || "personal";
   const krPromise = apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(krSpace)}/keyrings`).catch(() => ({ keyrings: [] }));
+  const vaultPromise = fetchUnifiedVaultData(memoryState.spaceFilter);
 
-  let viewRes = null;
+  let noteFrags = [];
+  let baseVisibleCount = 0;
+  let baseSealedCount = 0;
+
   if (memoryState.viewerKind === "owner") {
-    const zonesReq = memoryState.zone
-      ? [memoryState.zone.toLowerCase() === "public" ? "public" : "context"]
-      : ["context", "public"];
     const rpcRes = await callMemoryRPC({
       op: "memory.feed",
       spaces: memoryState.spaceFilter ? [memoryState.spaceFilter] : [],
-      zones: zonesReq,
+      zones: ["context", "public"],
       search: memoryState.query,
       limit: 120,
     }).catch((err) => {
@@ -467,18 +534,16 @@ async function loadMemoryData(sp) {
       const rawItems = memoryState.spaceFilter
         ? rpcRes.items
         : rpcRes.items.filter((it) => !isSyntheticTestSpace(it.space));
-      const frags = filterBySince(rawItems.map(mapRPCCardToFragment), memoryState.since);
-      viewRes = {
-        fragments: frags,
-        visibleCount: frags.length,
-        sealedCount: memoryState.vaultTotal,
-      };
-    } else {
-      viewRes = { fragments: [], visibleCount: 0, sealedCount: 0 };
+      const allOwnerNotes = filterBySince(rawItems.map(mapRPCCardToFragment), memoryState.since);
+      memoryState.allNoteFrags = allOwnerNotes;
+      noteFrags = memoryState.domain
+        ? allOwnerNotes.filter((f) => String(f.domain || "default").toLowerCase() === memoryState.domain.toLowerCase())
+        : allOwnerNotes;
+      baseVisibleCount = noteFrags.length;
     }
   } else {
     const simSp = memoryState.spaceFilter || sp || "personal";
-    viewRes = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(simSp)}/view-as`, {
+    const simRes = await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(simSp)}/view-as`, {
       method: "POST",
       body: {
         space: simSp,
@@ -487,26 +552,86 @@ async function loadMemoryData(sp) {
         clearanceRoot: memoryState.viewerKeyring,
         query: memoryState.query,
         domain: memoryState.domain,
-        zone: memoryState.zone,
+        stratum: memoryState.zone === "Vault" || memoryState.ruledOutOnly ? "" : memoryState.sourceFilter,
+        zone: memoryState.zone === "Vault" ? "" : memoryState.zone,
         limit: 120,
       },
     }).catch((err) => {
       memoryState.viewError = String(err?.message || "Could not load simulated view.");
       return { fragments: [], currentEpoch: 1, activeLawCount: 0, visibleCount: 0, sealedCount: 0 };
     });
-    viewRes.fragments = filterBySince(
-      (viewRes.fragments || [])
-        .map((f) => Object.assign({}, f, { space: f.space || simSp, accessZone: zoneLabelFromItem(f) }))
+    noteFrags = filterBySince(
+      (simRes.fragments || [])
+        .map((f) => {
+          const fSp = f.space || simSp;
+          const fSeq = Number(f.seq || 0);
+          return Object.assign({}, f, {
+            itemKey: `frag:${fSp}#${fSeq}`,
+            isVaultItem: false,
+            space: fSp,
+            seq: fSeq,
+            stratum: resolveFragmentStratum(f),
+            accessZone: zoneLabelFromItem(f),
+          });
+        })
         .filter((f) => f.accessZone !== "Vault"),
       memoryState.since
     );
+    if (!memoryState.domain) {
+      memoryState.allNoteFrags = noteFrags;
+    }
+    baseVisibleCount = Number(simRes.visibleCount || noteFrags.filter((f) => f.visible).length);
+    baseSealedCount = Number(simRes.sealedCount || 0);
   }
 
-  const krRes = await krPromise;
+  const [krRes, vaultData] = await Promise.all([krPromise, vaultPromise]);
   memoryState.keyrings = krRes.keyrings || [];
+  memoryState.vaultSpacesByName = vaultData.spacesByName || new Map();
+  if (vaultData.totalCount >= 0) {
+    memoryState.vaultTotal = vaultData.totalCount;
+  }
+
+  const vaultEntries = filterBySince(
+    (vaultData.items || [])
+      .map((it) => mapVaultItemToMemoryEntry(it, memoryState.viewerKind))
+      .filter((entry) => matchesVaultSearchQuery(entry, memoryState.query)),
+    memoryState.since
+  );
+  memoryState.allVaultEntries = vaultEntries;
+
+  const combinedAll = [...noteFrags, ...vaultEntries].sort(
+    (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0) || Number(b.seq || 0) - Number(a.seq || 0)
+  );
+  memoryState.allEntries = combinedAll;
+
+  let filteredByZone = combinedAll;
+  if (memoryState.zone === "Vault") {
+    if (memoryState.vaultSubpath) {
+      const wantSub = memoryState.vaultSubpath.toLowerCase();
+      filteredByZone = vaultEntries.filter((entry) => {
+        const sub = String(entry.subpath || "").toLowerCase();
+        return sub === wantSub || sub.startsWith(`${wantSub}/`);
+      });
+    } else {
+      filteredByZone = vaultEntries;
+    }
+  } else if (memoryState.zone === "Context") {
+    filteredByZone = noteFrags.filter((f) => f.accessZone === "Context");
+  } else if (memoryState.zone === "Public") {
+    filteredByZone = noteFrags.filter((f) => f.accessZone === "Public");
+  }
+
+  const viewRes = {
+    fragments: filteredByZone,
+    visibleCount: memoryState.viewerKind === "owner" ? filteredByZone.length : baseVisibleCount,
+    sealedCount:
+      memoryState.viewerKind === "owner"
+        ? vaultEntries.length
+        : Math.max(baseSealedCount, noteFrags.filter((f) => !f.visible).length + vaultEntries.length),
+  };
   memoryState.viewRes = viewRes;
 
-  if (memoryState.query && memoryState.whyOpen) {
+  if (memoryState.query && memoryState.whyOpen && memoryState.zone !== "Vault") {
     memoryState.recallExplain = await apiFetch("/api/memory/v1/recall", {
       method: "POST",
       body: {
@@ -523,32 +648,112 @@ async function loadMemoryData(sp) {
     memoryState.recallExplain = null;
   }
 
-  const allFrags = viewRes.fragments || [];
-  const visiblePool = memoryState.ruledOutOnly ? allFrags.filter(isRuledOutFrag) : allFrags;
-  const matchesSelected = (f) =>
-    f.seq === memoryState.selectedSeq &&
-    (!memoryState.selectedSpace || !f.space || f.space === memoryState.selectedSpace);
+  const visiblePool = filterBySourceMode(
+    memoryState.ruledOutOnly
+      ? filteredByZone.filter((f) => !f.isVaultItem && isRuledOutFrag(f))
+      : filteredByZone,
+    memoryState.zone === "Vault" || memoryState.ruledOutOnly ? "" : memoryState.sourceFilter
+  );
 
-  if (!memoryState.selectedSeq || (!memoryState.pinnedJump && !visiblePool.some(matchesSelected))) {
+  const findMatchInPool = (pool) => {
+    if (memoryState.selectedKey) {
+      const byKey = pool.find((f) => f.itemKey === memoryState.selectedKey);
+      if (byKey) return byKey;
+    }
+    if (memoryState.selectedSeq > 0) {
+      const bySeq = pool.find(
+        (f) =>
+          f.seq === memoryState.selectedSeq &&
+          (!memoryState.selectedSpace || !f.space || f.space === memoryState.selectedSpace)
+      );
+      if (bySeq) return bySeq;
+    }
+    return null;
+  };
+
+  let matched = findMatchInPool(visiblePool);
+  if (!matched && (!memoryState.pinnedJump || (!memoryState.selectedKey && !memoryState.selectedSeq))) {
     if (visiblePool.length) {
-      memoryState.selectedSeq = visiblePool[0].seq;
-      memoryState.selectedSpace = visiblePool[0].space || sp;
+      matched = visiblePool[0];
+      memoryState.selectedKey = matched.itemKey;
+      memoryState.selectedSpace = matched.space || sp;
+      memoryState.selectedSeq = Number(matched.seq || 0);
     } else {
+      memoryState.selectedKey = "";
       memoryState.selectedSeq = 0;
     }
+  } else if (matched) {
+    memoryState.selectedKey = matched.itemKey;
+    memoryState.selectedSpace = matched.space || sp;
+    memoryState.selectedSeq = Number(matched.seq || 0);
   }
 
   const expSpace = memoryState.selectedSpace || sp;
-  const selObj =
-    visiblePool.find(matchesSelected) ||
-    (memoryState.selectedSeq > 0 ? { space: expSpace, seq: memoryState.selectedSeq, visible: true } : null);
-  await loadSelectedFragmentDetails(expSpace, selObj);
+  if (matched && matched.isVaultItem) {
+    memoryState.explore = null;
+    memoryState.exploreFallback = false;
+    memoryState.exploreError = "";
+    memoryState.historyNodes = [];
+    memoryState.historyKey = "";
+    await loadVaultEntryHistory(matched, memoryState.viewerKind, false);
+  } else {
+    const selObj =
+      matched ||
+      (memoryState.selectedSeq > 0 && !String(memoryState.selectedKey).startsWith("door:")
+        ? { space: expSpace, seq: memoryState.selectedSeq, visible: true }
+        : null);
+    await loadSelectedFragmentDetails(expSpace, selObj);
+  }
+
+  syncUnifiedMemoryBadge();
+}
+
+function syncUnifiedMemoryBadge() {
+  if (memoryState.query || memoryState.since) return;
+  const chips = collectProjectChips();
+  const unifiedTotal = chips.reduce((acc, c) => acc + Number(c.totalCount || 0), 0);
+  const bBadge = document.getElementById("badge-memory");
+  if (bBadge && unifiedTotal > 0) {
+    bBadge.textContent = String(unifiedTotal);
+    bBadge.title = `${unifiedTotal} memories and Vault secrets across projects`;
+    bBadge.classList.remove("hidden");
+  }
 }
 
 /* ---------------- HUMAN-FIRST TEXT & STRUCTURED BLOCK FORMATTERS ---------------- */
 
 function isRuledOutFrag(f) {
-  return Boolean(f && (f.class === "ruled_out" || String(f.previewText || "").includes("::EXCLUDE{")));
+  return Boolean(f && (f.class === "ruled_out" || String(f.previewText || f.text || "").includes("::EXCLUDE{")));
+}
+
+export function resolveFragmentStratum(f) {
+  if (!f) return "agent";
+  const raw = String(f.stratum || "").trim().toLowerCase();
+  if (raw === "primary") return "primary";
+  if (raw === "verified") return "verified";
+  if (raw === "agent" || raw === "unverified") return "agent";
+  if (f.tainted || (f.provenance && f.provenance.isCrossUser)) {
+    return f.epistemicBasis === "agent_unverified" ? "agent" : "verified";
+  }
+  if (f.isHumanTruth || f.isAuthority || f.epistemicBasis === "owner_asserted") return "primary";
+  if (f.epistemicBasis === "grounded" || isRuledOutFrag(f)) return "verified";
+  return "agent";
+}
+
+export function formatStratumLabel(stratum) {
+  const norm = String(stratum || "").trim().toLowerCase();
+  if (norm === "primary") return "Primary";
+  if (norm === "verified") return "Verified";
+  return "Unverified";
+}
+
+function filterBySourceMode(list, sourceMode) {
+  if (!sourceMode) return list;
+  const want = sourceMode === "unverified" || sourceMode === "ai" ? "agent" : sourceMode;
+  return (list || []).filter((f) => {
+    if (!f || f.isVaultItem) return false;
+    return resolveFragmentStratum(f) === want;
+  });
 }
 
 function parseStructuredLine(line) {
@@ -608,7 +813,8 @@ export function extractReadableTitle(text, fallback) {
   return fallback;
 }
 
-function renderFriendlyMemoryBody(rawText) {
+export function renderFriendlyMemoryBody(rawText) {
+  if (!String(rawText || "").trim()) return "";
   const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
   const structuredCards = [];
   const proseLines = [];
@@ -722,13 +928,21 @@ function friendlyAuthor(sel, expRoot) {
 }
 
 function resolveSelectedFragment(sp, frags) {
+  if (memoryState.selectedKey) {
+    const byKey = frags.find((f) => f.itemKey === memoryState.selectedKey);
+    if (byKey) return byKey;
+  }
   const hit = frags.find(
-    (f) => f.seq === memoryState.selectedSeq && (!memoryState.selectedSpace || !f.space || f.space === memoryState.selectedSpace)
+    (f) =>
+      f.seq > 0 &&
+      f.seq === memoryState.selectedSeq &&
+      (!memoryState.selectedSpace || !f.space || f.space === memoryState.selectedSpace)
   );
   if (hit) return hit;
   if (
     memoryState.pinnedJump &&
     memoryState.selectedSeq > 0 &&
+    !String(memoryState.selectedKey).startsWith("door:") &&
     memoryState.explore &&
     memoryState.explore.seq === memoryState.selectedSeq &&
     memoryState.explore.root
@@ -737,9 +951,13 @@ function resolveSelectedFragment(sp, frags) {
     const zone = zoneLabelFromItem(r);
     const isOwner = memoryState.viewerKind === "owner";
     const isVault = zone === "Vault";
+    const rSp = r.space || memoryState.selectedSpace || sp;
+    const rSeq = r.seq || memoryState.selectedSeq;
     return {
-      space: r.space || memoryState.selectedSpace || sp,
-      seq: r.seq || memoryState.selectedSeq,
+      itemKey: isVault ? `lock:${rSp}#${rSeq}` : `frag:${rSp}#${rSeq}`,
+      isVaultItem: false,
+      space: rSp,
+      seq: rSeq,
       accessZone: zone,
       domain: r.domain || "default",
       epoch: r.epoch || 1,
@@ -771,46 +989,312 @@ function resolveSelectedFragment(sp, frags) {
 
 /* ---------------- MAIN RENDER: AIRY TOP BAR + 2-PANE READER ---------------- */
 
-function collectProjectChips() {
-  if (memoryState.feedSpaces.length) return memoryState.feedSpaces;
-  return (state.spaces || [])
-    .map((s) => ({ name: s.repo || s.name, totalCount: Number(s.noteCount || 0) }))
-    .filter((s) => s.name && (!isSyntheticTestSpace(s.name) || s.name === memoryState.spaceFilter) && String(s.name).toLowerCase() !== "brain");
+const CUSTOM_VAULT_FOLDERS_KEY = "nektar.customVaultFolders.v1";
+const CUSTOM_TOPICS_KEY = "nektar.customTopics.v1";
+
+function normalizeSubgroupSlug(raw, allowSlash = false) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (allowSlash) {
+    s = s.replace(/\\/g, "/").replace(/[^a-z0-9._/-]+/g, "-").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+  } else {
+    s = s.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+  return s;
 }
 
-function renderUnifiedMemorySubnavHTML(activeSubtab, projectChips, notesTotal, vaultTotal) {
+function loadStoredSubgroups(storageKey, spaceFilter = "") {
+  try {
+    const raw = String(localStorage.getItem(storageKey) || "");
+    if (!raw) return [];
+    const lowSp = String(spaceFilter || "").trim().toLowerCase();
+    const out = new Set();
+    for (const line of raw.split("\n")) {
+      const idx = line.indexOf("\t");
+      if (idx <= 0) continue;
+      const sp = line.slice(0, idx).trim();
+      const val = line.slice(idx + 1).trim();
+      if (!val) continue;
+      if (lowSp && sp && sp.toLowerCase() !== lowSp) continue;
+      out.add(val);
+    }
+    return Array.from(out).sort();
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredSubgroup(storageKey, space, value) {
+  if (!value) return;
+  try {
+    const sp = String(space || "personal").trim() || "personal";
+    const lines = String(localStorage.getItem(storageKey) || "")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const exists = lines.some((line) => {
+      const idx = line.indexOf("\t");
+      if (idx <= 0) return false;
+      return line.slice(0, idx).toLowerCase() === sp.toLowerCase() && line.slice(idx + 1).toLowerCase() === value.toLowerCase();
+    });
+    if (!exists) {
+      lines.push(`${sp}\t${value}`);
+      localStorage.setItem(storageKey, lines.slice(-80).join("\n"));
+    }
+  } catch {
+    // ignore private mode storage restrictions
+  }
+}
+
+function collectProjectChips() {
+  const byName = new Map();
+  for (const s of state.spaces || []) {
+    const nm = String(s.repo || s.name || "").trim();
+    if (!nm || nm.toLowerCase() === "brain") continue;
+    if (isSyntheticTestSpace(nm) && nm !== memoryState.spaceFilter) continue;
+    byName.set(nm, { name: nm, notesCount: Number(s.noteCount || 0), vaultCount: 0 });
+  }
+  for (const s of memoryState.feedSpaces || []) {
+    const nm = String(s.name || "").trim();
+    if (!nm || nm.toLowerCase() === "brain") continue;
+    if (isSyntheticTestSpace(nm) && nm !== memoryState.spaceFilter) continue;
+    const prev = byName.get(nm);
+    byName.set(nm, {
+      name: nm,
+      notesCount: Math.max(Number(s.totalCount || 0), prev ? prev.notesCount : 0),
+      vaultCount: prev ? prev.vaultCount : 0,
+    });
+  }
+  for (const [vName, vCnt] of (memoryState.vaultSpacesByName || new Map()).entries()) {
+    if (!vName || String(vName).toLowerCase() === "brain") continue;
+    if (isSyntheticTestSpace(vName) && vName !== memoryState.spaceFilter) continue;
+    const existing = byName.get(vName) || { name: vName, notesCount: 0, vaultCount: 0 };
+    existing.vaultCount = Number(vCnt || 0);
+    byName.set(vName, existing);
+  }
+  if (!byName.size) {
+    const fallbackSp = memoryState.spaceFilter || state.activeSpace || "personal";
+    byName.set(fallbackSp, { name: fallbackSp, notesCount: 0, vaultCount: 0 });
+  }
+  return Array.from(byName.values())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((c) => ({
+      name: c.name,
+      totalCount: Number(c.notesCount || 0) + Number(c.vaultCount || 0),
+    }));
+}
+
+function renderProjectsFilterRowHTML(projectChips) {
   const activeTotal = projectChips.reduce((acc, c) => acc + Number(c.totalCount || 0), 0);
-  const showProjects = projectChips.length > 1 || Boolean(memoryState.spaceFilter);
-  const projectsHTML = showProjects
-    ? `<div class="mem-projects" role="navigation" aria-label="Filter by project">
-        <button type="button" class="mem-proj-chip${memoryState.spaceFilter === "" ? " is-active" : ""}" data-space-pill="">All projects${activeTotal ? ` <span class="num">${activeTotal}</span>` : ""}</button>
-        ${projectChips
+  return `
+    <div class="mem-projects" role="navigation" aria-label="Filter by project">
+      <span class="mem-bar-lbl">Projects</span>
+      <button type="button" class="mem-proj-chip${memoryState.spaceFilter === "" ? " is-active" : ""}" data-space-pill="">All projects${activeTotal ? ` <span class="num">${activeTotal}</span>` : ""}</button>
+      ${projectChips
+        .map(
+          (c) =>
+            `<button type="button" class="mem-proj-chip${memoryState.spaceFilter === c.name ? " is-active" : ""}" data-space-pill="${esc(c.name)}">${esc(c.name)}${c.totalCount ? ` <span class="num">${c.totalCount}</span>` : ""}</button>`
+        )
+        .join("")}
+      <button type="button" class="mem-proj-chip is-add" id="br-new-proj-btn" title="Create a new project space">+ New project</button>
+    </div>`;
+}
+
+function collectMemoryTopics() {
+  const counts = new Map();
+  for (const f of memoryState.allNoteFrags || []) {
+    const dom = String(f.domain || "default").trim();
+    if (!dom || dom.toLowerCase() === "default") continue;
+    counts.set(dom, (counts.get(dom) || 0) + 1);
+  }
+  for (const custom of loadStoredSubgroups(CUSTOM_TOPICS_KEY, memoryState.spaceFilter)) {
+    if (custom && custom.toLowerCase() !== "default" && !counts.has(custom)) {
+      counts.set(custom, 0);
+    }
+  }
+  if (memoryState.domain && memoryState.domain.toLowerCase() !== "default" && !counts.has(memoryState.domain)) {
+    counts.set(memoryState.domain, 0);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, count]) => ({ name, count }));
+}
+
+function collectVaultFolderChips() {
+  const counts = new Map();
+  for (const folder of collectKnownVaultFolders(memoryState.spaceFilter)) {
+    if (folder) counts.set(folder, 0);
+  }
+  for (const entry of memoryState.allVaultEntries || []) {
+    const sub = String(entry.subpath || "").trim().toLowerCase();
+    if (sub) counts.set(sub, (counts.get(sub) || 0) + 1);
+  }
+  for (const custom of loadStoredSubgroups(CUSTOM_VAULT_FOLDERS_KEY, memoryState.spaceFilter)) {
+    const low = String(custom || "").toLowerCase();
+    if (low && !counts.has(low)) counts.set(low, 0);
+  }
+  if (memoryState.vaultSubpath) {
+    const low = memoryState.vaultSubpath.toLowerCase();
+    if (low && !counts.has(low)) counts.set(low, 0);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, count]) => ({ name, count }));
+}
+
+function renderSubgroupFilterRowHTML(lensMode) {
+  if (lensMode === "ruled_out") return "";
+  if (lensMode === "Vault") {
+    const folders = collectVaultFolderChips();
+    const totalVault = (memoryState.allVaultEntries || []).length;
+    return `
+      <div class="mem-subbar" role="navigation" aria-label="Filter Vault by folder">
+        <span class="mem-bar-lbl">Vault folders</span>
+        <button type="button" class="mem-proj-chip${!memoryState.vaultSubpath ? " is-active" : ""}" data-vault-folder="">All secrets${totalVault ? ` <span class="num">${totalVault}</span>` : ""}</button>
+        ${folders
           .map(
-            (c) =>
-              `<button type="button" class="mem-proj-chip${memoryState.spaceFilter === c.name ? " is-active" : ""}" data-space-pill="${esc(c.name)}">${esc(c.name)}${c.totalCount ? ` <span class="num">${c.totalCount}</span>` : ""}</button>`
+            (f) =>
+              `<button type="button" class="mem-proj-chip${memoryState.vaultSubpath.toLowerCase() === f.name.toLowerCase() ? " is-active" : ""}" data-vault-folder="${esc(f.name)}">📁 ${esc(f.name)}${f.count ? ` <span class="num">${f.count}</span>` : ""}</button>`
           )
           .join("")}
-      </div>`
-    : "";
+        <button type="button" class="mem-proj-chip is-add" id="br-new-vault-folder-btn" title="Create a Vault folder subpath (e.g. aws/prod)">+ New folder</button>
+      </div>`;
+  }
 
+  const topics = collectMemoryTopics();
+  const src = memoryState.sourceFilter || "";
   return `
-    <div class="mem-subnav-row">
-      <div class="mem-subtabs" role="tablist" aria-label="Memory sections">
-        <button type="button" class="mem-subtab${activeSubtab === "notes" ? " is-active" : ""}" role="tab" aria-selected="${activeSubtab === "notes" ? "true" : "false"}" data-mem-subtab="notes">
-          <span>Memories</span>${notesTotal ? `<span class="mem-subtab-num num">${notesTotal}</span>` : ""}
-        </button>
-        <button type="button" class="mem-subtab is-vault-tab${activeSubtab === "vault" ? " is-active" : ""}" role="tab" aria-selected="${activeSubtab === "vault" ? "true" : "false"}" data-mem-subtab="vault">
-          <span>Vault</span>${vaultTotal ? `<span class="mem-subtab-num num">${vaultTotal}</span>` : ""}
-        </button>
-      </div>
-      ${projectsHTML}
+    <div class="mem-subbar" role="navigation" aria-label="Filter memories by stratum and topic">
+      <span class="mem-bar-lbl">Stratum</span>
+      <button type="button" class="mem-proj-chip${!src ? " is-active" : ""}" data-source-pill="">All</button>
+      <button type="button" class="mem-proj-chip${src === "primary" ? " is-active" : ""}" data-source-pill="primary">Primary</button>
+      <button type="button" class="mem-proj-chip${src === "verified" ? " is-active" : ""}" data-source-pill="verified">Verified</button>
+      <button type="button" class="mem-proj-chip${src === "agent" ? " is-active" : ""}" data-source-pill="agent">Unverified</button>
+      <span class="mem-dot-sep" aria-hidden="true">·</span>
+      <span class="mem-bar-lbl">Topics</span>
+      <button type="button" class="mem-proj-chip${!memoryState.domain ? " is-active" : ""}" data-topic-pill="">All topics</button>
+      ${topics
+        .map(
+          (t) =>
+            `<button type="button" class="mem-proj-chip${memoryState.domain.toLowerCase() === t.name.toLowerCase() ? " is-active" : ""}" data-topic-pill="${esc(t.name)}">#${esc(t.name)}${t.count ? ` <span class="num">${t.count}</span>` : ""}</button>`
+        )
+        .join("")}
+      <button type="button" class="mem-proj-chip is-add" id="br-new-topic-btn" title="Add a topic group inside this project">+ New topic</button>
     </div>`;
+}
+
+function openNewVaultFolderModal(defaultSpace) {
+  const sp = memoryState.spaceFilter || defaultSpace || state.activeSpace || "personal";
+  openModal(
+    `New Vault Folder · ${sp}`,
+    `<form id="nvf-form" class="form-stack">
+      <div class="section-sub">Organize keys and tokens inside <code>${esc(sp)}</code> under nested folder paths like <code>aws/prod</code> or <code>stripe/webhooks</code> (referenced as <code>bsecret://${esc(sp)}/folder/KEY_NAME</code>).</div>
+      <div>
+        <label class="field-label" for="nvf-path">Folder path</label>
+        <input id="nvf-path" class="text-input mono" type="text" required autocomplete="off" spellcheck="false" placeholder="e.g. aws/prod or github">
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px">
+        <button type="button" class="ghost-btn sm" id="nvf-cancel">Cancel</button>
+        <button type="button" class="ghost-btn sm" id="nvf-create-only">Create folder</button>
+        <button type="submit" class="primary-btn sm">Create &amp; seal secret…</button>
+      </div>
+    </form>`,
+    (mroot) => {
+      const inp = mroot.querySelector("#nvf-path");
+      mroot.querySelector("#nvf-cancel").onclick = closeModal;
+      const applyFolder = (openSecretModal) => {
+        const clean = normalizeSubgroupSlug(inp.value, true);
+        if (!clean) {
+          showToast("Enter a folder name (e.g. aws/prod)", true);
+          inp.focus();
+          return;
+        }
+        saveStoredSubgroup(CUSTOM_VAULT_FOLDERS_KEY, sp, clean);
+        memoryState.zone = "Vault";
+        state.memoryZone = "Vault";
+        memoryState.ruledOutOnly = false;
+        memoryState.vaultSubpath = clean;
+        memoryState.selectedKey = "";
+        memoryState.selectedSeq = 0;
+        closeModal();
+        if (openSecretModal) {
+          openNewVaultSecretModal({ space: sp, subpath: clean });
+        } else {
+          showToast(`Created Vault folder ${clean}`);
+        }
+        void renderMemoryView();
+      };
+      mroot.querySelector("#nvf-create-only").onclick = () => applyFolder(false);
+      mroot.querySelector("#nvf-form").onsubmit = (ev) => {
+        ev.preventDefault();
+        applyFolder(true);
+      };
+      setTimeout(() => inp.focus(), 20);
+    }
+  );
+}
+
+function openNewTopicModal(defaultSpace) {
+  const sp = memoryState.spaceFilter || defaultSpace || state.activeSpace || "personal";
+  const targetZone = memoryState.zone === "Public" ? "public" : "context";
+  openModal(
+    `New Topic · ${sp}`,
+    `<form id="ntp-form" class="form-stack">
+      <div class="section-sub">Group <strong>Context</strong> and <strong>Public</strong> memories inside <code>${esc(sp)}</code> by topic (e.g. <code>auth</code>, <code>billing</code>, <code>architecture</code>) without brittle file paths.</div>
+      <div>
+        <label class="field-label" for="ntp-name">Topic name</label>
+        <input id="ntp-name" class="text-input mono" type="text" required autocomplete="off" spellcheck="false" placeholder="e.g. auth, billing, or onboarding">
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px">
+        <button type="button" class="ghost-btn sm" id="ntp-cancel">Cancel</button>
+        <button type="button" class="ghost-btn sm" id="ntp-create-only">Create topic</button>
+        <button type="submit" class="primary-btn sm">Create &amp; save memory…</button>
+      </div>
+    </form>`,
+    (mroot) => {
+      const inp = mroot.querySelector("#ntp-name");
+      mroot.querySelector("#ntp-cancel").onclick = closeModal;
+      const applyTopic = (openFragModal) => {
+        const clean = normalizeSubgroupSlug(inp.value, false);
+        if (!clean || clean === "default") {
+          showToast("Enter a topic name (e.g. auth or billing)", true);
+          inp.focus();
+          return;
+        }
+        saveStoredSubgroup(CUSTOM_TOPICS_KEY, sp, clean);
+        memoryState.domain = clean;
+        memoryState.ruledOutOnly = false;
+        if (memoryState.zone === "Vault") {
+          memoryState.zone = "";
+          state.memoryZone = "";
+        }
+        memoryState.selectedKey = "";
+        memoryState.selectedSeq = 0;
+        closeModal();
+        if (openFragModal) {
+          openNewFragmentModal({ space: sp, zone: targetZone, domain: clean });
+        } else {
+          showToast(`Created topic #${clean}`);
+        }
+        void renderMemoryView();
+      };
+      mroot.querySelector("#ntp-create-only").onclick = () => applyTopic(false);
+      mroot.querySelector("#ntp-form").onsubmit = (ev) => {
+        ev.preventDefault();
+        applyTopic(true);
+      };
+      setTimeout(() => inp.focus(), 20);
+    }
+  );
 }
 
 function applySharedProjectSelection(nextSp) {
   const clean = nextSp || "";
+  resetVaultItemTransientState();
   memoryState.spaceFilter = clean;
   state.memorySpaceFilter = clean;
+  memoryState.domain = "";
+  memoryState.vaultSubpath = "";
+  memoryState.selectedKey = "";
   memoryState.selectedSeq = 0;
   memoryState.selectedSpace = clean;
   memoryState.pinnedJump = false;
@@ -828,27 +1312,15 @@ function applySharedProjectSelection(nextSp) {
   void renderMemoryView({ space: clean });
 }
 
-function bindUnifiedSubnavEvents(root) {
-  root.querySelectorAll("[data-mem-subtab]").forEach((btn) => {
-    btn.onclick = () => {
-      const next = btn.dataset.memSubtab === "vault" ? "vault" : "notes";
-      if (state.memorySubtab === next) return;
-      if (next !== "vault") clearVaultReveal();
-      state.memorySubtab = next;
-      memoryState.lastPaintedFingerprint = "";
-      syncShellSpaceControls();
-      void renderMemoryView({ subtab: next, space: memoryState.spaceFilter });
-    };
-  });
-  root.querySelectorAll("[data-space-pill]").forEach((b) => {
-    b.onclick = () => applySharedProjectSelection(b.dataset.spacePill || "");
-  });
-}
-
 function paintMemoryStage(root, sp, onlyUpdateWorkspace = false) {
   const vr = memoryState.viewRes || { fragments: [] };
   const allFrags = vr.fragments || [];
-  const frags = memoryState.ruledOutOnly ? allFrags.filter(isRuledOutFrag) : allFrags;
+  const frags = filterBySourceMode(
+    memoryState.ruledOutOnly
+      ? allFrags.filter((f) => !f.isVaultItem && isRuledOutFrag(f))
+      : allFrags,
+    memoryState.zone === "Vault" || memoryState.ruledOutOnly ? "" : memoryState.sourceFilter
+  );
   const sel = resolveSelectedFragment(sp, frags);
   const selSpace = (sel && sel.space) || memoryState.spaceFilter || sp;
   const spObj = state.spaces.find((s) => (s.repo || s.name) === selSpace) || { state: "active" };
@@ -908,16 +1380,13 @@ function paintMemoryStage(root, sp, onlyUpdateWorkspace = false) {
     })
     .join("");
 
-  const projectChips = collectProjectChips();
-  const totalMemories = projectChips.reduce((acc, c) => acc + Number(c.totalCount || 0), 0);
-  const totalVault = memoryState.vaultTotal || getVaultTotalCount();
-  const subnavRowHTML = renderUnifiedMemorySubnavHTML("notes", projectChips, totalMemories, totalVault);
-
+  const projectsRowHTML = renderProjectsFilterRowHTML(collectProjectChips());
+  const subgroupRowHTML = renderSubgroupFilterRowHTML(lensMode);
   const moreOpenCls = memoryState.moreOpen ? "" : " hidden";
 
   root.innerHTML = `
     <header class="mem-header">
-      ${subnavRowHTML}
+      ${projectsRowHTML}
       <div class="mem-bar">
         <div class="mem-search-wrap">
           <svg class="mem-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -929,6 +1398,7 @@ function paintMemoryStage(root, sp, onlyUpdateWorkspace = false) {
           <button type="button" class="seg-btn${lensMode === "all" ? " active" : ""}" data-mem-lens="all">All</button>
           <button type="button" class="seg-btn${lensMode === "Context" ? " active" : ""}" data-mem-lens="Context">Context</button>
           <button type="button" class="seg-btn${lensMode === "Public" ? " active" : ""}" data-mem-lens="Public">Public</button>
+          <button type="button" class="seg-btn${lensMode === "Vault" ? " active" : ""}" data-mem-lens="Vault">Vault</button>
           <button type="button" class="seg-btn${lensMode === "ruled_out" ? " active" : ""}" data-mem-lens="ruled_out">Ruled out</button>
         </div>
 
@@ -965,6 +1435,7 @@ function paintMemoryStage(root, sp, onlyUpdateWorkspace = false) {
           </div>
         </div>
       </div>
+      ${subgroupRowHTML}
     </header>
 
     <div id="mem-workspace-mount">
@@ -1021,23 +1492,48 @@ function renderWorkspaceHTML(sp, frags, sel) {
   }
 
   if (!frags.length && !sel) {
-    const hasFilters = Boolean(memoryState.query || memoryState.zone || memoryState.ruledOutOnly || memoryState.since);
+    const isVaultFolderEmpty = memoryState.zone === "Vault" && Boolean(memoryState.vaultSubpath) && !memoryState.query && !memoryState.since;
+    const isTopicEmpty = memoryState.zone !== "Vault" && Boolean(memoryState.domain) && !memoryState.query && !memoryState.since && !memoryState.ruledOutOnly;
+    const isPureVaultEmpty = memoryState.zone === "Vault" && !memoryState.query && !memoryState.since && !memoryState.vaultSubpath && memoryState.vaultTotal === 0;
+    const hasFilters = !isPureVaultEmpty && !isVaultFolderEmpty && !isTopicEmpty && Boolean(memoryState.query || memoryState.zone || memoryState.ruledOutOnly || memoryState.since || memoryState.domain || memoryState.sourceFilter || memoryState.vaultSubpath);
     return `
       ${errBanner}
       ${viewAsBanner}
       ${whyBanner}
       <section class="mem-empty-canvas">
-        <h2 class="mem-empty-heading">${hasFilters ? "No memories match this filter" : "Shared memory for all your AI agents"}</h2>
+        <h2 class="mem-empty-heading">${
+          isVaultFolderEmpty
+            ? `Vault folder "${esc(memoryState.vaultSubpath)}" is empty`
+            : isTopicEmpty
+              ? `No memories in topic "#${esc(memoryState.domain)}" yet`
+              : hasFilters
+                ? "No memories match this filter"
+                : isPureVaultEmpty
+                  ? "Keep passwords and API keys out of AI prompts"
+                  : "Shared memory for all your AI agents"
+        }</h2>
         <p class="mem-empty-copy">${
-          hasFilters
-            ? "Try clearing your search or switching back to all projects."
-            : "Save a decision or project note once. Claude Code, Cursor, Codex, and Hermes recall it automatically, and edits keep a full version trail without losing past history."
+          isVaultFolderEmpty
+            ? `Seal an API key or token inside ${esc(sp)}/${esc(memoryState.vaultSubpath)}. AI tools only see its safe bsecret:// handle when Rules allow.`
+            : isTopicEmpty
+              ? `Save a Context or Public memory tagged with #${esc(memoryState.domain)} inside ${esc(sp)}.`
+              : hasFilters
+                ? "Try clearing your search or switching back to all memories."
+                : isPureVaultEmpty
+                  ? "Secrets saved in Vault stay encrypted on your machine and never enter AI prompts. Tools can only reference safe bsecret:// handles when your Rules allow."
+                  : "Save a decision or project note once. Claude Code, Cursor, Codex, and Hermes recall it automatically, and edits keep a full version trail without losing past history."
         }</p>
         <div class="mem-empty-actions">
           ${
-            hasFilters
-              ? `<button id="br-clear-filters" class="primary-btn" type="button">Clear filters</button>`
-              : `<button id="br-empty-add-main" class="primary-btn" type="button">+ Save a memory</button>`
+            isVaultFolderEmpty
+              ? `<button id="br-empty-add-vault-folder" class="primary-btn" type="button">+ Seal secret in ${esc(memoryState.vaultSubpath)}</button>
+                 <button id="br-clear-filters" class="ghost-btn" type="button">All Vault secrets</button>`
+              : isTopicEmpty
+                ? `<button id="br-empty-add-topic" class="primary-btn" type="button">+ Save memory in #${esc(memoryState.domain)}</button>
+                   <button id="br-clear-filters" class="ghost-btn" type="button">All topics</button>`
+                : hasFilters
+                  ? `<button id="br-clear-filters" class="primary-btn" type="button">Clear filters</button>`
+                  : `<button id="br-empty-add-main" class="primary-btn" type="button">${isPureVaultEmpty ? "+ Save to Vault" : "+ Save a memory"}</button>`
           }
         </div>
       </section>`;
@@ -1051,21 +1547,41 @@ function renderWorkspaceHTML(sp, frags, sel) {
     ${whyBanner}
     <div class="mem-grid">
       <nav class="mem-list" aria-label="Memories">${listHTML}</nav>
-      <article class="mem-sheet" id="br-detail-stage">${renderSelectedSheetHTML(sp, sel)}</article>
+      <article class="mem-sheet" id="br-detail-stage">${renderSelectedSheetHTML(sp, sel, activeViewerName)}</article>
     </div>`;
 }
 
 function renderMemoryListItemHTML(defaultSpace, f, sel) {
   const fSp = f.space || defaultSpace;
-  const isSel = Boolean(sel && sel.seq === f.seq && (sel.space || defaultSpace) === fSp);
-  const ruledOut = isRuledOutFrag(f);
-  const title = f.visible
-    ? extractReadableTitle(f.previewText, `Memory #${f.seq}`)
-    : humanizeSealReason(f.sealReason);
+  const isSel = Boolean(
+    sel &&
+      ((sel.itemKey && f.itemKey && sel.itemKey === f.itemKey) ||
+        (!sel.isVaultItem && !f.isVaultItem && sel.seq === f.seq && (sel.space || defaultSpace) === fSp))
+  );
+  const ruledOut = !f.isVaultItem && isRuledOutFrag(f);
+  const title = f.isVaultItem
+    ? (f.visible ? f.title : f.sealReason)
+    : (f.visible ? extractReadableTitle(f.previewText, `Memory #${f.seq}`) : humanizeSealReason(f.sealReason));
 
   const metaParts = [];
   if (!memoryState.spaceFilter && fSp) metaParts.push(esc(fSp));
-  if (f.accessZone === "Public") metaParts.push(`<span class="mem-pub-word">Public</span>`);
+  if (f.isVaultItem) {
+    if (memoryState.zone === "Vault") {
+      metaParts.push(f.vaultKind === "door" ? "Handle" : "Locked note");
+    } else {
+      metaParts.push(`<span class="mem-vault-word">Vault</span>`);
+    }
+    if (f.subpath && !memoryState.vaultSubpath) {
+      metaParts.push(`📁 ${esc(f.subpath)}`);
+    }
+  } else {
+    if (f.accessZone === "Public") {
+      metaParts.push(`<span class="mem-pub-word">Public</span>`);
+    }
+    if (f.domain && f.domain !== "default" && !memoryState.domain) {
+      metaParts.push(`#${esc(f.domain)}`);
+    }
+  }
   if (Number(f.version || 1) > 1) metaParts.push(`<span class="num">v${Number(f.version)}</span>`);
   const age = formatAge(f.createdAt);
   if (age) metaParts.push(`<span class="num">${esc(age)}</span>`);
@@ -1073,6 +1589,10 @@ function renderMemoryListItemHTML(defaultSpace, f, sel) {
   let exceptionHTML = "";
   if (!f.visible) {
     exceptionHTML = `<span class="mem-state-tag is-muted">Sealed</span>`;
+  } else if (f.isVaultItem && f.vaultTop) {
+    exceptionHTML = `<span class="mem-state-tag is-warn"><span class="mem-dot is-warn"></span>Ask first</span>`;
+  } else if (f.isVaultItem && f.vaultStale) {
+    exceptionHTML = `<span class="mem-state-tag is-warn"><span class="mem-dot is-warn"></span>90d+ old</span>`;
   } else if (f.authorityConflictSeq) {
     exceptionHTML = `<span class="mem-state-tag is-bad"><span class="mem-dot is-bad"></span>Clashes with #${Number(f.authorityConflictSeq)}</span>`;
   } else if (ruledOut) {
@@ -1081,18 +1601,19 @@ function renderMemoryListItemHTML(defaultSpace, f, sel) {
     exceptionHTML = `<span class="mem-state-tag is-warn"><span class="mem-dot is-warn"></span>Code changed</span>`;
   } else if (f.paused) {
     exceptionHTML = `<span class="mem-state-tag is-warn"><span class="mem-dot is-warn"></span>Paused</span>`;
-  } else if (f.epistemicBasis === "agent_unverified") {
-    exceptionHTML = `<span class="mem-state-tag is-cond"><span class="mem-dot is-cond"></span>AI draft</span>`;
+  } else if (resolveFragmentStratum(f) === "agent") {
+    exceptionHTML = `<span class="mem-state-tag is-cond"><span class="mem-dot is-cond"></span>Unverified</span>`;
   }
 
-  const exp = memoryState.recallExplain?.explanations?.[`${fSp}#${f.seq}`];
+  const exp = !f.isVaultItem ? memoryState.recallExplain?.explanations?.[`${fSp}#${f.seq}`] : null;
   const whyHint =
     memoryState.whyOpen && exp && Array.isArray(exp.signals) && exp.signals.length
       ? `<div class="mem-item-why">Matched via ${esc(exp.signals.slice(0, 2).map((s) => s.kind.replace(/_/g, " ")).join(", "))}</div>`
       : "";
 
+  const seqAttrs = f.seq > 0 ? ` data-frag-space="${esc(fSp)}" data-frag-seq="${f.seq}"` : ` data-frag-space="${esc(fSp)}"`;
   return `
-    <button type="button" class="mem-item${isSel ? " is-selected" : ""}${!f.visible && memoryState.viewerKind !== "owner" ? " is-sealed" : ""}" data-frag-space="${esc(fSp)}" data-frag-seq="${f.seq}">
+    <button type="button" class="mem-item${isSel ? " is-selected" : ""}${!f.visible && memoryState.viewerKind !== "owner" ? " is-sealed" : ""}" data-mem-key="${esc(f.itemKey)}"${seqAttrs}>
       <div class="mem-item-title">${esc(title)}</div>
       <div class="mem-item-sub">
         <span>${metaParts.join(" · ")}</span>
@@ -1104,11 +1625,43 @@ function renderMemoryListItemHTML(defaultSpace, f, sel) {
 
 /* ---------------- RIGHT PANE: AIRY DOCUMENT SHEET, TIMELINE & CONNECTIONS ---------------- */
 
-function renderSelectedSheetHTML(sp, sel) {
+function renderNavigationTrailHTML() {
+  if (memoryState.navStack.length <= 1) return "";
+  const canBack = memoryState.navIndex > 0;
+  const canFwd = memoryState.navIndex >= 0 && memoryState.navIndex < memoryState.navStack.length - 1;
+  return `<div class="mem-trail">
+    <div class="mem-trail-btns">
+      <button id="br-exp-back" class="mem-quiet-btn" type="button"${canBack ? "" : " disabled"}>← Back</button>
+      <button id="br-exp-fwd" class="mem-quiet-btn" type="button"${canFwd ? "" : " disabled"}>Forward →</button>
+    </div>
+    <div class="mem-trail-crumbs">
+      ${memoryState.navStack
+        .slice(-6)
+        .map((c, idx, arr) => {
+          const realIdx = memoryState.navStack.length - arr.length + idx;
+          const active = realIdx === memoryState.navIndex;
+          const lbl = c.crumb || `${c.space}#${c.seq}`;
+          return `${idx > 0 ? `<span class="mem-crumb-sep">/</span>` : ""}<button type="button" class="mem-crumb${active ? " is-current" : ""}" data-nav-idx="${realIdx}" title="${esc(lbl)}">${esc(lbl)}</button>`;
+        })
+        .join("")}
+    </div>
+  </div>`;
+}
+
+function renderSelectedSheetHTML(sp, sel, activeViewerName = "you") {
   if (!sel) {
     return `<div class="mem-empty-sheet">
       <p class="section-sub">Select a memory on the left to read its full note and version history.</p>
     </div>`;
+  }
+
+  const trailHTML = renderNavigationTrailHTML();
+  if (sel.isVaultItem) {
+    return renderVaultEntrySheetHTML(sel, {
+      viewerKind: memoryState.viewerKind,
+      viewerLabel: activeViewerName,
+      trailHTML,
+    });
   }
 
   const selSp = sel.space || sp;
@@ -1121,29 +1674,6 @@ function renderSelectedSheetHTML(sp, sel) {
   const verCount = Math.max(Number(sel.version || 1), Number(expRoot.version || 1), memoryState.historyNodes.length || 1);
   const hasMultiVersion = Boolean(sel.hasHistory || expRoot.hasHistory || verCount > 1);
   const isHistoryVisible = memoryState.historyOpen === null ? hasMultiVersion : Boolean(memoryState.historyOpen);
-
-  // 1. Optional Navigation Trail (only shown when user traversed across connected memories)
-  const canBack = memoryState.navIndex > 0;
-  const canFwd = memoryState.navIndex >= 0 && memoryState.navIndex < memoryState.navStack.length - 1;
-  const trailHTML =
-    memoryState.navStack.length > 1
-      ? `<div class="mem-trail">
-          <div class="mem-trail-btns">
-            <button id="br-exp-back" class="mem-quiet-btn" type="button"${canBack ? "" : " disabled"}>← Back</button>
-            <button id="br-exp-fwd" class="mem-quiet-btn" type="button"${canFwd ? "" : " disabled"}>Forward →</button>
-          </div>
-          <div class="mem-trail-crumbs">
-            ${memoryState.navStack
-              .slice(-6)
-              .map((c, idx, arr) => {
-                const realIdx = memoryState.navStack.length - arr.length + idx;
-                const active = realIdx === memoryState.navIndex;
-                return `${idx > 0 ? `<span class="mem-crumb-sep">/</span>` : ""}<button type="button" class="mem-crumb${active ? " is-current" : ""}" data-nav-idx="${realIdx}">${esc(c.space)}#${c.seq}</button>`;
-              })
-              .join("")}
-          </div>
-        </div>`
-      : "";
 
   // 2. Check if viewing an older replaced version directly
   const replacedByNode = ((exp && exp.descendants) || []).find(
@@ -1179,6 +1709,7 @@ function renderSelectedSheetHTML(sp, sel) {
         <button id="br-act-hist" class="ghost-btn sm${isHistoryVisible ? " is-active-new" : ""}" type="button" title="Inspect non-destructive version history">
           History${verCount > 1 ? ` · v${verCount}` : ""}
         </button>
+        <button id="br-act-publish" class="ghost-btn sm" type="button" title="Select in Market with Policy-First preview">Marketize</button>
         <div class="menu-wrap">
           <button id="br-frag-menu-btn" class="icon-btn sm" type="button" aria-label="More actions for this memory" title="More actions">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
@@ -1216,8 +1747,21 @@ function renderSelectedSheetHTML(sp, sel) {
       </div>`
     : "";
 
-  // 4. Conditional Health / Drift / Decay Notice (ZERO banners when healthy!)
+  // 4. Conditional Health / Drift / Decay / Cross-User Provenance Notice (ZERO banners when healthy local note!)
   const notices = [];
+  const crossProv = sel.provenance || exp?.root?.provenance || null;
+  if (crossProv && crossProv.isCrossUser) {
+    const [upSp, upSq] = String(crossProv.derivedFromLocalRef || "").split("#");
+    const jumpUpHTML =
+      crossProv.relation === "refined_from_adopted" && upSp && Number(upSq || 0) > 0
+        ? `<button type="button" class="link-inline-btn" data-explore-space="${esc(upSp)}" data-explore-seq="${Number(upSq)}">View adopted ${esc(crossProv.derivedFromLocalRef)}</button>`
+        : "";
+    const taintChip = sel.tainted ? ` <span class="pill pill-warn">Quarantined · Tainted</span>` : "";
+    notices.push(`<div class="mem-notice is-prov">
+      <span><strong>Cross-user provenance:</strong> ${esc(crossProv.summary || `Origin ${crossProv.originHandle || "external"} (${crossProv.originRef || "verified"})`)}${taintChip}</span>
+      ${jumpUpHTML}
+    </div>`);
+  }
   const fr = (exp && exp.freshness) || {};
   if (fr.driftedFiles?.length) {
     notices.push(`<div class="mem-notice is-warn"><span>Code changed since this was saved (<code>${esc(fr.driftedFiles.join(", "))}</code>).</span></div>`);
@@ -1481,12 +2025,12 @@ function renderConnectedMemoriesHTML(sp, sel, exp) {
         .map(({ space: nSp, seq: nSeq, node, verb }) => {
           const isVault = key === "vaultLocks" || (hasExplicitZone(node) && zoneLabelFromItem(node) === "Vault");
           if (isVault) {
-            return `<button type="button" class="mem-conn-row" data-open-vault-space="${esc(nSp)}" data-open-vault-seq="${nSeq}">
+            return `<button type="button" class="mem-conn-row" data-open-vault-key="lock:${esc(nSp)}#${nSeq}" data-open-vault-space="${esc(nSp)}" data-open-vault-seq="${nSeq}">
               <div class="mem-conn-main">
                 <span class="mem-conn-title">Sealed block in Vault (${esc(nSp)}#${nSeq})</span>
-                <span class="mem-conn-meta">Isolated from AI memory feed</span>
+                <span class="mem-conn-meta">Vault · <span class="mono">${esc(nSp)}#${nSeq}</span></span>
               </div>
-              <span class="mem-conn-arrow">Vault →</span>
+              <span class="mem-conn-arrow">→</span>
             </button>`;
           }
           const canJump = Boolean(nSp && nSeq > 0 && !node.dangling);
@@ -1537,12 +2081,14 @@ function renderRecordDisclosureHTML(sp, sel, exp, basis, fr) {
   const isAnchored = Boolean(anchorTxid || batchN !== null);
   const anchorSummary = isAnchored ? "Timestamped" : "Saved locally";
 
+  const stratumCode = resolveFragmentStratum(Object.assign({}, sel, { stratum: exp?.stratum || sel.stratum, epistemicBasis: basis }));
+  const stratumLabel = formatStratumLabel(stratumCode);
   const groundingText =
-    basis === "grounded"
-      ? (fr.driftedFiles?.length ? "Checked against code (files changed)" : "Checked against workspace code")
-      : basis === "agent_unverified"
-        ? "AI draft (14-day auto-expire unless kept)"
-        : "Human-verified memory";
+    stratumCode === "verified"
+      ? (fr.driftedFiles?.length ? `${stratumLabel} · Checked against code (files changed)` : `${stratumLabel} · Checked against code or proof`)
+      : stratumCode === "agent"
+        ? `${stratumLabel} · 14-day AI note unless kept`
+        : `${stratumLabel} · Human or ingested source`;
 
   const rows = [
     { k: "Memory ID", v: `${sp}#${sel.seq}`, mono: true },
@@ -1596,50 +2142,157 @@ function renderRecordDisclosureHTML(sp, sel, exp, basis, fr) {
 
 /* ---------------- FAST IN-PLACE NAVIGATION & EVENT BINDINGS ---------------- */
 
-async function selectFragmentFast(root, targetSpace, targetSeq, pushHistory = false) {
-  const sp = String(targetSpace || "").trim() || memoryState.space || state.activeSpace || "personal";
-  const seq = Number(targetSeq || 0);
-  if (seq <= 0) return;
+function getActiveViewerDisplayName() {
+  if (memoryState.viewerKind === "agent") {
+    return AGENT_LABELS[memoryState.viewerClient] || memoryState.viewerClient;
+  }
+  if (memoryState.viewerKind === "untrusted") return "a stranger's webpage";
+  if (memoryState.viewerKind === "keyring") return "a shared read key";
+  return "you";
+}
 
+function getCurrentVisiblePool() {
+  const allFrags = (memoryState.viewRes && memoryState.viewRes.fragments) || [];
+  return filterBySourceMode(
+    memoryState.ruledOutOnly
+      ? allFrags.filter((f) => !f.isVaultItem && isRuledOutFrag(f))
+      : allFrags,
+    memoryState.zone === "Vault" || memoryState.ruledOutOnly ? "" : memoryState.sourceFilter
+  );
+}
+
+async function selectUnifiedItemFast(root, nextKey, fallbackSpace = "", fallbackSeq = 0, pushHistory = false) {
+  const sp = String(fallbackSpace || "").trim() || memoryState.space || state.activeSpace || "personal";
+  const seq = Number(fallbackSeq || 0);
+  const pool = getCurrentVisiblePool();
+  const allEntries = memoryState.allEntries || pool;
+
+  let target =
+    (nextKey && (pool.find((f) => f.itemKey === nextKey) || allEntries.find((f) => f.itemKey === nextKey))) ||
+    (seq > 0 &&
+      (pool.find((f) => f.seq === seq && (f.space || sp) === sp) ||
+        allEntries.find((f) => f.seq === seq && (f.space || sp) === sp))) ||
+    null;
+
+  const resolvedKey = target ? target.itemKey : (nextKey || (seq > 0 ? `frag:${sp}#${seq}` : ""));
+  if (!resolvedKey) return;
+
+  resetVaultItemTransientState();
   captureListScroll(root);
-  if (pushHistory && memoryState.selectedSeq > 0) {
-    pushNavEntry(memoryState.selectedSpace || sp, memoryState.selectedSeq);
+
+  if (pushHistory && memoryState.selectedKey) {
+    const prevObj = allEntries.find((f) => f.itemKey === memoryState.selectedKey);
+    pushNavEntry(
+      memoryState.selectedSpace || sp,
+      memoryState.selectedSeq,
+      memoryState.selectedKey,
+      prevObj ? makeNavCrumb(prevObj) : ""
+    );
   }
   if (pushHistory) {
-    pushNavEntry(sp, seq);
+    pushNavEntry(
+      target ? target.space : sp,
+      target ? target.seq : seq,
+      resolvedKey,
+      target ? makeNavCrumb(target) : (seq > 0 ? `${sp}#${seq}` : resolvedKey)
+    );
   }
 
-  memoryState.selectedSpace = sp;
-  memoryState.selectedSeq = seq;
+  memoryState.selectedKey = resolvedKey;
+  memoryState.selectedSpace = target ? target.space : sp;
+  memoryState.selectedSeq = target ? Number(target.seq || 0) : seq;
   memoryState.editingInline = false;
   memoryState.fragMenuOpen = false;
   memoryState.historyOpen = null;
   memoryState.historyExpandedVer = 0;
 
-  // Immediate visual selection highlight in list while detail loads (<1ms perceived response)
-  root.querySelectorAll("[data-frag-seq]").forEach((btn) => {
-    const match = Number(btn.dataset.fragSeq) === seq && (btn.dataset.fragSpace || sp) === sp;
-    btn.classList.toggle("is-selected", match);
+  // If target exists in allEntries (e.g. Vault item clicked while Context filter active, or vice versa), widen filter to All so it highlights in the list.
+  const inVisiblePool = pool.some((f) => f.itemKey === resolvedKey);
+  if (!inVisiblePool && target && (memoryState.zone || memoryState.ruledOutOnly)) {
+    memoryState.zone = "";
+    memoryState.ruledOutOnly = false;
+    state.memoryZone = "";
+    await renderMemoryView({ skipNavPush: true });
+    return;
+  }
+
+  root.querySelectorAll("[data-mem-key]").forEach((btn) => {
+    btn.classList.toggle("is-selected", btn.dataset.memKey === resolvedKey);
   });
 
-  const frags = (memoryState.viewRes && memoryState.viewRes.fragments) || [];
-  const hit = frags.find((f) => f.seq === seq && (f.space || sp) === sp);
-  memoryState.pinnedJump = !hit;
-
-  await loadSelectedFragmentDetails(sp, hit || { space: sp, seq, visible: true });
+  memoryState.pinnedJump = !inVisiblePool;
+  if (target && target.isVaultItem) {
+    memoryState.explore = null;
+    memoryState.historyNodes = [];
+    memoryState.historyKey = "";
+    await loadVaultEntryHistory(target, memoryState.viewerKind, false);
+  } else {
+    await loadSelectedFragmentDetails(
+      memoryState.selectedSpace || sp,
+      target || { space: sp, seq, visible: true }
+    );
+  }
 
   const sheet = root.querySelector("#br-detail-stage");
-  if (sheet && hit) {
-    sheet.innerHTML = renderSelectedSheetHTML(sp, hit);
-    bindSheetEvents(root, sp, hit);
+  if (sheet && target) {
+    sheet.innerHTML = renderSelectedSheetHTML(memoryState.selectedSpace || sp, target, getActiveViewerDisplayName());
+    bindSheetEvents(root, memoryState.selectedSpace || sp, target);
     memoryState.lastPaintedFingerprint = computeStateFingerprint();
   } else {
-    paintMemoryStage(root, sp, true);
+    paintMemoryStage(root, memoryState.selectedSpace || sp, true);
   }
 }
 
 function bindTopBarEvents(root, sp, spPaused) {
-  bindUnifiedSubnavEvents(root);
+  root.querySelectorAll("[data-space-pill]").forEach((b) => {
+    b.onclick = () => applySharedProjectSelection(b.dataset.spacePill || "");
+  });
+  const newProjBtn = root.querySelector("#br-new-proj-btn");
+  if (newProjBtn) {
+    newProjBtn.onclick = () =>
+      openNewProjectModal({
+        onCreated: (createdSp) => applySharedProjectSelection(createdSp),
+      });
+  }
+
+  root.querySelectorAll("[data-vault-folder]").forEach((b) => {
+    b.onclick = () => {
+      resetVaultItemTransientState();
+      memoryState.vaultSubpath = b.dataset.vaultFolder || "";
+      memoryState.selectedKey = "";
+      memoryState.selectedSeq = 0;
+      memoryState.listScrollTop = 0;
+      void renderMemoryView();
+    };
+  });
+  const newVaultFolderBtn = root.querySelector("#br-new-vault-folder-btn");
+  if (newVaultFolderBtn) {
+    newVaultFolderBtn.onclick = () => openNewVaultFolderModal(sp);
+  }
+
+  root.querySelectorAll("[data-source-pill]").forEach((b) => {
+    b.onclick = () => {
+      memoryState.sourceFilter = b.dataset.sourcePill || "";
+      memoryState.selectedKey = "";
+      memoryState.selectedSeq = 0;
+      memoryState.listScrollTop = 0;
+      void renderMemoryView();
+    };
+  });
+
+  root.querySelectorAll("[data-topic-pill]").forEach((b) => {
+    b.onclick = () => {
+      memoryState.domain = b.dataset.topicPill || "";
+      memoryState.selectedKey = "";
+      memoryState.selectedSeq = 0;
+      memoryState.listScrollTop = 0;
+      void renderMemoryView();
+    };
+  });
+  const newTopicBtn = root.querySelector("#br-new-topic-btn");
+  if (newTopicBtn) {
+    newTopicBtn.onclick = () => openNewTopicModal(sp);
+  }
 
   const qIn = root.querySelector("#br-q");
   const qClear = root.querySelector("#br-q-clear");
@@ -1650,6 +2303,7 @@ function bindTopBarEvents(root, sp, spPaused) {
       clearTimeout(searchDebounceTimer);
       searchDebounceTimer = setTimeout(async () => {
         memoryState.query = val.trim();
+        memoryState.selectedKey = "";
         memoryState.selectedSeq = 0;
         memoryState.pinnedJump = false;
         memoryState.listScrollTop = 0;
@@ -1662,6 +2316,7 @@ function bindTopBarEvents(root, sp, spPaused) {
         e.stopPropagation();
         qIn.value = "";
         memoryState.query = "";
+        memoryState.selectedKey = "";
         memoryState.selectedSeq = 0;
         void renderMemoryView({ preserveSearchInput: true });
       }
@@ -1674,6 +2329,7 @@ function bindTopBarEvents(root, sp, spPaused) {
         qIn.focus();
       }
       memoryState.query = "";
+      memoryState.selectedKey = "";
       memoryState.selectedSeq = 0;
       memoryState.pinnedJump = false;
       void renderMemoryView({ preserveSearchInput: true });
@@ -1683,6 +2339,7 @@ function bindTopBarEvents(root, sp, spPaused) {
   root.querySelectorAll("[data-mem-lens]").forEach((btn) => {
     btn.onclick = () => {
       const mode = btn.dataset.memLens;
+      resetVaultItemTransientState();
       if (mode === "ruled_out") {
         memoryState.ruledOutOnly = true;
         memoryState.zone = "";
@@ -1690,6 +2347,8 @@ function bindTopBarEvents(root, sp, spPaused) {
         memoryState.ruledOutOnly = false;
         memoryState.zone = mode === "all" ? "" : mode;
       }
+      state.memoryZone = memoryState.zone;
+      memoryState.selectedKey = "";
       memoryState.selectedSeq = 0;
       memoryState.pinnedJump = false;
       memoryState.listScrollTop = 0;
@@ -1759,7 +2418,7 @@ function bindTopBarEvents(root, sp, spPaused) {
           body: { state: spPaused ? "active" : "paused" },
         });
         showToast(spPaused ? `${sp} resumed for AI` : `${sp} paused for AI`);
-        await refreshAll();
+        await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
         await renderMemoryView();
       } catch (e) {
         showToast(e.message, true);
@@ -1791,24 +2450,69 @@ function bindWorkspaceEvents(root, sp, sel) {
   const clearFilters = root.querySelector("#br-clear-filters");
   if (clearFilters) {
     clearFilters.onclick = () => {
-      memoryState.query = "";
-      memoryState.zone = "";
-      memoryState.ruledOutOnly = false;
-      memoryState.since = "";
+      resetVaultItemTransientState();
+      if (memoryState.zone === "Vault" && memoryState.vaultSubpath && !memoryState.query && !memoryState.since) {
+        memoryState.vaultSubpath = "";
+      } else if (memoryState.zone !== "Vault" && memoryState.domain && !memoryState.query && !memoryState.since && !memoryState.ruledOutOnly) {
+        memoryState.domain = "";
+      } else {
+        memoryState.query = "";
+        memoryState.zone = "";
+        state.memoryZone = "";
+        memoryState.ruledOutOnly = false;
+        memoryState.since = "";
+        memoryState.domain = "";
+        memoryState.sourceFilter = "";
+        memoryState.vaultSubpath = "";
+      }
       void renderMemoryView();
     };
   }
+  const emptyAddVaultFolder = root.querySelector("#br-empty-add-vault-folder");
+  if (emptyAddVaultFolder) {
+    emptyAddVaultFolder.onclick = () =>
+      openNewVaultSecretModal({
+        space: sp,
+        subpath: memoryState.vaultSubpath,
+      });
+  }
+  const emptyAddTopic = root.querySelector("#br-empty-add-topic");
+  if (emptyAddTopic) {
+    emptyAddTopic.onclick = () =>
+      openNewFragmentModal({
+        space: sp,
+        zone: memoryState.zone === "Public" ? "public" : "context",
+        domain: memoryState.domain,
+      });
+  }
   const emptyAdd = root.querySelector("#br-empty-add-main");
-  if (emptyAdd) emptyAdd.onclick = () => openNewFragmentModal({ space: sp });
+  if (emptyAdd) {
+    emptyAdd.onclick = () =>
+      openNewFragmentModal({
+        space: sp,
+        zone: memoryState.zone === "Vault" ? "vault" : "context",
+        domain: memoryState.domain || undefined,
+        subpath: memoryState.vaultSubpath || undefined,
+      });
+  }
 
-  const items = Array.from(root.querySelectorAll("[data-frag-seq]"));
+  const items = Array.from(root.querySelectorAll("[data-mem-key]"));
   items.forEach((btn, idx) => {
     btn.onclick = () => {
-      const seq = Number(btn.dataset.fragSeq);
+      const mKey = btn.dataset.memKey || "";
+      const seq = Number(btn.dataset.fragSeq || 0);
       const fSp = btn.dataset.fragSpace || sp;
-      memoryState.navStack = [{ space: fSp, seq }];
+      const hit = (memoryState.allEntries || []).find((f) => f.itemKey === mKey);
+      memoryState.navStack = [
+        {
+          itemKey: mKey,
+          space: fSp,
+          seq,
+          crumb: hit ? makeNavCrumb(hit) : (seq > 0 ? `${fSp}#${seq}` : mKey),
+        },
+      ];
       memoryState.navIndex = 0;
-      void selectFragmentFast(root, fSp, seq, false);
+      void selectUnifiedItemFast(root, mKey, fSp, seq, false);
     };
     btn.onkeydown = (ev) => {
       if (ev.key === "ArrowDown" && idx + 1 < items.length) {
@@ -1831,14 +2535,73 @@ function bindSheetEvents(root, sp, sel) {
   if (!sheet || !sel) return;
   const selSp = sel.space || sp;
 
-  sheet.querySelectorAll("#br-open-vault-item, [data-open-vault-space]").forEach((b) => {
-    b.onclick = () =>
-      switchTab("vault", {
-        space: memoryState.spaceFilter || "",
-        selectSpace: b.dataset.openVaultSpace || selSp,
-        selectSeq: Number(b.dataset.openVaultSeq || sel.seq || 0),
-      });
+  // Trail & Connected Graph traversal (shared across both Notes and Vault items!)
+  sheet.querySelectorAll("[data-explore-seq]").forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.disabled) return;
+      const tSp = btn.dataset.exploreSpace || selSp;
+      const tSeq = Number(btn.dataset.exploreSeq || 0);
+      void selectUnifiedItemFast(root, `frag:${tSp}#${tSeq}`, tSp, tSeq, true);
+    };
   });
+
+  sheet.querySelectorAll("#br-open-vault-item, [data-open-vault-space]").forEach((b) => {
+    b.onclick = () => {
+      const vSp = b.dataset.openVaultSpace || selSp;
+      const vSeq = Number(b.dataset.openVaultSeq || sel.seq || 0);
+      const vKey = b.dataset.openVaultKey || (vSeq > 0 ? `lock:${vSp}#${vSeq}` : "");
+      if (vKey) {
+        void selectUnifiedItemFast(root, vKey, vSp, vSeq, true);
+      } else {
+        void renderMemoryView({ zone: "Vault" });
+      }
+    };
+  });
+
+  const backBtn = sheet.querySelector("#br-exp-back");
+  if (backBtn) {
+    backBtn.onclick = () => {
+      if (memoryState.navIndex <= 0) return;
+      memoryState.navIndex--;
+      const entry = memoryState.navStack[memoryState.navIndex];
+      void selectUnifiedItemFast(root, entry.itemKey, entry.space, entry.seq, false);
+    };
+  }
+  const fwdBtn = sheet.querySelector("#br-exp-fwd");
+  if (fwdBtn) {
+    fwdBtn.onclick = () => {
+      if (memoryState.navIndex < 0 || memoryState.navIndex >= memoryState.navStack.length - 1) return;
+      memoryState.navIndex++;
+      const entry = memoryState.navStack[memoryState.navIndex];
+      void selectUnifiedItemFast(root, entry.itemKey, entry.space, entry.seq, false);
+    };
+  }
+  sheet.querySelectorAll("[data-nav-idx]").forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.navIdx);
+      if (Number.isNaN(idx) || idx < 0 || idx >= memoryState.navStack.length) return;
+      memoryState.navIndex = idx;
+      const entry = memoryState.navStack[idx];
+      void selectUnifiedItemFast(root, entry.itemKey, entry.space, entry.seq, false);
+    };
+  });
+
+  if (sel.isVaultItem) {
+    const repaintSheet = () => {
+      const liveSheet = root.querySelector("#br-detail-stage") || sheet;
+      liveSheet.innerHTML = renderSelectedSheetHTML(selSp, sel, getActiveViewerDisplayName());
+      bindSheetEvents(root, selSp, sel);
+      memoryState.lastPaintedFingerprint = computeStateFingerprint();
+    };
+    bindVaultEntrySheetEvents(root, sheet, sel, {
+      repaintSheet,
+      onReloadAfterMutation: async (nextKey) => {
+        memoryState.selectedKey = nextKey || "";
+        await renderMemoryView();
+      },
+    });
+    return;
+  }
 
   const goProofs = sheet.querySelector("#br-go-proofs-tab");
   if (goProofs) {
@@ -1874,44 +2637,6 @@ function bindSheetEvents(root, sp, sel) {
       } catch {
         showToast("Could not copy automatically", true);
       }
-    };
-  });
-
-  // Trail & Connected Graph traversal
-  sheet.querySelectorAll("[data-explore-seq]").forEach((btn) => {
-    btn.onclick = () => {
-      if (btn.disabled) return;
-      const tSp = btn.dataset.exploreSpace || selSp;
-      const tSeq = Number(btn.dataset.exploreSeq || 0);
-      void selectFragmentFast(root, tSp, tSeq, true);
-    };
-  });
-
-  const backBtn = sheet.querySelector("#br-exp-back");
-  if (backBtn) {
-    backBtn.onclick = () => {
-      if (memoryState.navIndex <= 0) return;
-      memoryState.navIndex--;
-      const entry = memoryState.navStack[memoryState.navIndex];
-      void selectFragmentFast(root, entry.space, entry.seq, false);
-    };
-  }
-  const fwdBtn = sheet.querySelector("#br-exp-fwd");
-  if (fwdBtn) {
-    fwdBtn.onclick = () => {
-      if (memoryState.navIndex < 0 || memoryState.navIndex >= memoryState.navStack.length - 1) return;
-      memoryState.navIndex++;
-      const entry = memoryState.navStack[memoryState.navIndex];
-      void selectFragmentFast(root, entry.space, entry.seq, false);
-    };
-  }
-  sheet.querySelectorAll("[data-nav-idx]").forEach((btn) => {
-    btn.onclick = () => {
-      const idx = Number(btn.dataset.navIdx);
-      if (Number.isNaN(idx) || idx < 0 || idx >= memoryState.navStack.length) return;
-      memoryState.navIndex = idx;
-      const entry = memoryState.navStack[idx];
-      void selectFragmentFast(root, entry.space, entry.seq, false);
     };
   });
 
@@ -1976,11 +2701,36 @@ function bindSheetEvents(root, sp, sel) {
         memoryState.selectedSpace = selSp;
         memoryState.selectedSeq = newSeq;
         showToast(`Saved new version (${selSp}#${newSeq})`);
-        await refreshAll();
+        await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
         await renderMemoryView();
       } catch (e) {
         showToast(e.message, true);
       }
+    };
+  }
+
+  const actPub = sheet.querySelector("#br-act-publish");
+  if (actPub) {
+    actPub.onclick = () => {
+      memoryState.fragMenuOpen = false;
+      const isPublic = sel.accessZone === "Public" || sel.zone === "public";
+      const firstLine = String(sel.previewText || "")
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^#+\s*/, "").trim())
+        .find((l) => l && !l.startsWith("> [!")) || `${selSp}#${sel.seq}`;
+      switchTab("market", {
+        marketizeItems: [
+          {
+            space: selSp,
+            seq: Number(sel.seq),
+            zone: isPublic ? "public" : "context",
+            accessLevel: isPublic ? 0 : 25,
+            title: firstLine.slice(0, 78),
+            domain: sel.domain || "general",
+            epistemicBasis: sel.epistemicBasis || "",
+          },
+        ],
+      });
     };
   }
 
@@ -2053,7 +2803,7 @@ function bindSheetEvents(root, sp, sel) {
         memoryState.selectedSpace = selSp;
         memoryState.selectedSeq = newSeq;
         showToast(`Moved to ${nextZone === "public" ? "Public" : "Context"} (${selSp}#${newSeq})`);
-        await refreshAll();
+        await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
         await renderMemoryView();
       } catch (e) {
         showToast(e.message, true);
@@ -2086,7 +2836,7 @@ function bindSheetEvents(root, sp, sel) {
           body: { pinned: !sel.isAuthority },
         });
         showToast(sel.isAuthority ? `Unpinned ${selSp}#${sel.seq}` : `Pinned ${selSp}#${sel.seq} against AI overwrites`);
-        await refreshAll();
+        await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
         await renderMemoryView();
       } catch (e) {
         showToast(e.message, true);
@@ -2164,7 +2914,7 @@ function bindSheetEvents(root, sp, sel) {
               closeModal();
               showToast(saveRO ? `Ruled out ${selSp}#${sel.seq} and saved warning` : `Retired ${selSp}#${sel.seq}`);
               memoryState.selectedSeq = 0;
-              await refreshAll();
+              await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
               await renderMemoryView();
             } catch (e) {
               showToast(e.message, true);
@@ -2204,7 +2954,7 @@ function bindSheetEvents(root, sp, sel) {
         memoryState.selectedSeq = 0;
         memoryState.editingInline = false;
         memoryState.historyKey = "";
-        await refreshAll();
+        await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
         await renderMemoryView();
       } catch (e) {
         showToast(e.message, true);

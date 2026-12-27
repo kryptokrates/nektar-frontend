@@ -38,12 +38,14 @@ const lawState = {
   lastDraftsSig: "",
   lastConnSig: "",
   selectedId: "", // "" (new draft) | "set:<id>" | "<item.id>"
+  presetsExpanded: false,
   searchQuery: "",
   moreMenuOpen: false,
   taInput: "",
   taResult: null,
   taAbort: null,
   taDebounceTimer: null,
+  rxSearchTimer: null,
   taUpgrading: false,
   agentPopoverOpen: false,
   authorInv: null,
@@ -236,17 +238,19 @@ function renderRightPaneHTML(allItems, ruleSets, sim) {
 
   const totalEntries = (ruleSets || []).length + (allItems || []).length;
   const activeCount = (allItems || []).filter((it) => it.enabled).length;
+  const hasUserProtections = visibleSets.length > 0 || standaloneRules.length > 0;
+  const activePresetsCount = presetPacks.filter((p) => p.enabled).length;
 
   return `
     <div class="rx-pane-top">
       <div class="rx-pane-title-row">
         <div class="rx-title-left">
-          <h2 class="rx-heading">Rules &amp; Sets</h2>
-          <span class="rx-count-pill">${activeCount} on</span>
+          <h2 class="rx-heading">Rules</h2>
+          <span class="rx-count-pill">${activeCount} active</span>
         </div>
         <div class="rx-head-actions">
-          <button type="button" class="primary-btn xs" id="law-new-btn" title="Create a new rule on the graph">+ Rule</button>
-          <button type="button" class="ghost-btn xs" id="law-new-set-btn" title="Create a multi-rule Rule Set on the graph">+ Set</button>
+          <button type="button" class="primary-btn xs" id="law-new-btn" title="Create a new rule">+ Rule</button>
+          <button type="button" class="ghost-btn xs" id="law-new-set-btn" title="Group multiple rules into a Rule Set">+ Rule Set</button>
           <div class="rx-more-wrap">
             <button type="button" class="ghost-btn xs" id="law-more-btn" aria-label="Import or export rules" title="Import or export rules">⋯</button>
             ${lawState.moreMenuOpen ? `
@@ -258,27 +262,30 @@ function renderRightPaneHTML(allItems, ruleSets, sim) {
         </div>
       </div>
       ${(totalEntries > 6 || q) ? `
-        <input id="rx-search-in" class="rb-input rx-search-in" type="search" value="${esc(q)}" placeholder="Filter rules &amp; Rule Sets…">` : ""}
+        <input id="rx-search-in" class="rb-input rx-search-in" type="search" value="${esc(q)}" placeholder="Search rules &amp; Rule Sets…">` : ""}
     </div>
 
     <div class="rx-list" id="rx-list">
       <div class="rx-layer-group">
-        <div class="rx-layer-head"><span class="rx-layer-title">Rule Sets (${visibleSets.length})</span></div>
+        <div class="rx-layer-head">
+          <span class="rx-layer-title">Rule Sets (${visibleSets.length})</span>
+        </div>
         ${visibleSets.length ? visibleSets.map(({ rs, members }) => {
           const selKey = `set:${rs.id}`;
           const isSel = lawState.selectedId === selKey;
           const isSimHit = Boolean(sim && ((sim.winnerRuleSetId && sim.winnerRuleSetId === rs.id) || (sim.winnerRuleSet && sim.winnerRuleSet === rs.name)));
           return `
             <div class="rx-set-group${isSel ? " is-selected" : ""}${isSimHit ? " is-sim-hit" : ""}${!rs.enabled ? " is-off" : ""}">
-              <div class="rx-clean-row is-set-head" data-pick-set="${esc(rs.id)}">
+              <div class="rx-clean-row is-set-head" data-pick-set="${esc(rs.id)}" title="Click to open &amp; simulate all rules in this Rule Set together">
                 <div class="rx-clean-main">
                   <div class="rx-clean-title-line">
+                    <span class="rx-folder-ico" aria-hidden="true">▤</span>
                     <strong class="rx-title">${esc(rs.name)}</strong>
                     <span class="rx-chip">${members.length || rs.totalCount || 0} rules</span>
                   </div>
                   <div class="rx-clean-sub">${esc(rs.summary)}</div>
                 </div>
-                ${renderSwitchToggleHTML(`data-rset-toggle="${esc(rs.id)}" data-cur="${rs.enabled ? "1" : "0"}"`, rs.enabled, false, rs.enabled ? "Pause Rule Set" : "Enable Rule Set")}
+                ${renderSwitchToggleHTML(`data-rset-toggle="${esc(rs.id)}" data-cur="${rs.enabled ? "1" : "0"}"`, rs.enabled, false, rs.enabled ? "Turn off entire Rule Set" : "Turn on entire Rule Set")}
               </div>
               ${members.length ? `
                 <div class="rx-set-members">
@@ -286,7 +293,7 @@ function renderRightPaneHTML(allItems, ruleSets, sim) {
                     const mSel = lawState.selectedId === m.id;
                     const mLocked = Boolean(m.locked || m.zone === "public");
                     return `
-                      <div class="rx-set-member-row${mSel ? " is-selected" : ""}${!m.enabled ? " is-off" : ""}" data-pick-rule="${esc(m.id)}" title="Click to inspect single rule, or click set title above to view full Rule Set graph">
+                      <div class="rx-set-member-row${mSel ? " is-selected" : ""}${!m.enabled ? " is-off" : ""}" data-pick-rule="${esc(m.id)}" title="Click to view this single rule, or click the folder header above to view the full Rule Set">
                         <span class="rx-member-dot ${m.enabled ? "is-on" : ""}"></span>
                         <span class="rx-member-lbl">${esc(m.title || m.what)}</span>
                         ${mLocked
@@ -296,7 +303,11 @@ function renderRightPaneHTML(allItems, ruleSets, sim) {
                   }).join("")}
                 </div>` : ""}
             </div>`;
-        }).join("") : `<div class="rx-empty-inline">No Rule Sets yet — click <strong>+ Set</strong> above or <strong>+ Add rule</strong> on the graph.</div>`}
+        }).join("") : `
+          <button type="button" class="rx-empty-set-cta" id="rx-empty-create-set">
+            <span class="rx-folder-ico" aria-hidden="true">▤</span>
+            <span><strong>Create a Rule Set</strong> — group related rules to toggle and test them together</span>
+          </button>`}
       </div>
 
       <div class="rx-layer-group">
@@ -307,9 +318,9 @@ function renderRightPaneHTML(allItems, ruleSets, sim) {
           const isLocked = Boolean(it.locked || (it.zone === "public" && it.source !== "pack"));
           const subParts = [];
           if (it.who && it.who.toLowerCase() !== "all agents") subParts.push(it.who);
-          if (it.effect === "allow_proven") subParts.push("⚡ Proven Grant");
-          else if (it.effect === "allow") subParts.push("Allow exception");
-          else if (it.effect === "require_approval") subParts.push("Ask / OTP");
+          if (it.effect === "allow_proven") subParts.push("✓ Verified safe prefix");
+          else if (it.effect === "allow") subParts.push("Allowed exception");
+          else if (it.effect === "require_approval") subParts.push("Asks you first");
           if (it.scope === "space" && it.where && it.where.toLowerCase() !== "all spaces") subParts.push(it.where);
           return `
             <div class="rx-clean-row${isSel ? " is-selected" : ""}${isSimHit ? " is-sim-hit" : ""}${!it.enabled ? " is-off" : ""}" data-pick-rule="${esc(it.id)}">
@@ -323,28 +334,33 @@ function renderRightPaneHTML(allItems, ruleSets, sim) {
                 ? `<span class="rx-lock-pill" title="Permanent Public Core Lock">🔒</span>`
                 : renderSwitchToggleHTML(`data-toggle-rule="${esc(it.customRuleId || it.id)}" data-cur="${it.enabled ? "1" : "0"}"`, it.enabled, !it.toggleable, it.enabled ? "Pause rule" : "Enable rule")}
             </div>`;
-        }).join("") : `<div class="rx-empty-inline">No standalone rules — click <strong>+ Rule</strong> to add one.</div>`}
+        }).join("") : `<div class="rx-empty-inline">No individual rules yet — click <strong>+ Rule</strong> to create one.</div>`}
       </div>
 
       ${presetPacks.length ? `
-        <div class="rx-layer-group">
-          <div class="rx-layer-head"><span class="rx-layer-title">Built-in Presets (${presetPacks.length})</span></div>
-          ${presetPacks.map((it) => {
-            const isSel = lawState.selectedId === it.id;
-            const simId = `pack_${it.packId}`;
-            const isSimHit = Boolean(sim && (sim.winnerRuleId === simId || sim.winnerRuleId === it.id));
-            return `
-              <div class="rx-clean-row${isSel ? " is-selected" : ""}${isSimHit ? " is-sim-hit" : ""}${!it.enabled ? " is-off" : ""}" data-pick-rule="${esc(it.id)}">
-                <div class="rx-clean-main">
-                  <div class="rx-clean-title-line">
-                    <strong class="rx-title">${esc(it.title)}</strong>
+        <details class="rx-presets-details"${(!hasUserProtections || q || lawState.presetsExpanded) ? " open" : ""}>
+          <summary class="rx-presets-summary">
+            <span class="rx-layer-title">Built-in Shields</span>
+            <span class="rx-count-pill">${activePresetsCount}/${presetPacks.length} on</span>
+          </summary>
+          <div class="rx-presets-list">
+            ${presetPacks.map((it) => {
+              const isSel = lawState.selectedId === it.id;
+              const simId = `pack_${it.packId}`;
+              const isSimHit = Boolean(sim && (sim.winnerRuleId === simId || sim.winnerRuleId === it.id));
+              return `
+                <div class="rx-clean-row${isSel ? " is-selected" : ""}${isSimHit ? " is-sim-hit" : ""}${!it.enabled ? " is-off" : ""}" data-pick-rule="${esc(it.id)}">
+                  <div class="rx-clean-main">
+                    <div class="rx-clean-title-line">
+                      <strong class="rx-title">${esc(it.title)}</strong>
+                    </div>
+                    <div class="rx-clean-sub">${esc(it.sentence)}</div>
                   </div>
-                  <div class="rx-clean-sub">${esc(it.sentence)}</div>
-                </div>
-                ${renderSwitchToggleHTML(`data-arm-pack="${esc(it.packId)}"`, it.enabled, false, it.enabled ? "Turn off preset" : "Turn on preset")}
-              </div>`;
-          }).join("")}
-        </div>` : ""}
+                  ${renderSwitchToggleHTML(`data-arm-pack="${esc(it.packId)}"`, it.enabled, false, it.enabled ? "Turn off shield" : "Turn on shield")}
+                </div>`;
+            }).join("")}
+          </div>
+        </details>` : ""}
     </div>`;
 }
 
@@ -361,10 +377,6 @@ function renderCenterTopAndInputHTML() {
           ? `<h2 class="law-ro-title" id="law-ro-title">${esc(hdr.autoName)}</h2>`
           : `<input id="law-title-in" class="law-inline-title" type="text" value="${esc(hdr.customName)}" placeholder="${esc(hdr.autoName)}" aria-label="Optional rule or Rule Set name" title="Auto-named by default — click to give a custom name">`}
         <span class="rx-count-pill" id="law-mode-pill">${esc(hdr.subtitle)}</span>
-      </div>
-      <div class="law-stage-top-right">
-        ${lawState.selectedId ? `<button type="button" class="ghost-btn xs" id="law-reset-new-btn">+ New rule</button>` : ""}
-        <span id="ta-backends-mount" class="ta-backends-mount"></span>
       </div>
     </div>
 
@@ -669,6 +681,10 @@ function selectRuleSetInPlace(root, sp, rs) {
 function bindRightPaneHandlers(root, sp) {
   root.querySelector("#law-new-btn")?.addEventListener("click", () => startFreshRuleInPlace(root, sp));
   root.querySelector("#law-new-set-btn")?.addEventListener("click", () => startFreshRuleSetInPlace(root, sp));
+  root.querySelector("#rx-empty-create-set")?.addEventListener("click", () => startFreshRuleSetInPlace(root, sp));
+  root.querySelector(".rx-presets-details")?.addEventListener("toggle", (e) => {
+    lawState.presetsExpanded = e.currentTarget.open;
+  });
 
   root.querySelector("#law-more-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -690,7 +706,8 @@ function bindRightPaneHandlers(root, sp) {
 
   root.querySelector("#rx-search-in")?.addEventListener("input", (e) => {
     lawState.searchQuery = e.target.value;
-    repaintRightPaneOnly(root, sp);
+    clearTimeout(lawState.rxSearchTimer);
+    lawState.rxSearchTimer = setTimeout(() => repaintRightPaneOnly(root, sp), 80);
   });
 
   root.querySelectorAll("[data-pick-set]").forEach((row) => {
@@ -865,7 +882,8 @@ function findPreferredUpgradeAgent(inv) {
 function renderPrimaryDraftButton(root, sp, gwAgents) {
   const mount = root.querySelector("#ta-draft-cli-mount");
   if (!mount) return;
-  const pref = findPreferredUpgradeAgent(lawState.authorInv);
+  const hasText = Boolean(String(lawState.taInput || "").trim());
+  const pref = hasText ? findPreferredUpgradeAgent(lawState.authorInv) : null;
   if (!pref) {
     mount.innerHTML = "";
     return;
@@ -980,6 +998,7 @@ function bindCenterHeaderAndTypeahead(root, sp, gwAgents) {
   inp.oninput = () => {
     lawState.taInput = inp.value;
     clearBtn?.classList.toggle("hidden", !inp.value.trim());
+    renderPrimaryDraftButton(root, sp, gwAgents);
     syncBackdrop(root);
     clearTimeout(lawState.taDebounceTimer);
     lawState.taDebounceTimer = setTimeout(() => void runTypeaheadQuery(root, sp, gwAgents, ""), 55);

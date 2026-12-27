@@ -11,6 +11,7 @@ import {
   openOverflowView,
   applyTheme,
   getThemePref,
+  refreshSlices,
   refreshAll,
   isSyntheticTestSpace,
 } from "./app.js";
@@ -22,8 +23,11 @@ import {
   getOtherUninstalledConnections,
   runLiveConnectionProbe,
   repairAndTestConnection,
+  toggleAgentConnection,
 } from "./connections.js";
 import { renderWalletView } from "./wallet_view.js";
+import { renderHubsInsideAgents } from "./hubs_view.js";
+import { renderPolicyView } from "./policy_view.js";
 
 const NON_DERIVATION_ATTESTATION =
   "Signed operator non-derivation attestation (requires full JSON Rules snapshot for independent replay)";
@@ -398,6 +402,23 @@ function buildNormalizedInspection({
   );
 
   const citations = extractCitationsList(parsed, bundle);
+  const rawSweep =
+    (parsed && parsed.sweepCoverage) ||
+    (parsed && parsed.verification && parsed.verification.sweepCoverage) ||
+    (rcp && rcp.sweepCoverage) ||
+    null;
+  const sweepCoverage =
+    rawSweep && Number(rawSweep.totalActive || 0) > 0
+      ? {
+          space: String(rawSweep.space || ""),
+          domain: String(rawSweep.domain || ""),
+          stratum: String(rawSweep.stratum || "primary"),
+          setDigest: String(rawSweep.setDigest || ""),
+          totalActive: Number(rawSweep.totalActive || 0),
+          verifiedRead: Number(rawSweep.verifiedRead || 0),
+          complete: Boolean(rawSweep.complete),
+        }
+      : null;
   const chainSteps = Array.isArray(bundle && bundle.adjudicationChain) ? bundle.adjudicationChain : [];
   const causalLinks = Array.isArray(bundle && bundle.causalLinks) ? bundle.causalLinks : [];
   const delegationsCount = Number(
@@ -459,6 +480,7 @@ function buildNormalizedInspection({
     partiallyRedacted,
     attestationOnly,
     citations,
+    sweepCoverage,
     chainSteps,
     causalLinks,
     delegationsCount,
@@ -1025,8 +1047,22 @@ function renderProofSheetHTML(sp, item, info) {
     ["Policy root", info.hashes.policyRoot],
     ["Issuer log root", info.hashes.issuerLogRoot],
     ["Revocation SMT root", info.hashes.revocationSmtRoot],
+    ["Sweep set digest", info.sweepCoverage ? info.sweepCoverage.setDigest : ""],
     ["Anchor transaction", info.hashes.anchorTxId],
   ].filter(([, val]) => Boolean(val));
+
+  const sweepRowHTML = info.sweepCoverage
+    ? `<div class="pf-fact-row">
+        <div class="pf-fact-label">Completeness sweep</div>
+        <div class="pf-fact-val">${esc(
+          `${info.sweepCoverage.verifiedRead} / ${info.sweepCoverage.totalActive} ${
+            info.sweepCoverage.stratum === "primary"
+              ? "primary sources"
+              : `${info.sweepCoverage.stratum} fragments`
+          } verified read${info.sweepCoverage.space ? ` in ${info.sweepCoverage.space}` : ""}`
+        )}</div>
+      </div>`
+    : "";
 
   return `
     <div class="pf-sheet-head">
@@ -1065,6 +1101,7 @@ function renderProofSheetHTML(sp, item, info) {
           </div>
         </div>
       </div>
+      ${sweepRowHTML}
       <div class="pf-fact-row">
         <div class="pf-fact-label">Ledger step</div>
         <div class="pf-fact-val">${stepValueHTML}</div>
@@ -1491,7 +1528,8 @@ export async function renderOverflowView(opts = {}) {
   const root = document.getElementById("view-overflow");
   if (!root) return;
   if (state.overflowView === "agents") return renderAgentsView(root);
-  if (state.overflowView === "wallet" || state.overflowView === "oracles") return renderWalletView(root, opts);
+  if (state.overflowView === "wallet") return renderWalletView(root, opts);
+  if (state.overflowView === "policy") return renderPolicyView(root);
   return renderSettingsView(root);
 }
 
@@ -1502,9 +1540,9 @@ function humanizeCheckText(raw) {
   if (!s) return "";
   s = s.replace(/BRC-\d+\s+gate\s+credential\s*&\s*Judge\s+handshake\s+verified/gi, "Active before shell, file, and network actions");
   s = s.replace(/BRC-\d+\s+/gi, "");
-  s = s.replace(/\bJudge handshake\b/gi, "local Rules engine check");
-  s = s.replace(/(\d+)\s+tools\s*\+\s*live\s+tool\s+call\s+succeeded\s*\((\d+ms)\)/i, "$1 Memory & Rules tools responding ($2)");
-  s = s.replace(/(\d+)\s+tools\s+listed\s*&\s*live\s+tool\s+call\s+verified\s*\((\d+ms)\)/i, "$1 Memory & Rules tools responding ($2)");
+  s = s.replace(/\bJudge handshake\b/gi, "Rules guard check");
+  s = s.replace(/(\d+)\s+tools\s*\+\s*live\s+tool\s+call\s+succeeded\s*\((\d+ms)\)/i, (_, n, ms) => `${n} Memory & Rules ${Number(n) === 1 ? "tool" : "tools"} responding (${ms})`);
+  s = s.replace(/(\d+)\s+tools\s+listed\s*&\s*live\s+tool\s+call\s+verified\s*\((\d+ms)\)/i, (_, n, ms) => `${n} Memory & Rules ${Number(n) === 1 ? "tool" : "tools"} responding (${ms})`);
   return s;
 }
 
@@ -1519,17 +1557,53 @@ function humanizeCheckLabel(raw) {
 }
 
 async function renderAgentsView(root) {
-  const doc = await apiFetch("/api/judge/v1/tools/doctor", { method: "POST", body: {} }).catch(() => ({ checks: [] }));
+  const installed = getInstalledConnections();
+  const connectedCount = installed.filter((c) => c.connected && c.status !== "needs_repair").length;
+  const activeSubtab = state.overflowSubtab === "hubs" ? "hubs" : "ai";
+
+  const renderTopBarHTML = (hubConnectedCount) => {
+    const hCnt = hubConnectedCount !== undefined
+      ? Number(hubConnectedCount || 0)
+      : Number(state.hubsSummary?.connectedCount || 0);
+    return `
+      <div class="ag-top-bar">
+        <button id="ag-back" class="ag-back-link" type="button">← Back to Live</button>
+        <div class="mem-subtabs" role="tablist" aria-label="Connections sections">
+          <button type="button" class="mem-subtab${activeSubtab === "ai" ? " is-active" : ""}" role="tab" aria-selected="${activeSubtab === "ai" ? "true" : "false"}" data-conn-subtab="ai">
+            <span>AI tools</span>${connectedCount ? `<span class="mem-subtab-num num">${connectedCount}</span>` : ""}
+          </button>
+          <button type="button" class="mem-subtab${activeSubtab === "hubs" ? " is-active" : ""}" role="tab" aria-selected="${activeSubtab === "hubs" ? "true" : "false"}" data-conn-subtab="hubs">
+            <span>Hubs</span>${hCnt ? `<span class="mem-subtab-num num">${hCnt}</span>` : ""}
+          </button>
+        </div>
+      </div>`;
+  };
+
+  const bindTopBarEvents = (r) => {
+    const backBtn = r.querySelector("#ag-back");
+    if (backBtn) backBtn.onclick = () => switchTab("live");
+    r.querySelectorAll("[data-conn-subtab]").forEach((btn) => {
+      btn.onclick = () => {
+        const next = btn.dataset.connSubtab === "hubs" ? "hubs" : "ai";
+        if ((state.overflowSubtab || "ai") === next) return;
+        state.overflowSubtab = next;
+        void renderAgentsView(root);
+      };
+    });
+  };
+
+  if (activeSubtab === "hubs") {
+    return renderHubsInsideAgents(root, { renderTopBarHTML, bindTopBarEvents });
+  }
+
   const workingSpaces = state.spaces
     .map((s) => String(s.repo || s.name || "").trim())
     .filter((name) => name && !name.startsWith("__") && !isSyntheticTestSpace(name));
-  const installed = getInstalledConnections();
   const uninstalled = [...getTopUninstalledConnections(), ...getOtherUninstalledConnections()]
     .sort((a, b) => (a.shortLabel || a.label).localeCompare(b.shortLabel || b.label));
   const testing = Boolean(state.connectionsTesting);
   const testingClient = String(state.connectionsTestingClient || "");
 
-  const connectedCount = installed.filter((c) => c.connected && c.status !== "needs_repair").length;
   const repairCount = installed.filter((c) => c.status === "needs_repair").length;
   const availableCount = installed.filter((c) => !c.docked && c.status !== "needs_repair").length;
   const needsBatchAction = repairCount > 0 || availableCount > 0;
@@ -1564,29 +1638,23 @@ async function renderAgentsView(root) {
                 ? (c.liveVerified ? "is-verified" : "is-configured")
                 : "is-off";
 
-            let statusText = "Ready to use";
+            let statusText = c.liveVerified ? "Verified" : "Connected";
             if (isTestingThis) {
-              statusText = "Checking live connection...";
+              statusText = "Testing...";
             } else if (isBroken) {
-              statusText = humanizeCheckText(c.summary) || "Connection needs attention";
+              statusText = humanizeCheckText(c.summary) || "Needs attention";
             } else if (isReadyToConnect) {
-              statusText = "Installed on this computer, not connected yet";
+              statusText = "Not connected";
             } else if (c.sessionState === "active_turn") {
-              statusText = "Connected · Active right now";
+              statusText = "Active now";
             } else if (c.lastSeenMs > 0) {
-              statusText = `Connected · Used ${formatAge(c.lastSeenMs)} ago`;
+              statusText = `Active ${formatAge(c.lastSeenMs)} ago`;
             } else if (c.requiresRestart) {
-              statusText = "Connected · Restart app once if it was already open";
-            } else {
-              statusText = "Connected · Ready to use";
+              statusText = "Connected · Restart app once if open";
             }
 
             const checks = Array.isArray(c.checks) ? c.checks : [];
-            const extraTechLines = [];
-            if (c.boundRuleSpace) {
-              extraTechLines.push(`<div class="ag-check-line is-ok"><span class="ag-check-icon">✓</span><span class="ag-check-name">Rules space</span><span class="ag-check-copy">${esc(c.boundRuleSpace)}</span></div>`);
-            }
-            const checksHTML = (checks.length || extraTechLines.length)
+            const checksHTML = checks.length
               ? `<div class="ag-drawer-checks">
                   ${checks
                     .map(
@@ -1597,52 +1665,49 @@ async function renderAgentsView(root) {
                       </div>`
                     )
                     .join("")}
-                  ${extraTechLines.join("")}
                 </div>`
-              : `<div class="ag-drawer-note">Click <strong>Test connection</strong> to run a live check on ${esc(c.shortLabel || c.label)}.</div>`;
+              : `<div class="ag-drawer-note">Click <strong>Test connection</strong> to verify ${esc(c.shortLabel || c.label)} live.</div>`;
 
-            let primaryControlHTML = "";
-            if (isReadyToConnect) {
-              primaryControlHTML = `<button type="button" class="primary-btn sm" data-wire-ag="${esc(c.id)}"${testing ? " disabled" : ""}>${isTestingThis ? "Connecting..." : "Connect"}</button>`;
-            } else if (isBroken) {
-              primaryControlHTML = `<button type="button" class="primary-btn sm" data-wire-ag="${esc(c.id)}"${testing ? " disabled" : ""}>${isTestingThis ? "Fixing..." : "Fix connection"}</button>`;
-            } else {
-              primaryControlHTML = `<button type="button" class="ag-scope-btn" data-grant-ag="${esc(c.id)}" data-grant-lbl="${esc(c.shortLabel || c.label)}" title="Choose which projects ${esc(c.shortLabel || c.label)} can read">
-                <span>${esc(projectLabel)}</span>
-                <span class="ag-caret" aria-hidden="true">▾</span>
-              </button>`;
-            }
+            const isSwitchOn = Boolean(c.docked && !isBroken);
+            const scopeBtnHTML = c.docked && !isBroken
+              ? `<button type="button" class="ag-scope-btn" data-grant-ag="${esc(c.id)}" data-grant-lbl="${esc(c.shortLabel || c.label)}" title="Choose which projects ${esc(c.shortLabel || c.label)} can read">
+                  <span>${esc(projectLabel)}</span>
+                  <span class="ag-caret" aria-hidden="true">▾</span>
+                </button>`
+              : "";
+            const detailsBtnHTML = c.docked && !isBroken
+              ? `<button type="button" class="ag-details-btn" data-toggle-ag="${esc(c.id)}" aria-expanded="${isOpen ? "true" : "false"}">${isOpen ? "Hide" : "Details"}</button>`
+              : "";
+            const fixBtnHTML = isBroken
+              ? `<button type="button" class="primary-btn sm" data-wire-ag="${esc(c.id)}"${testing ? " disabled" : ""}>${isTestingThis ? "Fixing..." : "Fix"}</button>`
+              : "";
+            const switchHTML = `<button type="button" class="rx-switch${isSwitchOn ? " is-on" : ""}" role="switch" aria-checked="${isSwitchOn ? "true" : "false"}" aria-label="Connect ${esc(c.shortLabel || c.label)}" title="${isSwitchOn ? `Connected - click to disconnect ${esc(c.shortLabel || c.label)}` : `Click to connect ${esc(c.shortLabel || c.label)}`}" data-switch-ag="${esc(c.id)}" data-switch-next="${isSwitchOn ? "0" : "1"}"${testing ? " disabled" : ""}><span class="rx-switch-knob"></span></button>`;
 
             return `<div class="ag-row${isBroken ? " is-broken" : ""}${isOpen ? " is-open" : ""}" id="ag-card-${esc(c.id)}" role="listitem">
               <div class="ag-row-main">
                 <div class="ag-row-ident">
                   <span class="live-ai-dot ${dotCls}" aria-hidden="true"></span>
-                  <div class="ag-row-copy">
-                    <div class="ag-row-title-line">
-                      <span class="ag-row-name">${esc(c.shortLabel || c.label)}</span>
-                      <span class="ag-row-kind">${esc(c.layer || "AI Tool")}</span>
-                    </div>
-                    <div class="ag-row-status${isBroken ? " is-bad" : ""}">${esc(statusText)}</div>
+                  <div class="ag-row-inline">
+                    <span class="ag-row-name">${esc(c.shortLabel || c.label)}</span>
+                    <span class="ag-row-status${isBroken ? " is-bad" : ""}">${esc(statusText)}</span>
                   </div>
                 </div>
                 <div class="ag-row-controls">
-                  ${primaryControlHTML}
-                  ${
-                    c.docked
-                      ? `<button type="button" class="ag-details-btn" data-toggle-ag="${esc(c.id)}" aria-expanded="${isOpen ? "true" : "false"}">${isOpen ? "Hide details" : "Details"}</button>`
-                      : ""
-                  }
+                  ${scopeBtnHTML}
+                  ${detailsBtnHTML}
+                  ${fixBtnHTML}
+                  ${switchHTML}
                 </div>
               </div>
               ${
-                c.docked && isOpen
+                (c.docked || isBroken) && isOpen
                   ? `<div class="ag-row-drawer">
                       ${checksHTML}
                       <div class="ag-drawer-actions">
                         <button type="button" class="ghost-btn sm" data-test-ag="${esc(c.id)}"${testing ? " disabled" : ""}>${isTestingThis ? "Testing..." : "Test connection"}</button>
                         <button type="button" class="ghost-btn sm" data-viewas-ag="${esc(c.id)}">Preview memory as ${esc(c.shortLabel || c.label)}</button>
                         <button type="button" class="ghost-btn sm" data-grant-ag="${esc(c.id)}" data-grant-lbl="${esc(c.shortLabel || c.label)}">Project access...</button>
-                        <button type="button" class="ghost-btn sm" data-wire-ag="${esc(c.id)}"${testing ? " disabled" : ""}>Rewrite config</button>
+                        <button type="button" class="ghost-btn sm" data-wire-ag="${esc(c.id)}"${testing ? " disabled" : ""}>Re-sync config</button>
                       </div>
                     </div>`
                   : ""
@@ -1665,7 +1730,6 @@ async function renderAgentsView(root) {
               .map(
                 (c) => `<div class="ag-uninstalled-item">
                   <span class="ag-uninstalled-name">${esc(c.shortLabel || c.label)}</span>
-                  <span class="ag-uninstalled-kind">${esc(c.layer || "")}</span>
                 </div>`
               )
               .join("")}
@@ -1678,28 +1742,9 @@ async function renderAgentsView(root) {
       </details>`
     : "";
 
-  const rawHealthChecks = Array.isArray(doc.checks) ? doc.checks : [];
-  const unhealthyChecks = rawHealthChecks.filter((c) => c.status && c.status !== "green");
-  const healthSummaryText = rawHealthChecks.length === 0 || unhealthyChecks.length === 0
-    ? `All ${rawHealthChecks.length || "local"} engine checks healthy`
-    : `${unhealthyChecks.length} local engine check(s) need attention`;
-  const healthRowsHTML =
-    rawHealthChecks
-      .map(
-        (c) =>
-          `<div class="ag-health-row">
-            <span class="ag-check-icon ${c.status === "green" ? "is-ok" : "is-bad"}">${c.status === "green" ? "✓" : "!"}</span>
-            <span class="ag-health-name">${esc(c.name)}</span>
-            <span class="ag-health-det">${esc(c.detail || "")}</span>
-          </div>`
-      )
-      .join("") || `<div class="ag-drawer-note">Memory store, Rules engine, and local signing keys are healthy.</div>`;
-
   root.innerHTML = `
     <div class="ag-page-stack">
-      <div class="ag-back-bar">
-        <button id="ag-back" class="ag-back-link" type="button">← Back to Live</button>
-      </div>
+      ${renderTopBarHTML()}
 
       <section class="card ag-main-card">
         <div class="ag-head">
@@ -1720,21 +1765,9 @@ async function renderAgentsView(root) {
         ${rowsHTML}
         ${uninstalledHTML}
       </section>
-
-      <details class="card ag-health-card"${unhealthyChecks.length > 0 ? " open" : ""}>
-        <summary class="ag-health-summary">
-          <div class="ag-health-lead">
-            <span class="live-ai-dot ${unhealthyChecks.length > 0 ? "is-repair" : "is-verified"}" aria-hidden="true"></span>
-            <span class="ag-health-title">Local engine health</span>
-            <span class="ag-health-meta num">${esc(healthSummaryText)}</span>
-          </div>
-          <span class="ag-more-hint">Inspect</span>
-        </summary>
-        <div class="ag-health-list">${healthRowsHTML}</div>
-      </details>
     </div>`;
 
-  root.querySelector("#ag-back").onclick = () => switchTab("live");
+  bindTopBarEvents(root);
   root.querySelector("#ag-test-all").onclick = () => {
     void runLiveConnectionProbe({ silent: false, onUpdate: () => renderAgentsView(root) });
   };
@@ -1750,12 +1783,18 @@ async function renderAgentsView(root) {
       void runLiveConnectionProbe({ silent: false, onUpdate: () => renderAgentsView(root) });
     };
   }
-  root.querySelectorAll("[data-toggle-ag]").forEach((b) => {
-    b.onclick = () => {
-      const id = b.dataset.toggleAg;
+  root.querySelectorAll("[data-toggle-ag]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.toggleAg;
       if (expandedAgentIds.has(id)) expandedAgentIds.delete(id);
       else expandedAgentIds.add(id);
-      renderAgentsView(root);
+      void renderAgentsView(root);
+    };
+  });
+  root.querySelectorAll("[data-switch-ag]").forEach((b) => {
+    b.onclick = () => {
+      const shouldConnect = b.dataset.switchNext === "1";
+      void toggleAgentConnection(b.dataset.switchAg, shouldConnect, () => renderAgentsView(root));
     };
   });
   root.querySelectorAll("[data-test-ag]").forEach((b) => {
@@ -1795,7 +1834,7 @@ async function renderAgentsView(root) {
             await apiFetch("/api/memory/v1/dock/grants", { method: "POST", body: { clientId: id, spaces } });
             closeModal();
             showToast(`Updated project access for ${b.dataset.grantLbl}`);
-            await refreshAll();
+            await refreshSlices(["dock", "connections"]);
             renderAgentsView(root);
           };
         }
@@ -1855,7 +1894,7 @@ async function renderSettingsView(root) {
     try {
       const r = await apiFetch("/api/host/mode", { method: "POST", body: { mode: "Offline", arg: state.host.offline ? "online" : "offline" } });
       showToast(r.detail);
-      refreshAll();
+      void refreshSlices(["host", "judge"]);
     } catch (e) { showToast(e.message, true); }
   };
   root.querySelector("#st-frz").onsubmit = async (ev) => {
@@ -1864,7 +1903,7 @@ async function renderSettingsView(root) {
     try {
       await apiFetch("/api/host/mode", { method: "POST", body: { mode: arg ? "Freeze" : "Guardrail", arg } });
       showToast(arg ? `Frozen to ${arg}` : "Cleared freeze");
-      refreshAll();
+      void refreshSlices(["host", "rules"]);
     } catch (e) { showToast(e.message, true); }
   };
   root.querySelector("#st-bak").onclick = async () => {

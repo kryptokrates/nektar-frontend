@@ -70,7 +70,11 @@ func TestHandleHostGateEventsStreamsJudgeEventBusImmediately(t *testing.T) {
 	}))
 	defer judgeSSE.Close()
 
+	bCtx, bCancel := context.WithCancel(context.Background())
+	defer bCancel()
 	b := &bridgeServer{
+		ctx:    bCtx,
+		cancel: bCancel,
 		cfg: Config{
 			ResolveEndpoints: func() Endpoints {
 				return Endpoints{JudgeURL: judgeSSE.URL, JudgeToken: "tok"}
@@ -79,6 +83,7 @@ func TestHandleHostGateEventsStreamsJudgeEventBusImmediately(t *testing.T) {
 		httpClient: &http.Client{Timeout: 5 * time.Second},
 		streamCli:  &http.Client{},
 	}
+	defer b.close()
 
 	host := httptest.NewServer(http.HandlerFunc(b.handleHostGateEvents))
 	defer host.Close()

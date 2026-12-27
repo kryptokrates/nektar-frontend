@@ -6,6 +6,7 @@ import {
   apiFetch,
   showToast,
   switchTab,
+  refreshSlices,
   refreshAll,
 } from "./app.js";
 import { renderQRCodeSVG } from "./qr.js";
@@ -473,7 +474,7 @@ function renderBasicPane(w) {
         </div>
 
         <div class="wal-qr-stage">
-          ${qrSVG ? `<div class="qr-box" id="wal-qr-box">${qrSVG}</div>` : `<div class="wal-muted">Start Nektar engines to display your receive QR.</div>`}
+          ${qrSVG ? `<div class="qr-box" id="wal-qr-box">${qrSVG}</div>` : `<div class="wal-muted">Start Nektar to display your receive QR.</div>`}
           <div class="wal-muted">${onHandleQR ? `Share ${esc(h.acct)} with any Nektar or LightBSV peer` : (addr ? esc(shortHex(addr, 14, 10)) : "Offline")}</div>
           <button type="button" class="ghost-btn sm" data-wal-copy="${esc(copyTarget)}" ${copyTarget ? "" : "disabled"}>${esc(copyLabel)}</button>
         </div>
@@ -711,7 +712,7 @@ function bindWalletEvents(root, w) {
         walletUI.handleDraft = "";
         walletUI.qrMode = "handle";
         showToast(`Claimed ${rawName}@nektar.run`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Could not claim @nektar.run handle", true);
       } finally {
@@ -768,7 +769,7 @@ function bindWalletEvents(root, w) {
       try {
         const res = await apiFetch("/api/judge/v1/wallet/sync", { method: "POST", body: {} });
         showToast(`Synced wallet (+${Number(res.added || 0)} coins, ${Number(res.proved || 0)} confirmed)`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         await loadActivityDatasets(root, walletUI.mode === "advanced" && walletUI.advTab === "pool");
       } catch (e) {
         showToast(e.message || "Wallet sync failed", true);
@@ -792,7 +793,7 @@ function bindWalletEvents(root, w) {
           body: { action: "fund", faucet: true, sync: true },
         });
         showToast(res.faucetError ? `Faucet warning: ${res.faucetError}` : `Added test sats (${formatSats(res.balanceSats || 0)})`, Boolean(res.faucetError));
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Testnet faucet failed", true);
       } finally {
@@ -838,7 +839,7 @@ function bindWalletEvents(root, w) {
         showToast(isWithdraw
           ? `Withdrew ${formatSats(res.satoshis)} to BSV Desktop`
           : `Added ${formatSats(res.satoshis)} from BSV Desktop`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         await loadActivityDatasets(root, false);
       } catch (e) {
         showToast(e.message || "BSV Desktop transfer failed", true);
@@ -913,7 +914,7 @@ function bindWalletEvents(root, w) {
         walletUI.lastImportResult = { protocol: res.protocol || "p2pkh", summary };
         walletUI.importInput = "";
         showToast(summary);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         await loadActivityDatasets(root, walletUI.mode === "advanced");
       } catch (e) {
         showToast(e.message || "Could not claim payment", true);
@@ -945,7 +946,7 @@ function bindWalletEvents(root, w) {
         walletUI.sendSats = "";
         walletUI.sendDesc = "";
         showToast(`Sent ${formatSats(res.satoshis)}${res.resolvedHandle ? ` to ${res.resolvedHandle}` : ""}`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         await loadActivityDatasets(root, false);
       } catch (e) {
         showToast(e.message || "Send failed", true);
@@ -998,7 +999,7 @@ function bindWalletEvents(root, w) {
         walletUI.lastSweepBroadcast = res;
         walletUI.lastSweepPreview = null;
         showToast(`Swept ${formatSats(res.sweptSats)}`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       }
     } catch (e) {
       showToast(e.message || "Sweep failed", true);
@@ -1025,7 +1026,7 @@ function bindWalletEvents(root, w) {
           body: { belowSats: Number(walletUI.consolidateBelow || 5000), maxInputs: Number(walletUI.consolidateMaxInputs || 128) },
         });
         showToast(res.mergedCount > 0 ? `Consolidated ${res.mergedCount} coins` : "No small coins below threshold");
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Consolidation failed", true);
       } finally {
@@ -1047,7 +1048,7 @@ function bindWalletEvents(root, w) {
           body: { target: Number(walletUI.fuelTarget || 24), sats: Number(walletUI.fuelSats || 2000) },
         });
         showToast(res.detail || `Pre-warmed ${res.minted || 0} fuel coins`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Fuel warm-up failed", true);
       } finally {
@@ -1081,7 +1082,7 @@ function bindWalletEvents(root, w) {
         body: disconnect ? { disconnect: true } : { url: String(url || "").trim() },
       });
       showToast(disconnect ? "Disconnected external wallet" : `Connected ${res.url || url}`);
-      await refreshAll();
+      await refreshSlices(["wallet", "judge"]);
       await loadConnectionsDatasets(root, false);
     } catch (e) {
       showToast(e.message || "Wallet connection failed", true);
@@ -1121,7 +1122,7 @@ function bindWalletEvents(root, w) {
         });
         walletUI.topupSats = "";
         showToast(`Added ${formatSats(res.satoshis)}`);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Top-up failed", true);
       } finally {
@@ -1146,7 +1147,7 @@ function bindWalletEvents(root, w) {
         });
         walletUI.withdrawSats = "";
         showToast(res.remitted ? `Withdrew ${formatSats(res.satoshis)} to connected app` : `Sent ${formatSats(res.satoshis)} (${res.remitError || "remit warning"})`, !res.remitted);
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Withdraw failed", true);
       } finally {
@@ -1216,7 +1217,7 @@ function bindWalletEvents(root, w) {
       try {
         await apiFetch("/api/judge/v1/automation/kill", { method: "POST", body: { enabled: next } });
         showToast(next ? "Outbound broadcasts paused" : "Broadcasts resumed");
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         paintWalletView(root);
       } catch (e) {
         showToast(e.message || "Could not update broadcast pause", true);
@@ -1237,7 +1238,7 @@ function bindWalletEvents(root, w) {
         walletUI.sgMaxDay = "";
         walletUI.sgMaxFee = "";
         showToast("Saved SpendGuard limits");
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         paintWalletView(root);
       } catch (e) {
         showToast(e.message || "Could not update SpendGuard", true);
@@ -1251,7 +1252,7 @@ function bindWalletEvents(root, w) {
       try {
         await apiFetch("/api/judge/v1/autonomy/reset", { method: "POST", body: {} });
         showToast("Autonomy breaker reset");
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
       } catch (e) {
         showToast(e.message || "Reset failed", true);
       }
@@ -1268,7 +1269,7 @@ function bindWalletEvents(root, w) {
         await apiFetch("/api/judge/v1/wallet/low-alert", { method: "POST", body: { sats } });
         walletUI.lowAlertInput = "";
         showToast(sats > 0 ? `Low-balance reminder set to ${formatSats(sats)}` : "Low-balance reminder turned off");
-        await refreshAll();
+        await refreshSlices(["wallet", "judge"]);
         paintWalletView(root);
       } catch (e) {
         showToast(e.message || "Could not update reminder", true);

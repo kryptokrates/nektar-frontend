@@ -116,11 +116,7 @@ func Run(ctx context.Context, cfg Config) error {
 			cfg.CWD = wd
 		}
 	}
-	if cfg.StartMinimized {
-		if IsInstanceAlive(cfg.DataDir) {
-			return nil
-		}
-	} else if tryFocusExistingInstance(cfg.DataDir) {
+	if ensureFreshOrFocusInstance(cfg.DataDir, cfg.StartMinimized) {
 		return nil
 	}
 
@@ -137,19 +133,16 @@ func Run(ctx context.Context, cfg Config) error {
 	defer bridge.close()
 
 	if cfg.AutoStartEngines && cfg.StartEngines != nil {
-		bridge.mu.Lock()
-		bridge.booting = true
-		bridge.mu.Unlock()
+		bridge.setBootState(true, "")
 		go func() {
 			sCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 			defer cancel()
 			_, sErr := cfg.StartEngines(sCtx)
-			bridge.mu.Lock()
-			bridge.booting = false
 			if sErr != nil {
-				bridge.bootErr = sErr.Error()
+				bridge.setBootState(false, sErr.Error())
+			} else {
+				bridge.setBootState(false, "")
 			}
-			bridge.mu.Unlock()
 		}()
 	}
 
@@ -189,9 +182,16 @@ func Run(ctx context.Context, cfg Config) error {
 	w.Init(fmt.Sprintf("window.__NEKTAR_BOOT__ = %s;", string(bootPayload)))
 	w.Navigate(bridge.baseURL + "/")
 	if cfg.StartMinimized {
-		// Defer hiding until after the first message-loop ticks so WebView2 initializes its compositor cleanly.
+		// Hide as soon as the page connects to the bridge (event-driven), with a 1.5s safety cap.
 		go func() {
-			time.Sleep(600 * time.Millisecond)
+			timer := time.NewTimer(1500 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-bridge.pageReadyCh:
+			case <-timer.C:
+			case <-ctx.Done():
+				return
+			}
 			w.Dispatch(func() {
 				_, _, _ = procShowWindow.Call(hwnd, swHide)
 				tray.showBackgroundNoticeOnce()

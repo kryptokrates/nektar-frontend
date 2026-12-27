@@ -111,7 +111,7 @@ function renderMetadataSection(w, walletUI, activeSpace) {
       <div class="wal-sec-head">
         <div>
           <h2 class="wal-h2">Technical metadata</h2>
-          <p class="wal-copy">All public keys, bfinger <code>@nektar.run</code> records, LightBSV wire endpoints, BRC-43 derivations, and raw engine counters in one place.</p>
+          <p class="wal-copy">All public keys, bfinger <code>@nektar.run</code> records, LightBSV wire endpoints, BRC-43 derivations, and protocol counters in one place.</p>
         </div>
         <div class="wal-btn-row">
           <button type="button" class="ghost-btn sm" id="wal-conn-probe-btn" ${walletUI.connLoading ? "disabled" : ""}>${walletUI.connLoading ? "Probing..." : "Refresh probes"}</button>

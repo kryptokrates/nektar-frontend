@@ -18,7 +18,7 @@
             <img src="/logo.svg" class="brand-logo" alt="nektar">
             <span>nektar</span>
           </button>
-          <span id="status-dot" class="dot dot-boot" title="Engine status"></span>
+          <span id="status-dot" class="dot dot-boot" title="Nektar service status"></span>
           <label class="space-pill-wrap" title="Active Project Space">
             <select id="space-select" class="space-select" aria-label="Active Project Space"></select>
           </label>
@@ -39,6 +39,10 @@
           <button id="tab-proofs" class="pill-tab" role="tab" type="button" data-tab="proofs" title="Alt+4">
             <span>Proofs</span>
           </button>
+          <button id="tab-market" class="pill-tab" role="tab" type="button" data-tab="market" title="Alt+5">
+            <span>Market</span>
+            <span id="badge-market" class="tab-badge hidden">0</span>
+          </button>
         </nav>
 
         <div class="topbar-actions">
@@ -56,11 +60,14 @@
             </button>
             <div id="more-menu" class="popover hidden">
               <button class="pop-item" type="button" data-overflow="agents">
-                <span>AI tools &amp; health</span>
+                <span>AI tools &amp; Hubs</span>
               </button>
               <button class="pop-item" type="button" data-overflow="wallet">
                 <span>Wallet</span>
                 <span id="wallet-menu-pill" class="pill mono hidden"></span>
+              </button>
+              <button class="pop-item" type="button" data-overflow="policy">
+                <span>Market Policy</span>
               </button>
               <button class="pop-item" type="button" id="menu-materialize-btn">
                 <span>Materialize .md Exit…</span>
@@ -92,6 +99,9 @@
 
       <!-- 4. PROOFS TAB: In-Memory Offline Verify Dropzone + Signed Verdicts + Access Log -->
       <section id="view-proofs" class="hidden"></section>
+
+      <!-- 5. MARKET TAB: The Honey Loom + Exact Fragment & KeyRing Listings + Wanted Bounties + Where the Money Went -->
+      <section id="view-market" class="hidden"></section>
 
       <!-- OVERFLOW IN-PLACE VIEW: Agents & Health · BRC-100 Wallet · Settings -->
       <section id="view-overflow" class="hidden"></section>

@@ -1,8 +1,9 @@
 import { renderLiveView } from "./live_hub.js";
 import { renderMemoryView } from "./memory_view.js";
-import { clearVaultReveal, openNewVaultSecretModal } from "./vault_view.js";
+import { clearVaultReveal, fetchUnifiedVaultData, getVaultTotalCount, openNewVaultSecretModal } from "./vault_view.js";
 import { renderLawView, RULE_TEMPLATES, renderTemplateSelectOptions } from "./law_view.js";
 import { renderProofsView, renderOverflowView } from "./proofs_market.js";
+import { renderMarketView, handleMarketLiveEvent, openPublishFragmentModal, openPostBountyModal } from "./market_view.js";
 import { syncConnectionsState, runLiveConnectionProbe } from "./connections.js";
 
 function resolveBootConfig() {
@@ -43,6 +44,7 @@ export const state = {
   connectionsTesting: false,
   connectionsTestingClient: "",
   connectionsLastTestedMs: 0,
+  hubsSummary: { connectedCount: 0, totalCount: 0, hubs: [] },
   initialProbeDone: false,
   grants: {},
   escalations: [],
@@ -53,13 +55,16 @@ export const state = {
   spaceUserSelected: false,
   activeTab: "live",
   liveSpaceFilter: "",
-  memorySubtab: "notes",
+  memoryZone: "",
   memorySpaceFilter: "",
   overflowView: "",
   overflowSubtab: "",
   memoryOpts: {},
   lawOpts: {},
   proofsOpts: {},
+  marketOpts: {},
+  market: null,
+  marketPolicy: null,
   lastPulseAgent: "",
   lastPulseAt: 0,
   lastPulseByAgent: {},
@@ -67,6 +72,25 @@ export const state = {
   lastPulseLawAt: 0,
   lastPulseLawKind: "",
   liveEvents: [],
+  sliceVersions: {
+    host: 0,
+    judge: 0,
+    wallet: 0,
+    rules: 0,
+    escalations: 0,
+    hubs: 0,
+    connections: 0,
+    market: 0,
+    marketPolicy: 0,
+    memory: 0,
+    spaces: 0,
+    hygiene: 0,
+    vault: 0,
+    todos: 0,
+    dock: 0,
+    grace: 0,
+    access: 0,
+  },
 };
 
 export function esc(val) {
@@ -163,6 +187,46 @@ export function renderMarkdownSafe(raw) {
 
 const heldETagCache = new Map();
 const MAX_HELD_ETAG_ENTRIES = 128;
+const READ_ONLY_MEMORY_RPC_OPS = new Set([
+  "vault.list",
+  "vault.history",
+  "memory.feed",
+  "memory.history",
+  "memory.explore",
+  "memory.recall",
+  "memory.search",
+  "spaces.list",
+]);
+
+function isReadOnlyPostRequest(path, rawBodyStr) {
+  if (/^\/api\/judge\/v1\/(rules\/(analyze|sets\/analyze|simulate|explain)|ilang\/typeahead|market\/policy\/evaluate)\b/.test(path)) {
+    return true;
+  }
+  if (/^\/api\/memory\/v1\/(recall|spaces\/[^/]+\/view-as)\b/.test(path)) {
+    return true;
+  }
+  if (path === "/api/memory/v1/rpc" && rawBodyStr) {
+    try {
+      const parsed = JSON.parse(rawBodyStr);
+      return READ_ONLY_MEMORY_RPC_OPS.has(String(parsed?.op || "").toLowerCase().trim());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function invalidateETagCacheForPrefix(path) {
+  const m = String(path || "").match(/^\/api\/(judge|memory|host)\//);
+  const prefix = m ? `/api/${m[1]}/` : "";
+  if (!prefix) {
+    heldETagCache.clear();
+    return;
+  }
+  for (const key of heldETagCache.keys()) {
+    if (key.startsWith(prefix)) heldETagCache.delete(key);
+  }
+}
 
 export async function apiFetch(path, opts = {}) {
   const method = String(opts.method || "GET").toUpperCase();
@@ -198,8 +262,8 @@ export async function apiFetch(path, opts = {}) {
       }
       heldETagCache.set(path, { etag, rawText: text });
     }
-  } else if (!/^\/api\/judge\/v1\/(rules\/(analyze|sets\/analyze|simulate|explain)|ilang\/typeahead)\b/.test(path)) {
-    heldETagCache.clear();
+  } else if (!isReadOnlyPostRequest(path, typeof opts.body === "string" ? opts.body : "")) {
+    invalidateETagCacheForPrefix(path);
   }
   return data;
 }
@@ -231,71 +295,45 @@ async function safeGet(path, fallback = {}) {
   try { return await apiFetch(path); } catch { return fallback; }
 }
 
-export async function refreshAll() {
-  const sp = state.activeSpace || "personal";
-  const [host, jSt, wStat, netProf, wPay, escRes, draftRes, mHealth, spRes, hygRes, defRes, lawRes, overviewRes, customLawRes, doorsRes, tdRes, clRes, connRes, grRes, graceRes, accRes, roCandRes] =
-    await Promise.all([
-      safeGet("/api/host/state", {}),
-      safeGet("/api/judge/v1/status", { offline: true }),
-      safeGet("/api/judge/v1/wallet", {}),
-      safeGet("/api/judge/v1/network/profile", {}),
-      safeGet("/api/judge/v1/wallet/payments?limit=30", {}),
-      safeGet("/api/judge/v1/escalations", {}),
-      safeGet("/api/judge/v1/rules/drafts?status=pending", { drafts: [] }),
-      safeGet("/api/memory/v1/health", { offline: true }),
-      safeGet("/api/memory/v1/spaces", {}),
-      safeGet("/api/memory/v1/hygiene/summary", {}),
-      safeGet(`/api/memory/v1/hygiene/defense-digest?space=${encodeURIComponent(sp)}`, {}),
-      safeGet(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/active-law`, {}),
-      safeGet(`/api/judge/v1/rules/overview?space=${encodeURIComponent(sp)}`, null),
-      safeGet(`/api/judge/v1/ilang/custom-rules?shard=${encodeURIComponent(sp)}`, { rules: [] }),
-      safeGet(`/api/memory/v1/doors/${encodeURIComponent(sp)}`, {}),
-      safeGet("/api/memory/v1/todos", {}),
-      safeGet("/api/memory/v1/dock/clients", {}),
-      safeGet("/api/judge/v1/connections", null),
-      safeGet("/api/memory/v1/dock/grants", {}),
-      safeGet("/api/memory/v1/grace", {}),
-      safeGet("/api/memory/v1/access-log?limit=200", {}),
-      safeGet(`/api/memory/v1/spaces/${encodeURIComponent(sp)}/ruled-out/candidates?limit=4`, {}),
-    ]);
+const ALL_REFRESH_SLICES = [
+  "host",
+  "judge",
+  "wallet",
+  "rules",
+  "escalations",
+  "hubs",
+  "connections",
+  "market",
+  "marketPolicy",
+  "memory",
+  "spaces",
+  "hygiene",
+  "vault",
+  "todos",
+  "dock",
+  "grace",
+  "access",
+];
 
-  state.host = host || {};
-  state.judge = Object.assign({ online: !jSt.offline && Boolean(jSt.network || jSt.ok || jSt.identityPub) }, jSt);
-  state.memory = Object.assign({ online: !mHealth.offline && Boolean(mHealth.ok) }, mHealth);
-  state.walletStatus = wStat || {};
-  state.networkProfile = netProf || {};
-  state.wallet = {
-    summary: wPay.summary || {},
-    payments: wPay.payments || [],
-    selling: wPay.selling || [],
-    mounts: wPay.mounts || [],
-    hasPaidMounts: Boolean(wPay.hasPaidMounts),
-    lowAlertSats: Number(wPay.lowAlertSats || 0),
-  };
-  state.spaces = spRes.spaces || [];
-  state.hygiene = hygRes.summary || hygRes || {};
-  state.defenseDigest = defRes || {};
-  state.activeLaw = lawRes || { activeLaw: [], authority: [] };
-  state.ruleOverview = (overviewRes && Array.isArray(overviewRes.items)) ? overviewRes.items : null;
-  state.ruleSets = (overviewRes && Array.isArray(overviewRes.ruleSets)) ? overviewRes.ruleSets : [];
-  state.customRules = ((customLawRes && customLawRes.rules) || []).filter((r) => !r.revoked);
-  state.doorsHall = (doorsRes && doorsRes.hall) || { doors: {} };
-  state.todos = tdRes.todos || [];
-  state.clients = clRes.clients || [];
-  syncConnectionsState(connRes, state.clients);
-  state.grants = grRes.grants || {};
-  state.escalations = (escRes.escalations || []).filter((e) => !e.status || e.status === "pending");
-  state.ruleDrafts = (draftRes.drafts || []).filter((d) => !d.status || d.status === "pending");
-  state.undoQueue = graceRes.items || graceRes.pending || [];
-  state.accessLog = accRes.entries || accRes.records || [];
-  state.ruledOutCandidates = roCandRes.candidates || [];
+let activeRefreshPromise = null;
+const pendingRefreshSlices = new Set();
+const dirtySlicesWhileHidden = new Set();
+let lastBannerHTML = "";
+let lastSpaceSelectHTML = "";
 
+function bumpSliceVersions(slices) {
+  if (!state.sliceVersions) return;
+  for (const s of slices) {
+    state.sliceVersions[s] = Number(state.sliceVersions[s] || 0) + 1;
+  }
+}
+
+function finalizeActiveSpaceSelection() {
   const firstReal = state.spaces.find((s) => {
     const name = String(s.repo || s.name || "");
     return name && !isSyntheticTestSpace(name);
   });
   const fallbackRealSpace = firstReal ? (firstReal.repo || firstReal.name) : "personal";
-
   if (!state.spaceUserSelected) {
     const cwdSp = !isSyntheticTestSpace(state.host.cwdSpace) ? (state.host.cwdSpace || "personal") : "personal";
     const match = state.spaces.find((s) => {
@@ -308,17 +346,162 @@ export async function refreshAll() {
     if (isSyntheticTestSpace(state.liveSpaceFilter)) state.liveSpaceFilter = "";
     if (isSyntheticTestSpace(state.memorySpaceFilter)) state.memorySpaceFilter = "";
   }
+}
 
-  renderShellChrome();
-  renderCurrentView(false);
+async function fetchSlicesBatch(sliceSet) {
+  const sp = state.activeSpace || "personal";
+  const encSp = encodeURIComponent(sp);
+  const want = (k) => sliceSet.has(k);
+  const tasks = [];
+  const run = (key, promise, apply) => {
+    if (!want(key)) return;
+    tasks.push(promise.then((res) => apply(res)));
+  };
 
+  let fetchedClients = null;
+  let fetchedConns = null;
+
+  run("host", safeGet("/api/host/state", {}), (host) => {
+    state.host = host || {};
+  });
+  run("judge", safeGet("/api/judge/v1/status", { offline: true }), (jSt) => {
+    state.judge = Object.assign({ online: !jSt.offline && Boolean(jSt.network || jSt.ok || jSt.identityPub) }, jSt);
+  });
+  run("judge", safeGet("/api/judge/v1/network/profile", {}), (netProf) => {
+    state.networkProfile = netProf || {};
+  });
+  run("wallet", safeGet("/api/judge/v1/wallet", {}), (wStat) => {
+    state.walletStatus = wStat || {};
+  });
+  run("wallet", safeGet("/api/judge/v1/wallet/payments?limit=30", {}), (wPay) => {
+    state.wallet = {
+      summary: wPay.summary || {},
+      payments: wPay.payments || [],
+      selling: wPay.selling || [],
+      mounts: wPay.mounts || [],
+      hasPaidMounts: Boolean(wPay.hasPaidMounts),
+      lowAlertSats: Number(wPay.lowAlertSats || 0),
+    };
+  });
+  run("escalations", safeGet("/api/judge/v1/escalations", {}), (escRes) => {
+    state.escalations = (escRes.escalations || []).filter((e) => !e.status || e.status === "pending");
+  });
+  run("rules", safeGet("/api/judge/v1/rules/drafts?status=pending", { drafts: [] }), (draftRes) => {
+    state.ruleDrafts = (draftRes.drafts || []).filter((d) => !d.status || d.status === "pending");
+  });
+  run("rules", safeGet(`/api/judge/v1/rules/overview?space=${encSp}`, null), (overviewRes) => {
+    state.ruleOverview = (overviewRes && Array.isArray(overviewRes.items)) ? overviewRes.items : null;
+    state.ruleSets = (overviewRes && Array.isArray(overviewRes.ruleSets)) ? overviewRes.ruleSets : [];
+  });
+  run("rules", safeGet(`/api/judge/v1/ilang/custom-rules?shard=${encSp}`, { rules: [] }), (customLawRes) => {
+    state.customRules = ((customLawRes && customLawRes.rules) || []).filter((r) => !r.revoked);
+  });
+  run("rules", safeGet(`/api/memory/v1/spaces/${encSp}/active-law`, {}), (lawRes) => {
+    state.activeLaw = lawRes || { activeLaw: [], authority: [] };
+  });
+  run("spaces", safeGet("/api/memory/v1/health", { offline: true }), (mHealth) => {
+    state.memory = Object.assign({ online: !mHealth.offline && Boolean(mHealth.ok) }, mHealth);
+  });
+  run("spaces", safeGet("/api/memory/v1/spaces", {}), (spRes) => {
+    state.spaces = mergeStoredCustomSpaces(spRes.spaces || []);
+  });
+  run("hygiene", safeGet("/api/memory/v1/hygiene/summary", {}), (hygRes) => {
+    state.hygiene = hygRes.summary || hygRes || {};
+  });
+  run("hygiene", safeGet(`/api/memory/v1/hygiene/defense-digest?space=${encSp}`, {}), (defRes) => {
+    state.defenseDigest = defRes || {};
+  });
+  run("memory", safeGet(`/api/memory/v1/spaces/${encSp}/ruled-out/candidates?limit=4`, {}), (roCandRes) => {
+    state.ruledOutCandidates = roCandRes.candidates || [];
+  });
+  run("vault", safeGet(`/api/memory/v1/doors/${encSp}`, {}), (doorsRes) => {
+    state.doorsHall = (doorsRes && doorsRes.hall) || { doors: {} };
+  });
+  run("vault", fetchUnifiedVaultData("").catch(() => null), () => {});
+  run("todos", safeGet("/api/memory/v1/todos", {}), (tdRes) => {
+    state.todos = tdRes.todos || [];
+  });
+  run("dock", safeGet("/api/memory/v1/dock/clients", {}), (clRes) => {
+    state.clients = clRes.clients || [];
+    fetchedClients = state.clients;
+  });
+  run("dock", safeGet("/api/memory/v1/dock/grants", {}), (grRes) => {
+    state.grants = grRes.grants || {};
+  });
+  run("connections", safeGet("/api/judge/v1/connections", null), (connRes) => {
+    fetchedConns = connRes;
+  });
+  run("hubs", safeGet("/api/judge/v1/hubs", { hubs: [], connectedCount: 0, totalCount: 0 }), (hubsRes) => {
+    const rawHubs = Array.isArray(hubsRes && hubsRes.hubs) ? hubsRes.hubs : [];
+    const connHubs = Number.isFinite(Number(hubsRes && hubsRes.connectedCount))
+      ? Number(hubsRes.connectedCount)
+      : rawHubs.filter((h) => h && (h.connected || h.joined)).length;
+    state.hubsSummary = {
+      connectedCount: connHubs,
+      totalCount: Number((hubsRes && hubsRes.totalCount) || rawHubs.length || 0),
+      hubs: rawHubs,
+    };
+  });
+  run("grace", safeGet("/api/memory/v1/grace", {}), (graceRes) => {
+    state.undoQueue = graceRes.items || graceRes.pending || [];
+  });
+  run("access", safeGet("/api/memory/v1/access-log?limit=200", {}), (accRes) => {
+    state.accessLog = accRes.entries || accRes.records || [];
+  });
+  if (want("market") && (state.activeTab === "market" || !state.market)) {
+    tasks.push(safeGet("/api/judge/v1/market/overview", null).then((mktRes) => {
+      if (mktRes && mktRes.ok) {
+        state.market = mktRes;
+        if (mktRes.policy) state.marketPolicy = mktRes.policy;
+      }
+    }));
+  }
+  if (want("marketPolicy") && (state.overflowView === "policy" || state.activeTab === "market" || !state.marketPolicy)) {
+    tasks.push(safeGet("/api/judge/v1/market/policy", null).then((polRes) => {
+      if (polRes && polRes.envelope) state.marketPolicy = polRes.envelope;
+    }));
+  }
+
+  await Promise.all(tasks);
+  if (fetchedConns !== null || fetchedClients !== null) {
+    syncConnectionsState(fetchedConns, fetchedClients || state.clients);
+  }
+  if (want("spaces") || want("host")) {
+    finalizeActiveSpaceSelection();
+  }
+  bumpSliceVersions(sliceSet);
+  if (!document.hidden) {
+    renderShellChrome();
+    renderCurrentView(false);
+  }
   if (!state.initialProbeDone && state.judge.online && state.memory.online) {
     state.initialProbeDone = true;
     void runLiveConnectionProbe({
       silent: true,
-      onUpdate: () => renderCurrentView(false),
+      onUpdate: () => { if (!document.hidden) renderCurrentView(false); },
     });
   }
+}
+
+export async function refreshSlices(slices = ALL_REFRESH_SLICES) {
+  for (const s of slices || ALL_REFRESH_SLICES) pendingRefreshSlices.add(s);
+  if (activeRefreshPromise) return activeRefreshPromise;
+  activeRefreshPromise = (async () => {
+    try {
+      while (pendingRefreshSlices.size > 0) {
+        const batch = new Set(pendingRefreshSlices);
+        pendingRefreshSlices.clear();
+        await fetchSlicesBatch(batch);
+      }
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+  return activeRefreshPromise;
+}
+
+export async function refreshAll() {
+  return refreshSlices(ALL_REFRESH_SLICES);
 }
 
 function renderShellChrome() {
@@ -329,12 +512,12 @@ function renderShellChrome() {
   document.getElementById("power-label").textContent = partial ? "Stop Nektar" : "Start Nektar";
 
   const h = state.hygiene || {};
-  const memFrags = Number(h.publicNotes || 0) + Number(h.workingMemoryNotes || 0);
+  const memFrags = Number(h.publicNotes || 0) + Number(h.workingMemoryNotes || 0) + Number(getVaultTotalCount() || 0);
   const bBadge = document.getElementById("badge-memory");
   if (bBadge) {
     if (memFrags > 0) {
       bBadge.textContent = String(memFrags);
-      bBadge.title = `${memFrags} Context & Public note(s) across projects`;
+      bBadge.title = `${memFrags} memories and Vault secrets across projects`;
       bBadge.classList.remove("hidden");
     } else bBadge.classList.add("hidden");
   }
@@ -344,6 +527,17 @@ function renderShellChrome() {
   const lBadge = document.getElementById("badge-law");
   if (lawCnt > 0) { lBadge.textContent = String(lawCnt); lBadge.classList.remove("hidden"); }
   else lBadge.classList.add("hidden");
+
+  const mktBadge = document.getElementById("badge-market");
+  if (mktBadge) {
+    const mktCount = Number(state.market?.metrics?.activeListings || 0) + Number(state.market?.metrics?.matchedBounties || 0);
+    if (mktCount > 0) {
+      mktBadge.textContent = String(mktCount);
+      mktBadge.classList.remove("hidden");
+    } else {
+      mktBadge.classList.add("hidden");
+    }
+  }
 
   const wBal = Number(state.walletStatus?.balanceSats ?? state.judge.balanceSats ?? 0);
   const wKill = Boolean(state.walletStatus?.killSwitch ?? state.judge.killSwitch);
@@ -366,13 +560,22 @@ function renderShellChrome() {
   const banner = document.getElementById("engine-banner");
   if (online) {
     banner.classList.add("hidden");
+    lastBannerHTML = "";
   } else {
     banner.classList.remove("hidden");
-    banner.innerHTML = state.host.booting
-      ? `<span>Starting local Memory &amp; Rules engines…</span>`
-      : `<span>${esc(state.host.bootError || "Local engines stopped")}</span><button id="banner-start-btn" class="primary-btn sm" type="button">Start Nektar</button>`;
-    const sb = banner.querySelector("#banner-start-btn");
-    if (sb) sb.onclick = startEngines;
+    const rawBootErr = String(state.host.bootError || "").trim();
+    const cleanBootErr = rawBootErr.includes("another daemon")
+      ? "Reconnecting to running Nektar background service…"
+      : rawBootErr;
+    const nextBannerHTML = state.host.booting
+      ? `<span>Starting Nektar background service…</span>`
+      : `<span>${esc(cleanBootErr || "Nektar background service is paused")}</span><button id="banner-start-btn" class="primary-btn sm" type="button">Start Nektar</button>`;
+    if (nextBannerHTML !== lastBannerHTML) {
+      lastBannerHTML = nextBannerHTML;
+      banner.innerHTML = nextBannerHTML;
+      const sb = banner.querySelector("#banner-start-btn");
+      if (sb) sb.onclick = startEngines;
+    }
   }
 
   syncShellSpaceControls();
@@ -416,14 +619,18 @@ export function syncShellSpaceControls() {
     if (selectedSpace && !seenNames.has(selectedSpace)) {
       optHTML.push(`<option value="${esc(selectedSpace)}" selected>${esc(selectedSpace)}</option>`);
     }
-    sel.innerHTML = optHTML.join("");
+    optHTML.push(`<optgroup label="Create"><option value="__new_project__">+ New project…</option></optgroup>`);
+    const nextSelectHTML = optHTML.join("");
+    if (nextSelectHTML !== lastSpaceSelectHTML) {
+      lastSpaceSelectHTML = nextSelectHTML;
+      sel.innerHTML = nextSelectHTML;
+    }
   }
 
   const ctaBtn = document.getElementById("new-fragment-btn");
   const ctaLbl = document.getElementById("new-fragment-label");
-  const inVaultSubtab = isMemoryTab && state.memorySubtab === "vault";
-  if (ctaLbl) ctaLbl.textContent = inVaultSubtab ? "+ Secret" : "+ Fragment";
-  else if (ctaBtn) ctaBtn.textContent = inVaultSubtab ? "+ Secret" : "+ Fragment";
+  if (ctaLbl) ctaLbl.textContent = "+ Fragment";
+  else if (ctaBtn) ctaBtn.textContent = "+ Fragment";
 }
 
 function renderCurrentView(forceInteractiveReset = false) {
@@ -431,7 +638,7 @@ function renderCurrentView(forceInteractiveReset = false) {
   if (!forceInteractiveReset && (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT")) {
     return;
   }
-  const views = ["live", "memory", "law", "proofs", "overflow"];
+  const views = ["live", "memory", "law", "proofs", "market", "overflow"];
   for (const v of views) {
     const sec = document.getElementById(`view-${v}`);
     if (sec) sec.classList.toggle("hidden", (state.overflowView ? "overflow" : state.activeTab) !== v);
@@ -467,6 +674,13 @@ function renderCurrentView(forceInteractiveReset = false) {
       renderProofsView(pOpts);
       break;
     }
+    case "market": {
+      const hasExplicitMarketOpts = state.marketOpts && Object.keys(state.marketOpts).length > 0;
+      const mkOpts = hasExplicitMarketOpts ? state.marketOpts : (forceInteractiveReset ? {} : { background: true });
+      state.marketOpts = {};
+      renderMarketView(mkOpts);
+      break;
+    }
     default:
       renderLiveView({ background: !forceInteractiveReset });
   }
@@ -491,13 +705,20 @@ export function switchTab(tab, opts = {}) {
     law: "law",
     receipts: "proofs",
     proofs: "proofs",
+    market: "market",
+    sell: "market",
   };
-  if (rawTab === "wallet" || rawTab === "market" || rawTab === "store" || rawTab === "sell" || rawTab === "oracles") {
+  if (rawTab === "wallet") {
     clearVaultReveal();
     openOverflowView("wallet", opts);
     return;
   }
-  if (rawTab === "agents" || rawTab === "settings") {
+  if (rawTab === "hubs" || rawTab === "hub" || rawTab === "sync") {
+    clearVaultReveal();
+    openOverflowView("agents", Object.assign({}, opts, { subtab: "hubs" }));
+    return;
+  }
+  if (rawTab === "agents" || rawTab === "settings" || rawTab === "policy") {
     clearVaultReveal();
     openOverflowView(rawTab, opts);
     return;
@@ -508,19 +729,22 @@ export function switchTab(tab, opts = {}) {
 
   if (state.activeTab === "memory") {
     if (wantVault) {
-      state.memorySubtab = "vault";
-      state.memoryOpts = Object.assign({}, opts, { subtab: "vault" });
+      state.memoryZone = "Vault";
+      state.memoryOpts = Object.assign({}, opts, { zone: "Vault" });
     } else {
-      if (opts.subtab === "notes" || opts.zone || opts.selectSeq || opts.seq || opts.viewer) {
-        state.memorySubtab = "notes";
+      if (opts.subtab === "notes") {
+        state.memoryZone = "";
+        state.memoryOpts = Object.assign({}, opts, { zone: opts.zone || "" });
+      } else {
+        if (opts.zone !== undefined) state.memoryZone = opts.zone || "";
+        state.memoryOpts = opts;
       }
-      if (state.memorySubtab !== "vault") clearVaultReveal();
-      state.memoryOpts = opts;
     }
   } else {
     clearVaultReveal();
     if (state.activeTab === "law") state.lawOpts = opts;
     if (state.activeTab === "proofs") state.proofsOpts = opts;
+    if (state.activeTab === "market") state.marketOpts = opts;
   }
   renderCurrentView(true);
 }
@@ -539,35 +763,200 @@ export async function startEngines() {
   } catch (e) { showToast(e.message, true); }
 }
 
+const CUSTOM_SPACES_STORAGE_KEY = "nektar.customSpaces.v1";
+
+function loadStoredCustomSpaces() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_SPACES_STORAGE_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((s) => typeof s === "string" && s.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredCustomSpace(spaceName) {
+  const clean = String(spaceName || "").trim();
+  if (!clean) return;
+  const cur = new Set(loadStoredCustomSpaces());
+  cur.add(clean);
+  try {
+    localStorage.setItem(CUSTOM_SPACES_STORAGE_KEY, JSON.stringify(Array.from(cur)));
+  } catch {}
+}
+
+function mergeStoredCustomSpaces(apiSpaces) {
+  const list = Array.isArray(apiSpaces) ? [...apiSpaces] : [];
+  const seen = new Set(list.map((s) => String(s?.repo || s?.name || "").toLowerCase()).filter(Boolean));
+  if (!seen.has("personal")) {
+    list.unshift({ repo: "personal", name: "personal", state: "active", noteCount: 0 });
+    seen.add("personal");
+  }
+  for (const sp of loadStoredCustomSpaces()) {
+    const low = sp.toLowerCase();
+    if (!seen.has(low) && !isSyntheticTestSpace(low) && low !== "brain") {
+      seen.add(low);
+      list.push({ repo: sp, name: sp, state: "active", noteCount: 0 });
+    }
+  }
+  return list;
+}
+
+export function collectSelectableProjects(preferred = "") {
+  const out = new Set(["personal"]);
+  if (preferred && !isSyntheticTestSpace(preferred) && preferred.toLowerCase() !== "brain") {
+    out.add(preferred);
+  }
+  for (const s of state.spaces || []) {
+    const n = String(s.repo || s.name || "").trim();
+    if (n && !isSyntheticTestSpace(n) && n.toLowerCase() !== "brain") out.add(n);
+  }
+  return Array.from(out).sort((a, b) => (a === "personal" ? -1 : b === "personal" ? 1 : a.localeCompare(b)));
+}
+
+export function formatProjectSlugInput(raw, prefixProject = true) {
+  const clean = String(raw || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\s+/g, "-")
+    .replace(/[^a-zA-Z0-9._/-]/g, "")
+    .replace(/\/+/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  if (!clean) return "";
+  if (clean.toLowerCase() === "personal" || clean.includes("/")) return clean;
+  return prefixProject ? `project/${clean}` : clean;
+}
+
+export function openNewProjectModal({ onCreated = null } = {}) {
+  openModal(
+    "Create a New Project",
+    `<form id="proj-create-form" class="form-stack">
+      <div class="section-sub">Each project is an isolated workspace with its own <strong>Context</strong> (private AI memory), <strong>Public</strong> (shareable notes), and <strong>Vault</strong> (encrypted secrets &amp; folders).</div>
+      <div>
+        <label class="field-label" for="pc-name">Project name</label>
+        <input id="pc-name" class="text-input mono" type="text" required autocomplete="off" spellcheck="false" placeholder="e.g. billing-api, website, or client-acme">
+        <div class="section-sub" id="pc-preview" style="margin-top:5px">Workspace ID: <code>project/...</code></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);cursor:pointer">
+        <input id="pc-prefix" type="checkbox" checked>
+        <span>Group under <code>project/</code> (uncheck for a top-level space like <code>work</code>)</span>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:4px">
+        <button type="button" class="ghost-btn sm" id="pc-cancel">Cancel</button>
+        <button type="submit" class="primary-btn sm">Create project</button>
+      </div>
+    </form>`,
+    (mroot) => {
+      const inp = mroot.querySelector("#pc-name");
+      const chk = mroot.querySelector("#pc-prefix");
+      const prev = mroot.querySelector("#pc-preview");
+      const updatePreview = () => {
+        const slug = formatProjectSlugInput(inp.value, chk.checked);
+        prev.innerHTML = slug
+          ? `Workspace ID: <code>${esc(slug)}</code>`
+          : `Workspace ID: <code>${chk.checked ? "project/my-app" : "work"}</code>`;
+      };
+      inp.oninput = updatePreview;
+      chk.onchange = updatePreview;
+      mroot.querySelector("#pc-cancel").onclick = closeModal;
+      setTimeout(() => inp.focus(), 20);
+
+      mroot.querySelector("#proj-create-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const spaceName = formatProjectSlugInput(inp.value, chk.checked);
+        if (!spaceName || spaceName.startsWith("__") || spaceName.includes("..")) {
+          showToast("Enter a valid project name (letters, numbers, '-', '_')", true);
+          return;
+        }
+        try {
+          try {
+            await apiFetch("/api/memory/v1/spaces", { method: "POST", body: { name: spaceName } });
+          } catch {
+            await apiFetch(`/api/memory/v1/spaces/${encodeURIComponent(spaceName)}/state`, {
+              method: "POST",
+              body: { state: "active" },
+            });
+          }
+          saveStoredCustomSpace(spaceName);
+          state.spaces = mergeStoredCustomSpaces(state.spaces);
+          state.activeSpace = spaceName;
+          state.liveSpaceFilter = spaceName;
+          state.memorySpaceFilter = spaceName;
+          state.spaceUserSelected = true;
+          closeModal();
+          showToast(`Created project ${spaceName}`);
+          await refreshSlices(["spaces", "memory", "hygiene", "vault", "rules"]);
+          if (typeof onCreated === "function") {
+            onCreated(spaceName);
+          } else if (state.activeTab === "memory") {
+            renderMemoryView({ space: spaceName });
+          } else {
+            renderCurrentView(true);
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      };
+    }
+  );
+}
+
 /* ---------------- + FRAGMENT MODAL (PLAIN-ENGLISH, FRAGMENT-FIRST, ZERO FILE PATHS) ---------------- */
 export function openNewFragmentModal(opts = {}) {
-  const sp = opts.space || state.activeSpace || "personal";
+  let sp = opts.space || state.memorySpaceFilter || state.activeSpace || "personal";
   const supSeq = Number(opts.supersedes || 0);
   const refineEdge = opts.refines && opts.refines.targetHdp && opts.refines.targetLeaf ? opts.refines : null;
+  const lockProject = supSeq > 0 || Boolean(refineEdge);
   const initText = opts.initialText || "";
+  const initZone =
+    !supSeq && !refineEdge && String(opts.zone || (state.activeTab === "memory" ? state.memoryZone : "") || "").toLowerCase() === "vault"
+      ? "vault"
+      : String(opts.zone || "").toLowerCase() === "public"
+        ? "public"
+        : "context";
+  const allowVaultOption = !supSeq && !refineEdge;
+  const projects = collectSelectableProjects(sp);
+  const initSubpath = String(opts.subpath || "").trim().replace(/^\/+|\/+$/g, "");
   const modalTitle = supSeq > 0
     ? `Update memory ${sp}#${supSeq}`
     : refineEdge
       ? `Add follow-up to ${opts.refinesLabel || `${sp}#${refineEdge.targetSeq}`}`
-      : `Save a memory · ${sp}`;
+      : `Save to Memory or Vault`;
   openModal(
     modalTitle,
     `<form id="frag-create-form" class="form-stack">
       ${refineEdge ? `<div class="section-sub">Links to <code>${esc(opts.refinesLabel || `${sp}#${refineEdge.targetSeq}`)}</code> while keeping the original memory active.</div>` : ""}
       <div class="mid-grid">
         <div>
-          <label class="field-label" for="fc-zone">Who can read this</label>
-          <select id="fc-zone" class="select-input">
-            <option value="context" selected>Context (private to your local AI agents)</option>
-            <option value="public">Public (safe to share)</option>
+          <label class="field-label" for="fc-space">Project</label>
+          <select id="fc-space" class="select-input"${lockProject ? " disabled" : ""}>
+            ${projects.map((p) => `<option value="${esc(p)}"${p === sp ? " selected" : ""}>${esc(p)}</option>`).join("")}
+            ${!lockProject ? `<option value="__new_project__">+ New project…</option>` : ""}
           </select>
         </div>
         <div>
-          <label class="field-label" for="fc-domain">Topic (optional)</label>
-          <input id="fc-domain" class="text-input mono" type="text" value="${esc(opts.domain || "default")}" placeholder="default, auth, billing, infra...">
+          <label class="field-label" for="fc-zone">Visibility inside project</label>
+          <select id="fc-zone" class="select-input">
+            <option value="context"${initZone === "context" ? " selected" : ""}>Context (private to your local AI)</option>
+            <option value="public"${initZone === "public" ? " selected" : ""}>Public (open &amp; safe to share)</option>
+            ${allowVaultOption ? `<option value="vault"${initZone === "vault" ? " selected" : ""}>Vault (secret hidden from AI)</option>` : ""}
+          </select>
         </div>
       </div>
-      <div>
+      <div id="fc-topic-wrap"${initZone === "vault" ? ` class="hidden"` : ""}>
+        <label class="field-label" for="fc-domain">Topic group (optional, e.g. <code>auth</code>, <code>billing</code>, <code>infra</code>)</label>
+        <input id="fc-domain" class="text-input mono" type="text" value="${esc(opts.domain || "default")}" placeholder="default, auth, billing, infra...">
+      </div>
+      <div id="fc-handle-wrap" class="mid-grid${initZone === "vault" ? "" : " hidden"}">
+        <div>
+          <label class="field-label" for="fc-vault-folder">Vault folder (optional)</label>
+          <input id="fc-vault-folder" class="text-input mono" type="text" value="${esc(initSubpath)}" autocomplete="off" spellcheck="false" placeholder="e.g. aws/prod or stripe">
+        </div>
+        <div>
+          <label class="field-label" for="fc-handle">Handle name (optional)</label>
+          <input id="fc-handle" class="text-input mono" type="text" value="${esc(opts.name || "")}" autocomplete="off" spellcheck="false" placeholder="e.g. STRIPE_KEY">
+        </div>
+      </div>
+      <div id="fc-note-wrap"${initZone === "vault" ? ` class="hidden"` : ""}>
         <div class="section-head" style="margin-bottom:5px">
           <label class="field-label" for="fc-text" style="margin:0">Memory note (wrap secrets in <code>&gt; [!LOCK]</code>)</label>
           <div class="seg-control">
@@ -575,22 +964,80 @@ export function openNewFragmentModal(opts = {}) {
             <button type="button" class="seg-btn" data-fc-mode="preview">Preview</button>
           </div>
         </div>
-        <textarea id="fc-text" class="textarea-input" required placeholder="We use passkeys for sign-in and SQLite WAL for local queues so jobs survive restarts.&#10;&#10;&gt; [!LOCK]&#10;&gt; RECOVERY_PIN=9941-2208">${esc(initText)}</textarea>
+        <textarea id="fc-text" class="textarea-input" placeholder="We use passkeys for sign-in and SQLite WAL for local queues so jobs survive restarts.&#10;&#10;&gt; [!LOCK]&#10;&gt; RECOVERY_PIN=9941-2208">${esc(initText)}</textarea>
         <div id="fc-md-preview" class="card hidden" style="min-height:118px;max-height:220px;overflow-y:auto"></div>
+      </div>
+      <div id="fc-vault-wrap" class="form-stack${initZone === "vault" ? "" : " hidden"}">
+        <div>
+          <label class="field-label" for="fc-vault-val">Secret value or locked note</label>
+          <textarea id="fc-vault-val" class="textarea-input mono" rows="4" placeholder="Paste API key, token, password, or recovery codes..."></textarea>
+          <div class="section-sub" style="margin-top:4px">Add a handle name above so tools can reference <code>bsecret://...</code> without seeing the real value, or leave it blank for a locked note.</div>
+        </div>
+        <div>
+          <label class="field-label" for="fc-vault-why">Purpose note (optional, visible without revealing secret)</label>
+          <input id="fc-vault-why" class="text-input" type="text" autocomplete="off" placeholder="e.g. Production billing webhook signing key">
+        </div>
       </div>
       <div id="fc-dryrun-out" class="banner banner-info hidden"></div>
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <button type="button" class="ghost-btn sm" id="fc-dryrun-btn">Check for secrets</button>
-        <div style="display:flex;gap:8px">
+        <button type="button" class="ghost-btn sm${initZone === "vault" ? " hidden" : ""}" id="fc-dryrun-btn">Check for secrets</button>
+        <div style="display:flex;gap:8px;margin-left:auto">
           <button type="button" class="ghost-btn sm" id="fc-cancel">Cancel</button>
-          <button type="submit" class="primary-btn sm">${supSeq > 0 ? `Save new version` : `Save memory`}</button>
+          <button type="submit" class="primary-btn sm" id="fc-submit-btn">${supSeq > 0 ? "Save new version" : initZone === "vault" ? "Save to Vault" : "Save memory"}</button>
         </div>
       </div>
     </form>`,
     (root) => {
       root.querySelector("#fc-cancel").onclick = closeModal;
+      const spaceSel = root.querySelector("#fc-space");
+      const zoneSel = root.querySelector("#fc-zone");
+      const topicWrap = root.querySelector("#fc-topic-wrap");
+      const handleWrap = root.querySelector("#fc-handle-wrap");
+      const noteWrap = root.querySelector("#fc-note-wrap");
+      const vaultWrap = root.querySelector("#fc-vault-wrap");
+      const dryBtn = root.querySelector("#fc-dryrun-btn");
+      const dryOut = root.querySelector("#fc-dryrun-out");
+      const submitBtn = root.querySelector("#fc-submit-btn");
       const ta = root.querySelector("#fc-text");
+      const vaultTa = root.querySelector("#fc-vault-val");
+      const folderInp = root.querySelector("#fc-vault-folder");
+      const handleInp = root.querySelector("#fc-handle");
+      const whyInp = root.querySelector("#fc-vault-why");
       const pv = root.querySelector("#fc-md-preview");
+
+      if (spaceSel) {
+        spaceSel.onchange = () => {
+          if (spaceSel.value === "__new_project__") {
+            spaceSel.value = sp;
+            openNewProjectModal({
+              onCreated: (createdSp) => {
+                openNewFragmentModal(Object.assign({}, opts, {
+                  space: createdSp,
+                  zone: zoneSel.value,
+                  domain: root.querySelector("#fc-domain")?.value || opts.domain,
+                  subpath: folderInp?.value || opts.subpath,
+                  name: handleInp?.value || opts.name,
+                  initialText: ta?.value || opts.initialText,
+                }));
+              },
+            });
+            return;
+          }
+          sp = spaceSel.value || "personal";
+        };
+      }
+
+      zoneSel.onchange = () => {
+        const isV = zoneSel.value === "vault";
+        topicWrap.classList.toggle("hidden", isV);
+        handleWrap.classList.toggle("hidden", !isV);
+        noteWrap.classList.toggle("hidden", isV);
+        vaultWrap.classList.toggle("hidden", !isV);
+        dryBtn.classList.toggle("hidden", isV);
+        if (isV) dryOut.classList.add("hidden");
+        if (!supSeq) submitBtn.textContent = isV ? "Save to Vault" : "Save memory";
+      };
+
       root.querySelectorAll("[data-fc-mode]").forEach((btn) => {
         btn.onclick = () => {
           root.querySelectorAll("[data-fc-mode]").forEach((b) => b.classList.toggle("active", b === btn));
@@ -601,7 +1048,7 @@ export function openNewFragmentModal(opts = {}) {
         };
       });
       const buildPayload = (dryRun) => {
-        const zone = root.querySelector("#fc-zone").value;
+        const zone = zoneSel.value;
         return {
           space: sp,
           domain: root.querySelector("#fc-domain").value.trim() || "default",
@@ -614,32 +1061,64 @@ export function openNewFragmentModal(opts = {}) {
           dryRun,
         };
       };
-      root.querySelector("#fc-dryrun-btn").onclick = async () => {
-        const out = root.querySelector("#fc-dryrun-out");
+      dryBtn.onclick = async () => {
         if (!ta.value.trim()) return;
-        out.classList.remove("hidden");
-        out.textContent = "Checking for secrets and rule conflicts (nothing saved yet)...";
+        dryOut.classList.remove("hidden");
+        dryOut.textContent = "Checking for secrets and rule conflicts (nothing saved yet)...";
         try {
           const r = await apiFetch("/api/memory/v1/remember", { method: "POST", body: buildPayload(true) });
           const doors = (r.secretDoorPlaceholders || []).join(", ") || "none";
-          out.innerHTML = `<div>
+          dryOut.innerHTML = `<div>
             <span class="pill ${r.ok ? "pill-ok" : "pill-bad"}">${esc(r.policyVerdict || "PROVEN")}</span>
             <strong>Safety check:</strong> ${Number(r.lockedSpansSiphoned || 0)} <code>[!LOCK]</code> block(s) will move to Vault · Secret Doors: <code>${esc(doors)}</code>${r.authorityConflictSeq ? ` · <span class="pill pill-warn">Clashes with #${r.authorityConflictSeq}</span>` : ""}
             ${r.policyError ? `<div class="section-sub" style="color:var(--bad)">${esc(r.policyError)}</div>` : ""}
           </div>`;
         } catch (e) {
-          out.textContent = e.message;
+          dryOut.textContent = e.message;
         }
       };
       root.querySelector("#frag-create-form").onsubmit = async (ev) => {
         ev.preventDefault();
-        if (!ta.value.trim()) return;
+        if (zoneSel.value === "vault") {
+          const vl = vaultTa.value.trim();
+          const cleanFolder = (folderInp?.value || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          const rawHandle = handleInp.value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          const nm = cleanFolder && rawHandle ? `${cleanFolder}/${rawHandle}` : rawHandle;
+          const why = whyInp.value.trim();
+          if (!vl) {
+            showToast("Enter a secret value or locked note", true);
+            return;
+          }
+          try {
+            const rpcOut = await apiFetch("/api/memory/v1/rpc", {
+              method: "POST",
+              body: { op: "vault.add", space: sp, name: nm, value: vl, reason: why },
+            });
+            const res = rpcOut && rpcOut.result ? rpcOut.result : rpcOut;
+            closeModal();
+            const createdKey = nm
+              ? `door:${sp}:${res.name || nm}`
+              : `lock:${sp}#${Number(res.seq || 0)}`;
+            showToast(nm ? `Sealed ${res.name || nm} in Vault` : `Sealed locked note ${sp}#${res.seq}`);
+            await refreshSlices(["vault", "hygiene"]);
+            if (state.activeTab === "memory") {
+              renderMemoryView({ selectKey: createdKey });
+            }
+          } catch (e) {
+            showToast(e.message, true);
+          }
+          return;
+        }
+        if (!ta.value.trim()) {
+          showToast("Enter a memory note", true);
+          return;
+        }
         try {
           const res = await apiFetch("/api/memory/v1/remember", { method: "POST", body: buildPayload(false) });
           closeModal();
           showToast(`Saved memory ${sp}#${res.seq}`);
-          await refreshAll();
-          if (state.activeTab === "memory") renderMemoryView({ selectSeq: res.seq });
+          await refreshSlices(["memory", "spaces", "hygiene", "vault"]);
+          if (state.activeTab === "memory") renderMemoryView({ selectSeq: res.seq, selectSpace: sp });
         } catch (e) { showToast(e.message, true); }
       };
     }
@@ -697,7 +1176,7 @@ export function openNewRuledOutModal(opts = {}) {
           closeModal();
           const label = res.card?.enforcedGate ? "Saved & enforced in gate" : "Saved Ruled Out card";
           showToast(`${label} (${res.card?.space || sp}#${res.card?.seq || ""})`);
-          await refreshAll();
+          await refreshSlices(["memory", "spaces", "hygiene", "rules"]);
           if (state.activeTab === "memory") renderMemoryView({ selectSeq: res.card?.seq });
         } catch (e) { showToast(e.message, true); }
       };
@@ -750,7 +1229,7 @@ export function openPromoteToLawModal(space, seq, previewText = "") {
           });
           closeModal();
           showToast(`Armed ${res.rules?.length || 1} rule(s) from ${space}#${seq}`);
-          await refreshAll();
+          await refreshSlices(["rules", "host", "memory"]);
           switchTab("law");
         } catch (e) { showToast(e.message, true); }
       };
@@ -795,14 +1274,21 @@ export function openMaterializeExitModal(defaultSpace) {
 function openCommandPalette() {
   const actions = [
     { label: "Go to Live Hub", hint: "Alt+1", run: () => switchTab("live") },
-    { label: "Browse Memories (Context & Public)", hint: "Alt+2", run: () => switchTab("memory", { subtab: "notes" }) },
-    { label: "Open Vault (Secrets & Handles)", hint: "Alt+V", run: () => switchTab("vault") },
+    { label: "Browse All Memories", hint: "Alt+2", run: () => switchTab("memory", { zone: "" }) },
+    { label: "Filter Memory by Vault (Secrets & Handles)", hint: "Alt+V", run: () => switchTab("memory", { zone: "Vault" }) },
     { label: "Test Command Against Rules", hint: "Alt+3", run: () => switchTab("law", { focusTest: true }) },
     { label: "Open Proofs & Verify", hint: "Alt+4", run: () => switchTab("proofs") },
+    { label: "Open Memory Market & Honey Loom", hint: "Alt+5", run: () => switchTab("market") },
+    { label: "Market Policy (BRC-179 & BRC-181)", hint: "Policy", run: () => openOverflowView("policy") },
+    { label: "+ Publish Memory Fragment to Market", hint: "Market", run: () => openPublishFragmentModal() },
+    { label: "+ Post Wanted Memory Bounty", hint: "Market", run: () => openPostBountyModal() },
+    { label: "Where the Money Went (Market Ledger)", hint: "Market", run: () => switchTab("market", { scrollLedger: true }) },
+    { label: "+ Create New Project", hint: "Project", run: () => openNewProjectModal() },
     { label: "+ Save New Memory", hint: "New", run: () => openNewFragmentModal() },
     { label: "+ Seal Secret in Vault", hint: "Vault", run: () => openNewVaultSecretModal() },
-    { label: "Simulate 'View as Untrusted Webpage/DM'", hint: "Memory", run: () => switchTab("memory", { subtab: "notes", viewer: "untrusted" }) },
-    { label: "Connected AI tools & health", hint: "AI tools", run: () => openOverflowView("agents") },
+    { label: "Simulate 'View as Untrusted Webpage/DM'", hint: "Memory", run: () => switchTab("memory", { viewer: "untrusted" }) },
+    { label: "Connected AI tools & health", hint: "AI tools", run: () => openOverflowView("agents", { subtab: "ai" }) },
+    { label: "Connected Hubs & multi-device sync", hint: "Hubs", run: () => openOverflowView("agents", { subtab: "hubs" }) },
     { label: "Open BRC-100 Wallet (Receive, QR & Internalized Sats)", hint: "Wallet", run: () => openOverflowView("wallet", { subtab: "overview" }) },
     { label: "Send or Sweep Satoshis (BRC-29 / P2PKH)", hint: "Wallet", run: () => openOverflowView("wallet", { subtab: "send" }) },
     { label: "LightBSV & BSV Desktop (:3321) BRC-100 Connections", hint: "Wallet", run: () => openOverflowView("wallet", { subtab: "connections" }) },
@@ -823,7 +1309,7 @@ function openCommandPalette() {
             state.liveSpaceFilter = n;
             state.memorySpaceFilter = n;
             state.spaceUserSelected = true;
-            refreshAll();
+            void refreshSlices(["host", "rules", "escalations", "memory", "hygiene", "vault", "spaces", "access"]);
           },
         };
       }),
@@ -927,6 +1413,9 @@ function recordIncomingLiveEvent(source, raw) {
   const tier = p.derivedTier !== undefined ? Number(p.derivedTier) : (raw.tier !== undefined ? Number(raw.tier) : NaN);
   const kindLow = String(raw.kind || p.verdict || p.decision || p.op || "").toLowerCase();
   const topicLow = topic.toLowerCase();
+  if (topicLow.startsWith("market")) {
+    handleMarketLiveEvent(raw);
+  }
   let zone = "";
   if (kindLow === "unseal" || topicLow.includes("vault") || topicLow.includes("door") || (!Number.isNaN(tier) && tier >= 80)) {
     zone = "Vault";
@@ -973,52 +1462,149 @@ function recordIncomingLiveEvent(source, raw) {
 }
 
 let sseRefreshTimer = null;
-function scheduleSSERefresh() {
+const scheduledSlices = new Set();
+
+function scheduleSlicesRefresh(slices) {
+  for (const s of slices) scheduledSlices.add(s);
+  if (document.hidden) {
+    for (const s of slices) dirtySlicesWhileHidden.add(s);
+    return;
+  }
   clearTimeout(sseRefreshTimer);
-  sseRefreshTimer = setTimeout(() => { refreshAll(); }, 220);
+  sseRefreshTimer = setTimeout(() => {
+    const batch = Array.from(scheduledSlices);
+    scheduledSlices.clear();
+    if (batch.length > 0) void refreshSlices(batch);
+  }, 160);
 }
 
-const sseStreamLive = { memory: false, judge: false, gate: false };
-
-function connectSSEStream(url, source) {
-  try {
-    const es = new EventSource(url);
-    es.onopen = () => {
-      sseStreamLive[source] = true;
-      if ((source === "judge" && !state.judge.online) || (source === "memory" && !state.memory.online)) {
-        scheduleSSERefresh();
+function slicesForIncomingEvent(source, topic, raw) {
+  const t = String(topic || "").toLowerCase();
+  const s = String(source || "").toLowerCase();
+  if (s === "host") {
+    if (t === "stream_status") {
+      const stream = String(raw.stream || "");
+      const online = Boolean(raw.online);
+      if (stream === "judge") {
+        const wasOnline = state.judge.online;
+        state.judge.online = online;
+        renderShellChrome();
+        return online && !wasOnline ? ["host", "judge", "rules", "escalations", "hubs", "connections", "wallet", "market"] : [];
       }
+      if (stream === "memory") {
+        const wasOnline = state.memory.online;
+        state.memory.online = online;
+        renderShellChrome();
+        return online && !wasOnline ? ["spaces", "memory", "hygiene", "vault", "todos", "dock", "grace", "access"] : [];
+      }
+      return [];
+    }
+    if (t === "host_boot") {
+      const p = raw.payload || {};
+      state.host.booting = Boolean(p.booting);
+      state.host.bootError = String(p.bootError || "");
+      renderShellChrome();
+      return [];
+    }
+    if (t === "host_agent" || t === "host_pack") return ["host", "connections", "rules"];
+    return ["host"];
+  }
+  if (s === "gate" || t === "gate") {
+    const p = (raw.payload && typeof raw.payload === "object") ? raw.payload : raw;
+    if (p && p.decision) {
+      if (!Array.isArray(state.host.gate)) state.host.gate = [];
+      state.host.gate.unshift({
+        atUnix: Number(p.atUnix || Math.floor(Date.now() / 1000)),
+        agent: p.agent || "gate",
+        decision: String(p.decision || "").toUpperCase(),
+        ruleSpace: p.ruleSpace || "",
+        toolClass: p.toolClass || "",
+        prefix: p.prefix || "",
+        why: p.why || "",
+        receipt: p.receipt || "",
+      });
+      if (state.host.gate.length > 200) state.host.gate.length = 200;
+    }
+    return [];
+  }
+  if (t.startsWith("adjudication:")) return [];
+  if (t === "escalation") return ["escalations", "host"];
+  if (t === "discipline") return ["host", "rules"];
+  if (t === "rules" || t === "glasswall") return ["rules", "escalations"];
+  if (t.startsWith("market")) return ["market", "marketPolicy"];
+  if (t.startsWith("wallet")) return state.overflowView === "wallet" ? ["wallet", "judge"] : ["judge"];
+  if (t === "hubs" || t === "sync" || t === "system:discovery") return ["hubs", "judge"];
+  if (t.startsWith("shard:") || t === "spaces") return ["memory", "spaces", "hygiene", "vault"];
+  if (t.startsWith("vault") || t.startsWith("doors")) return ["vault", "hygiene"];
+  if (t === "todos") return ["todos"];
+  if (t === "grace") return ["grace"];
+  if (t.startsWith("dock")) return ["dock", "connections"];
+  if (t === "access") return ["access"];
+  if (t === "freshness") return ["hygiene", "memory"];
+  if (t.startsWith("anchor:") || t.startsWith("chain:")) return ["judge", "memory"];
+  return s === "memory" ? ["memory", "hygiene"] : ["judge"];
+}
+
+let unifiedEventSource = null;
+let sseRetryTimer = null;
+let sseBackoffMs = 1000;
+
+function connectSSE() {
+  if (unifiedEventSource) {
+    try { unifiedEventSource.close(); } catch {}
+    unifiedEventSource = null;
+  }
+  clearTimeout(sseRetryTimer);
+  const s = encodeURIComponent(boot.session || "");
+  try {
+    const es = new EventSource(`/api/host/events?s=${s}`);
+    unifiedEventSource = es;
+    es.onopen = () => {
+      sseBackoffMs = 1000;
     };
     es.onerror = () => {
-      sseStreamLive[source] = false;
-      if (source === "judge" && state.judge.online) {
-        state.judge.online = false;
-        renderShellChrome();
-      } else if (source === "memory" && state.memory.online) {
-        state.memory.online = false;
-        renderShellChrome();
-      }
+      try { es.close(); } catch {}
+      if (unifiedEventSource === es) unifiedEventSource = null;
+      const delay = sseBackoffMs;
+      sseBackoffMs = Math.min(sseBackoffMs * 2, 30000);
+      clearTimeout(sseRetryTimer);
+      sseRetryTimer = setTimeout(connectSSE, delay);
     };
     es.onmessage = (ev) => {
-      sseStreamLive[source] = true;
+      let d = null;
       try {
-        const d = JSON.parse(ev.data || "{}");
-        if (!recordIncomingLiveEvent(source, d)) return;
+        d = JSON.parse(ev.data || "{}");
       } catch {
         return;
       }
-      if (state.activeTab === "live") renderCurrentView(false);
-      scheduleSSERefresh();
+      const source = String(d.source || "host");
+      const topic = String(d.topic || "");
+      if (topic === "connected") {
+        if (typeof d.judgeLive === "boolean") state.judge.online = d.judgeLive;
+        if (typeof d.memoryLive === "boolean") state.memory.online = d.memoryLive;
+        return;
+      }
+      const recorded = source === "host" ? false : recordIncomingLiveEvent(source, d);
+      const dirty = slicesForIncomingEvent(source, topic, d);
+      if (dirty.length > 0) {
+        bumpSliceVersions(dirty);
+        scheduleSlicesRefresh(dirty);
+      }
+      if (!document.hidden && (recorded || source === "gate") && (state.activeTab === "live" || state.activeTab === "market" || state.activeTab === "proofs")) {
+        renderCurrentView(false);
+      }
     };
   } catch {}
 }
 
-function connectSSE() {
-  const s = encodeURIComponent(boot.session || "");
-  connectSSEStream(`/api/host/memory-events?s=${s}`, "memory");
-  connectSSEStream(`/api/host/judge-events?s=${s}`, "judge");
-  connectSSEStream(`/api/host/gate-events?s=${s}`, "gate");
-}
+document.addEventListener("visibilitychange", () => {
+  document.body.classList.toggle("is-hidden", Boolean(document.hidden));
+  if (!document.hidden && dirtySlicesWhileHidden.size > 0) {
+    const flush = Array.from(dirtySlicesWhileHidden);
+    dirtySlicesWhileHidden.clear();
+    void refreshSlices(flush);
+  }
+});
 
 function bindShellEvents() {
   const closeMenus = () => document.getElementById("more-menu").classList.add("hidden");
@@ -1030,6 +1616,11 @@ function bindShellEvents() {
   });
   document.getElementById("space-select").onchange = (e) => {
     const val = e.target.value;
+    if (val === "__new_project__") {
+      syncShellSpaceControls();
+      openNewProjectModal();
+      return;
+    }
     if (val === "") {
       state.liveSpaceFilter = "";
       state.memorySpaceFilter = "";
@@ -1044,7 +1635,7 @@ function bindShellEvents() {
     state.memorySpaceFilter = val;
     state.spaceUserSelected = true;
     if (state.activeTab === "memory") state.memoryOpts = { space: state.activeSpace };
-    refreshAll();
+    void refreshSlices(["host", "rules", "escalations", "memory", "hygiene", "vault", "spaces", "access"]);
   };
   document.getElementById("cmdk-btn").onclick = openCommandPalette;
   document.getElementById("new-fragment-btn").onclick = () => {
@@ -1053,11 +1644,8 @@ function bindShellEvents() {
       (state.activeTab === "memory" && state.memorySpaceFilter) ||
       (!isSyntheticTestSpace(state.activeSpace) ? state.activeSpace : "") ||
       "personal";
-    if (!state.overflowView && state.activeTab === "memory" && state.memorySubtab === "vault") {
-      openNewVaultSecretModal({ space: targetSpace });
-    } else {
-      openNewFragmentModal({ space: targetSpace });
-    }
+    const defaultZone = !state.overflowView && state.activeTab === "memory" && state.memoryZone === "Vault" ? "vault" : "context";
+    openNewFragmentModal({ space: targetSpace, zone: defaultZone });
   };
 
   document.getElementById("more-menu-btn").onclick = (ev) => {
@@ -1085,9 +1673,9 @@ function bindShellEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       openCommandPalette();
-    } else if (e.altKey && ["1", "2", "3", "4"].includes(e.key)) {
+    } else if (e.altKey && ["1", "2", "3", "4", "5"].includes(e.key)) {
       e.preventDefault();
-      switchTab(["live", "memory", "law", "proofs"][Number(e.key) - 1]);
+      switchTab(["live", "memory", "law", "proofs", "market"][Number(e.key) - 1]);
     } else if (e.altKey && e.key.toLowerCase() === "v") {
       e.preventDefault();
       switchTab("vault");
@@ -1099,14 +1687,7 @@ function bindShellEvents() {
 }
 
 applyTheme(getThemePref());
+document.body.classList.toggle("is-hidden", Boolean(document.hidden));
 bindShellEvents();
 refreshAll().then(() => { if (boot.initialTab) switchTab(boot.initialTab); });
 connectSSE();
-let lastBgRefreshMs = Date.now();
-setInterval(() => {
-  const intervalMs = (sseStreamLive.judge && sseStreamLive.memory) ? 30000 : 6000;
-  if (Date.now() - lastBgRefreshMs >= intervalMs) {
-    lastBgRefreshMs = Date.now();
-    void refreshAll();
-  }
-}, 2000);

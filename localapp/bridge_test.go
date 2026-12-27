@@ -252,7 +252,7 @@ func TestBridgeTestRuleWithToolAndEmbeddedEightTemplates(t *testing.T) {
 	}
 
 	// Verify zero user-facing "receipt" or legacy "Working Memory" / "Locked Vault" labels remain across all embedded desktop UI assets.
-	for _, asset := range []string{"/app.js", "/connections.js", "/live_hub.js", "/law_view.js", "/rule_builder.js", "/rule_flow_canvas.js", "/rules_studio.js", "/memory_view.js", "/vault_view.js", "/proofs_market.js", "/wallet_view.js"} {
+	for _, asset := range []string{"/app.js", "/connections.js", "/hubs_view.js", "/live_hub.js", "/law_view.js", "/rule_builder.js", "/rule_flow_canvas.js", "/rules_studio.js", "/memory_view.js", "/vault_view.js", "/proofs_market.js", "/wallet_view.js", "/market_view.js", "/market_loom.js"} {
 		r, err := cli.Get(b.baseURL + asset)
 		if err != nil {
 			t.Fatalf("GET %s: %v", asset, err)
@@ -266,6 +266,7 @@ func TestBridgeTestRuleWithToolAndEmbeddedEightTemplates(t *testing.T) {
 			"Valid receipt", "Invalid receipt", "nektarr1.* receipts",
 			"Working Memory", "Locked Vault",
 			"Access Zone", "Handoff Key", "Memory-Pack", "Proof Card",
+			"Local engines stopped", "Local engine health", "Start Nektar engines",
 		} {
 			if strings.Contains(body, legacy) {
 				t.Fatalf("regression: %s still contains user-facing legacy string %q", asset, legacy)
@@ -466,7 +467,37 @@ func TestVaultMergedUnderMemorySubtabAiryLineage(t *testing.T) {
 	_ = rIdx.Body.Close()
 	idxHTML := string(rawIdx)
 	if strings.Contains(idxHTML, `id="tab-vault"`) || strings.Contains(idxHTML, `id="view-vault"`) {
-		t.Fatal("regression: Vault must be merged as a sub-tab under Memory rather than a duplicate topbar tab")
+		t.Fatal("regression: Vault must be merged directly into Memory rather than a duplicate topbar tab")
+	}
+
+	rMem, err := cli.Get(b.baseURL + "/memory_view.js")
+	if err != nil {
+		t.Fatalf("GET /memory_view.js: %v", err)
+	}
+	rawMem, _ := io.ReadAll(rMem.Body)
+	_ = rMem.Body.Close()
+	memJS := string(rawMem)
+	for _, wantMem := range []string{
+		`data-mem-lens="all"`,
+		`data-mem-lens="Context"`,
+		`data-mem-lens="Public"`,
+		`data-mem-lens="Vault"`,
+		`data-mem-lens="ruled_out"`,
+		"renderVaultEntrySheetHTML",
+		"bindVaultEntrySheetEvents",
+	} {
+		if !strings.Contains(memJS, wantMem) {
+			t.Fatalf("embedded memory_view.js missing unified Vault filter contract %q", wantMem)
+		}
+	}
+	for _, bannedMem := range []string{
+		"data-mem-subtab",
+		"mem-subtabs",
+		"renderUnifiedMemorySubnavHTML",
+	} {
+		if strings.Contains(memJS, bannedMem) {
+			t.Fatalf("regression: memory_view.js still renders split sub-tabs (%q) instead of direct Vault lens filter", bannedMem)
+		}
 	}
 
 	rVault, err := cli.Get(b.baseURL + "/vault_view.js")
@@ -478,12 +509,20 @@ func TestVaultMergedUnderMemorySubtabAiryLineage(t *testing.T) {
 	vaultJS := string(rawVault)
 
 	for _, want := range []string{
+		"export function renderVaultEntrySheetHTML",
+		"export function bindVaultEntrySheetEvents",
 		"export async function renderVaultInsideMemory",
 		"export function clearVaultReveal",
 		"export function openNewVaultSecretModal",
+		"mem-sheet-head",
+		"mem-prose",
+		"mem-struct-block",
+		"mem-vstep",
+		"mem-conn-row",
+		"mem-record",
 		"vault.history",
 		"Version history",
-		"Connected in Memory",
+		"Connected memories",
 		"Record details",
 		"Content hash (HDP)",
 		"Ciphertext commitment",
@@ -493,19 +532,21 @@ func TestVaultMergedUnderMemorySubtabAiryLineage(t *testing.T) {
 		"Rotate",
 	} {
 		if !strings.Contains(vaultJS, want) {
-			t.Fatalf("embedded vault_view.js missing expected airy/lineage contract %q", want)
+			t.Fatalf("embedded vault_view.js missing pure Memory styling or lineage contract %q", want)
 		}
 	}
 
 	for _, banned := range []string{
 		"data-vspace",
+		"is-vault-item",
+		"vault-secret-box",
 		"window.confirm(",
 		"JSON.stringify(",
 		"\u2014",
 		" \u2013 ",
 	} {
 		if strings.Contains(vaultJS, banned) {
-			t.Fatalf("regression: embedded vault_view.js still contains duplicate space pills or anti-pattern %q", banned)
+			t.Fatalf("regression: embedded vault_view.js still contains non-Memory styling or anti-pattern %q", banned)
 		}
 	}
 }
@@ -530,6 +571,17 @@ func TestLiveViewAiryFragmentsAndZeroFalsePositiveConnections(t *testing.T) {
 				JudgeURL:   mockJudge.URL,
 				JudgeToken: "judge-probe-tok",
 			}
+		},
+		HubHost: &HubHost{
+			Canary: func(_ context.Context, hubs string) (any, error) {
+				return map[string]any{"ok": true, "parityOk": true, "hubs": hubs}, nil
+			},
+			LocalOp: func(_ context.Context, op, port, domain string) (map[string]any, error) {
+				return map[string]any{"ok": true, "op": op, "port": port, "domain": domain, "running": false}, nil
+			},
+			Moderate: func(_ context.Context, op, entry, reason, hubURL string, blind bool) (map[string]any, error) {
+				return map[string]any{"ok": true, "op": op, "entry": entry, "reason": reason, "hubUrl": hubURL, "blind": blind}, nil
+			},
 		},
 	})
 	if err != nil {
@@ -576,6 +628,9 @@ func TestLiveViewAiryFragmentsAndZeroFalsePositiveConnections(t *testing.T) {
 	proofsJS := fetchAsset("/proofs_market.js")
 	for _, want := range []string{
 		"Connected AI tools",
+		`data-conn-subtab="ai"`,
+		`data-conn-subtab="hubs"`,
+		"renderHubsInsideAgents",
 		"Test all",
 		"Test connection",
 		"Project access",
@@ -589,9 +644,50 @@ func TestLiveViewAiryFragmentsAndZeroFalsePositiveConnections(t *testing.T) {
 	for _, banned := range []string{
 		"ag-quick-strip",
 		"BRC-104 Rules hook checks",
+		"Technical diagnostics",
+		"Unified hook SHA-256",
+		"Auto-Memory & Guardrail Rules active",
+		"Local engine health",
+		"/api/judge/v1/tools/doctor",
 	} {
 		if strings.Contains(proofsJS, banned) {
-			t.Fatalf("regression: embedded proofs_market.js still contains duplicate grid or protocol jargon %q", banned)
+			t.Fatalf("regression: embedded proofs_market.js still contains duplicate grid or metadata bloat %q", banned)
+		}
+	}
+
+	hubsJS := fetchAsset("/hubs_view.js")
+	for _, want := range []string{
+		"export async function renderHubsInsideAgents",
+		"Connected Hubs",
+		"Connect Hub",
+		"/api/judge/v1/hubs",
+		"/api/judge/v1/hubs/probe",
+		"/api/judge/v1/hubs/sync",
+		"/api/judge/v1/hubs/metrics-token",
+		"/api/host/hub-canary",
+		"/api/host/local-hub",
+		"/api/host/hub-moderate",
+		"/api/judge/v1/sync/status",
+		"/api/judge/v1/sync/pair",
+		"/api/judge/v1/sync/join",
+		"/api/judge/v1/sync/now",
+		"/api/judge/v1/sync/revoke",
+		"/api/judge/v1/sync/config",
+		"Multi-device sync",
+		"Self-hosted Hub",
+	} {
+		if !strings.Contains(hubsJS, want) {
+			t.Fatalf("embedded hubs_view.js missing Hub & Sync parity contract %q", want)
+		}
+	}
+	for _, banned := range []string{
+		"window.confirm(",
+		"JSON.stringify(",
+		"\u2014",
+		" \u2013 ",
+	} {
+		if strings.Contains(hubsJS, banned) {
+			t.Fatalf("regression: hubs_view.js contains banned UI anti-pattern %q", banned)
 		}
 	}
 
@@ -625,6 +721,9 @@ func TestLiveViewAiryFragmentsAndZeroFalsePositiveConnections(t *testing.T) {
 		"Test connections",
 		"Repair &amp; test",
 		"Open in Memory",
+		"Browse all",
+		"live-masthead",
+		"live-facts",
 		"memory.history",
 	} {
 		if !strings.Contains(liveJS, want) {
@@ -638,6 +737,8 @@ func TestLiveViewAiryFragmentsAndZeroFalsePositiveConnections(t *testing.T) {
 		"Agent Rule Draft",
 		"Inspect iLang draft",
 		"Trusted Mount Balance Low",
+		"Future updates add",
+		"live-conn-bar",
 		"window.confirm(",
 		"JSON.stringify(",
 		"\u2014",
@@ -660,5 +761,138 @@ func TestLiveViewAiryFragmentsAndZeroFalsePositiveConnections(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || gotProbePath != "/v1/connections?probe=1&client=codex" || gotProbeBearer != "Bearer judge-probe-tok" {
 		t.Fatalf("unexpected /api/host/test-connections proxy: code=%d path=%q bearer=%q body=%s", resp.StatusCode, gotProbePath, gotProbeBearer, string(rawProbe))
+	}
+
+	// Verify /api/host/hub-canary, /api/host/local-hub, and /api/host/hub-moderate host bridge parity handlers.
+	for _, tc := range []struct {
+		path string
+		body string
+		want string
+	}{
+		{path: "/api/host/hub-canary", body: `{"hubs":"https://hub.example"}`, want: `"parityOk":true`},
+		{path: "/api/host/local-hub", body: `{"op":"status","port":"18421"}`, want: `"op":"status"`},
+		{path: "/api/host/hub-moderate", body: `{"op":"list"}`, want: `"op":"list"`},
+	} {
+		hReq, _ := http.NewRequest(http.MethodPost, b.baseURL+tc.path, bytes.NewBufferString(tc.body))
+		hReq.Header.Set(sessionHeaderName, b.sessionTok)
+		hReq.Header.Set("Content-Type", "application/json")
+		hResp, hErr := cli.Do(hReq)
+		if hErr != nil {
+			t.Fatalf("POST %s: %v", tc.path, hErr)
+		}
+		hRaw, _ := io.ReadAll(hResp.Body)
+		_ = hResp.Body.Close()
+		if hResp.StatusCode != http.StatusOK || !strings.Contains(string(hRaw), tc.want) {
+			t.Fatalf("POST %s: code=%d body=%s", tc.path, hResp.StatusCode, string(hRaw))
+		}
+	}
+}
+
+func TestMarketTabHoneyLoomAndLedgerEmbedded(t *testing.T) {
+	b, err := newBridgeServer(Config{
+		Version: "1.3.0-test",
+		Network: "main",
+		DataDir: t.TempDir(),
+		CWD:     t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("newBridgeServer: %v", err)
+	}
+	defer b.close()
+
+	cli := &http.Client{}
+	fetch := func(path string) string {
+		t.Helper()
+		r, rErr := cli.Get(b.baseURL + path)
+		if rErr != nil {
+			t.Fatalf("GET %s: %v", path, rErr)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: expected 200, got %d", path, r.StatusCode)
+		}
+		return string(raw)
+	}
+
+	idx := fetch("/")
+	for _, wantIdx := range []string{`id="tab-market"`, `data-tab="market"`, `title="Alt+5"`, `id="view-market"`, `data-overflow="policy"`, `Market Policy`} {
+		if !strings.Contains(idx, wantIdx) {
+			t.Fatalf("index.html missing Market or Market Policy contract %q", wantIdx)
+		}
+	}
+
+	polJS := fetch("/policy_view.js")
+	for _, wantPol := range []string{
+		"export async function renderPolicyView",
+		"export function evaluatePolicyClientSide",
+		"export function getActiveMarketPolicy",
+		"/api/judge/v1/market/policy",
+	} {
+		if !strings.Contains(polJS, wantPol) {
+			t.Fatalf("policy_view.js missing %q", wantPol)
+		}
+	}
+
+	loomJS := fetch("/market_loom.js")
+	for _, wantLoom := range []string{
+		"export function renderHoneyLoomHTML",
+		"export function bindHoneyLoomEvents",
+		"export function triggerHoneyLoomPulse",
+		"FRAGMENTS &amp; WANTED",
+		"1BSV OVERLAY HUBS",
+		"COUNTERPARTIES",
+	} {
+		if !strings.Contains(loomJS, wantLoom) {
+			t.Fatalf("market_loom.js missing %q", wantLoom)
+		}
+	}
+
+	mktJS := fetch("/market_view.js")
+	for _, wantMkt := range []string{
+		"export async function renderMarketView",
+		"export function handleMarketLiveEvent",
+		"export function openPublishFragmentModal",
+		"export function openPostBountyModal",
+		"/api/judge/v1/market/overview",
+		"/api/judge/v1/market/publish",
+		"/api/judge/v1/market/retract",
+		"/api/judge/v1/market/buy",
+		"/api/judge/v1/market/bounty",
+		"/api/judge/v1/market/reclaim",
+		"/api/judge/v1/market/history",
+		"Shared vs. Private",
+		"Where the money went",
+		"Wanted Bounties",
+		"mp-picker-list",
+		"evaluatePolicyClientSide",
+	} {
+		if !strings.Contains(mktJS, wantMkt) {
+			t.Fatalf("market_view.js missing %q", wantMkt)
+		}
+	}
+	if strings.Contains(mktJS, `id="mp-seq"`) {
+		t.Fatalf("regression: market_view.js still contains raw #mp-seq input instead of live Memory Picker")
+	}
+
+	memJS := fetch("/memory_view.js")
+	if !strings.Contains(memJS, "Marketize") || !strings.Contains(memJS, "Cross-user provenance:") {
+		t.Fatalf("memory_view.js missing Marketize CTA or Cross-user provenance notice")
+	}
+	vaultJS := fetch("/vault_view.js")
+	if !strings.Contains(vaultJS, "Marketize (E2E)") {
+		t.Fatalf("vault_view.js missing Marketize (E2E) CTA")
+	}
+
+	for _, mod := range []struct{ name, src string }{
+		{"/market_loom.js", loomJS},
+		{"/market_view.js", mktJS},
+		{"/policy_view.js", polJS},
+	} {
+		for _, banned := range []string{"window.confirm(", "\u2014", " \u2013 "} {
+			if strings.Contains(mod.src, banned) {
+				t.Fatalf("regression: %s contains disallowed UI anti-pattern %q", mod.name, banned)
+			}
+		}
 	}
 }
